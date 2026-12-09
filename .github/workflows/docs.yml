@@ -1,0 +1,56 @@
+name: Docs
+
+# Builds the docs site (docs/) on every pull request that touches it, checks that Cloudflare
+# would accept it, and deploys it from main. The Cloudflare token is only given to the deploy
+# step, and only on main.
+
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - "docs/**"
+      - "src/**"
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+      - ".github/workflows/docs.yml"
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # Never cancel a deploy half way; pull request builds can go.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: voidzero-dev/setup-vp@cab1ab9eaff52d4857875f4f2c016e36af8f2c76 # v1.22.0
+        with:
+          node-version-file: .node-version
+          cache: true
+          run-install: true
+      # Twoslash type-checks the examples: a broken example fails here.
+      - run: pnpm docs:build
+        env:
+          # Absolute links in llms.txt when set (Settings → Variables → DOCS_URL).
+          SITE_URL: ${{ vars.DOCS_URL }}
+      - name: Check the deploy
+        if: github.event_name == 'pull_request'
+        working-directory: docs
+        run: pnpm exec cf deploy ./dist --dry-run
+      - name: Deploy to Cloudflare
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        working-directory: docs
+        run: pnpm exec cf deploy ./dist
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

@@ -1,0 +1,184 @@
+<!doctype html>
+<!--
+  The Open Graph image (docs/public/og.png, 1200×630), in the site's look: the near-black
+  ground, the mark, the hero's headline with its grey second sentence, and the mark's month
+  grid drawn large with one day filled. Render it with `node scripts/og/render.ts` after a
+  change; the PNG is committed, so the build needs no browser.
+-->
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<style>
+			@font-face {
+				font-family: "Inter";
+				src: url("../../node_modules/@fontsource-variable/inter/files/inter-latin-opsz-normal.woff2")
+					format("woff2");
+				font-weight: 100 900;
+			}
+			@font-face {
+				font-family: "Plex Mono";
+				src: url("../../node_modules/@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-400-normal.woff2")
+					format("woff2");
+				font-weight: 400;
+			}
+			html,
+			body {
+				margin: 0;
+				background: #0a0a0a;
+			}
+			.og {
+				position: relative;
+				width: 1200px;
+				height: 630px;
+				overflow: hidden;
+				background: #0a0a0a;
+				color: #ededed;
+				font-family: "Inter", sans-serif;
+				font-feature-settings: "cv11", "ss03";
+			}
+			.text {
+				position: absolute;
+				left: 80px;
+				top: 72px;
+				width: 640px;
+			}
+			.brand {
+				display: flex;
+				align-items: center;
+				gap: 14px;
+				font-size: 26px;
+				font-weight: 600;
+				letter-spacing: -0.015em;
+			}
+			.brand svg {
+				width: 34px;
+				height: 34px;
+				color: #ededed;
+			}
+			h1 {
+				margin: 64px 0 0;
+				font-size: 64px;
+				line-height: 1.08;
+				font-weight: 600;
+				letter-spacing: -0.032em;
+			}
+			h1 span {
+				color: #666;
+			}
+			.foot {
+				position: absolute;
+				left: 80px;
+				bottom: 64px;
+				display: flex;
+				gap: 28px;
+				align-items: center;
+				font:
+					400 20px/1 "Plex Mono",
+					monospace;
+				color: #878787;
+				letter-spacing: -0.01em;
+			}
+			.foot b {
+				font-weight: 400;
+				color: #a1a1a1;
+				padding: 10px 14px;
+				border: 1px dashed #3a3a3a;
+				border-radius: 10px;
+			}
+			.grid {
+				position: absolute;
+				right: -40px;
+				top: 92px;
+				width: 446px;
+				height: 446px;
+			}
+			.grid .frame {
+				fill: none;
+				stroke: #2e2e2e;
+				stroke-width: 2;
+			}
+			.grid .line {
+				stroke: #232323;
+				stroke-width: 2;
+			}
+			.grid .day {
+				fill: #ededed;
+			}
+			.grid .num {
+				fill: #4f4f4f;
+				font:
+					400 15px "Plex Mono",
+					monospace;
+			}
+			.rule {
+				position: absolute;
+				left: 0;
+				right: 0;
+				top: 0;
+				height: 1px;
+				background: #232323;
+			}
+		</style>
+	</head>
+	<body>
+		<div class="og" id="og">
+			<div class="text">
+				<div class="brand">
+					<svg viewBox="0 0 32 32" aria-hidden="true">
+						<rect
+							x="1"
+							y="1"
+							width="30"
+							height="30"
+							rx="7"
+							fill="none"
+							stroke="currentColor"
+							stroke-width="2"
+						/>
+						<path
+							d="M11 2v28M21 2v28M2 11h28M2 21h28"
+							stroke="currentColor"
+							stroke-width="1.2"
+							opacity=".45"
+						/>
+						<path d="M21 21h10v4a6 6 0 0 1-6 6h-4z" fill="currentColor" />
+					</svg>
+					PayRule
+				</div>
+				<h1>
+					Recurring payments, on the right day.
+					<span>Every edit kept by the date it belongs to.</span>
+				</h1>
+			</div>
+			<div class="foot">
+				<b>$ npm install payrule</b
+				><span>zero dependencies · any date type</span>
+			</div>
+			<svg class="grid" viewBox="0 0 446 446" aria-hidden="true">
+				<rect class="frame" x="1" y="1" width="444" height="444" rx="40" />
+				<path class="line" d="M149 2v442M297 2v442M2 149h442M2 297h442" />
+				<text class="num" x="22" y="40">01</text>
+				<text class="num" x="170" y="40">02</text>
+				<text class="num" x="318" y="40">03</text>
+				<text class="num" x="22" y="188">08</text>
+				<text class="num" x="170" y="188">09</text>
+				<text class="num" x="318" y="188">10</text>
+				<text class="num" x="22" y="336">15</text>
+				<text class="num" x="170" y="336">16</text>
+				<path class="day" d="M298 298h146v108a38 38 0 0 1-38 38h-108z" />
+				<text
+					x="318"
+					y="336"
+					style="
+						fill: #0a0a0a;
+						font:
+							500 15px &quot;Plex Mono&quot;,
+							monospace;
+					"
+				>
+					17
+				</text>
+			</svg>
+		</div>
+	</body>
+</html>

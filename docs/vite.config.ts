@@ -1,0 +1,336 @@
+import { existsSync } from "node:fs";
+import mdx from "@mdx-js/rollup";
+import rehypeShiki from "@shikijs/rehype";
+import { rendererRich, transformerTwoslash } from "@shikijs/twoslash";
+import rehypeSlug from "rehype-slug";
+import remarkGfm from "remark-gfm";
+import {
+	createCssVariablesTheme,
+	createHighlighter,
+	type ShikiTransformer,
+} from "shiki";
+import { defineConfig, type Plugin } from "vite-plus";
+import { readApi } from "./scripts/api-model.ts";
+
+const repo = new URL("..", import.meta.url).pathname.replace(/\/$/, "");
+
+// Code takes its colours from CSS variables (--shiki-*), set in site.css from the palette.
+const theme = createCssVariablesTheme({
+	name: "payrule",
+	variablePrefix: "--shiki-",
+	fontStyle: true,
+});
+
+type ElementContent = Parameters<
+	NonNullable<ShikiTransformer["line"]>
+>[0]["children"][number];
+
+/** The whitespace a line of code starts with, in columns (a tab is two, as `tab-size`). */
+function leadingColumns(node: ElementContent): number | undefined {
+	if (node.type === "text") {
+		const lead = /^[ \t]*/.exec(node.value)?.[0] ?? "";
+		const columns = lead.length + (lead.match(/\t/g)?.length ?? 0);
+		// undefined: the whole text was whitespace, keep counting in the next node.
+		return lead.length < node.value.length ? columns : columns || undefined;
+	}
+	if (node.type !== "element") return 0;
+	let total = 0;
+	for (const child of node.children) {
+		const n = leadingColumns(child);
+		if (n === undefined) continue;
+		return total + n;
+	}
+	return total;
+}
+
+/**
+ * Code lines as blocks, so a long line wraps under its own indent instead of at the left
+ * edge (site.css indents by --indent). The newlines between lines go: blocks break already.
+ */
+const wrapLines: ShikiTransformer = {
+	name: "payrule:wrap-lines",
+	code(node) {
+		node.children = node.children.filter(
+			(child) => !(child.type === "text" && child.value === "\n"),
+		);
+		// Twoslash's cut can leave an empty last line behind.
+		const last = node.children.at(-1);
+		if (last?.type === "element" && last.children.length === 0)
+			node.children.pop();
+	},
+	line(node) {
+		const indent = node.children.reduce<number | undefined>(
+			(found, child) => found ?? leadingColumns(child),
+			undefined,
+		);
+		if (indent) node.properties.style = `--indent:${indent}ch`;
+	},
+};
+
+/** Markdown in TSDoc, as hover popups show it: `code` spans; the rest stays text. */
+function inlineMarkdown(markdown: string) {
+	return markdown.split(/(`[^`]+`)/).map((part) =>
+		part.startsWith("`") && part.endsWith("`") && part.length > 1
+			? {
+					type: "element" as const,
+					tagName: "code",
+					properties: {},
+					children: [{ type: "text" as const, value: part.slice(1, -1) }],
+				}
+			: { type: "text" as const, value: part },
+	);
+}
+
+// Hover popups in ```ts twoslash blocks: TSDoc with its `code` spans, and an @example as
+// highlighted code instead of its raw fence.
+const twoslashRenderer = rendererRich({
+	renderMarkdown: inlineMarkdown,
+	renderMarkdownInline(markdown, context) {
+		if (context !== "tag:example") return inlineMarkdown(markdown);
+		// Code, or a title line and a ```ts fence.
+		const fence = /```\w*\n([\s\S]*?)\n?(?:```|$)/.exec(markdown);
+		const code = (fence?.[1] ?? markdown).trim();
+		const title = fence ? markdown.slice(0, fence.index).trim() : "";
+		const pre = this.codeToHast(code, { lang: "ts", theme: "payrule" })
+			.children[0];
+		const lines =
+			pre?.type === "element" && pre.children[0]?.type === "element"
+				? pre.children[0].children
+				: [];
+		const example: ElementContent = {
+			type: "element",
+			tagName: "span",
+			properties: { class: "twoslash-popup-example" },
+			children: lines,
+		};
+		return title ? [...inlineMarkdown(title), example] : [example];
+	},
+});
+
+/**
+ * A member as one line of TypeScript: `name?: Type`, or `name<T>(args): Result` for a method
+ * (the checker prints those as function types, `<T>(args) => Result`).
+ */
+function memberLine(name: string, optional: boolean, type: string): string {
+	const q = optional ? "?" : "";
+	if (!/^[<(]/.test(type)) return `${name}${q}: ${type}`;
+	// The arrow at depth 0 separates the parameters from the result.
+	let depth = 0;
+	for (let i = 0; i < type.length; i++) {
+		const c = type[i];
+		if (type.startsWith("=>", i)) {
+			if (depth === 0)
+				return `${name}${q}${type.slice(0, i).trimEnd()}: ${type.slice(i + 3)}`;
+			i++;
+		} else if (c === "(" || c === "<" || c === "{" || c === "[") depth++;
+		else if (c === ")" || c === ">" || c === "}" || c === "]") depth--;
+	}
+	return `${name}${q}: ${type}`;
+}
+
+/**
+ * Twoslash against the library's source: types on hover, and a build error for code that
+ * doesn't compile. `explicitTrigger`: only blocks marked ```ts twoslash (the pages); the API
+ * reference checks everything it highlights.
+ */
+const twoslashInstances = new Map<boolean, ShikiTransformer>();
+function twoslash(explicitTrigger: boolean): ShikiTransformer {
+	let transformer = twoslashInstances.get(explicitTrigger);
+	if (!transformer) {
+		transformer = transformerTwoslash({
+			explicitTrigger,
+			renderer: twoslashRenderer,
+			twoslashOptions: {
+				compilerOptions: {
+					strict: true,
+					moduleResolution: 100, // bundler
+					paths: { payrule: [`${repo}/src/index.ts`] },
+				},
+			},
+		});
+		twoslashInstances.set(explicitTrigger, transformer);
+	}
+	return transformer;
+}
+
+/** Examples import Temporal from temporal-polyfill; the docs don't install it, so its types
+ * come from this file, hidden above the cut. */
+const TEMPORAL_TYPES = `// @filename: temporal-polyfill.d.ts
+declare module "temporal-polyfill" {
+	export namespace Temporal {
+		class PlainDate {
+			constructor(year: number, month: number, day: number);
+			readonly year: number;
+			readonly month: number;
+			readonly day: number;
+		}
+	}
+}
+`;
+
+/**
+ * `virtual:payrule-api`: the library's exports, read from src/ with signatures highlighted.
+ * `virtual:payrule-api-names`: just their names and members', for twoslash.ts to link a name
+ * to its entry without loading the whole reference.
+ */
+function api(): Plugin {
+	const id = "virtual:payrule-api";
+	const namesId = "virtual:payrule-api-names";
+	return {
+		name: "payrule-api",
+		resolveId: (source) =>
+			source === id || source === namesId ? `\0${source}` : undefined,
+		async load(resolved) {
+			if (resolved !== `\0${id}` && resolved !== `\0${namesId}`) return;
+			// Rebuild when the library changes.
+			this.addWatchFile(new URL("../src", import.meta.url).pathname);
+			if (resolved === `\0${namesId}`) {
+				const names = Object.fromEntries(
+					readApi(new URL("..", import.meta.url).pathname).map((e) => [
+						e.name,
+						e.members.map((m) => m.name),
+					]),
+				);
+				return `export default ${JSON.stringify(names)};`;
+			}
+			const highlighter = await createHighlighter({
+				themes: [theme],
+				langs: ["ts"],
+			});
+			const api = readApi(new URL("..", import.meta.url).pathname);
+			// Every export in scope, above the cut: names in a signature, a member or an
+			// example resolve to the library's own declarations, with their docs on hover.
+			const imports = `import { ${api.map((e) => e.name).join(", ")} } from "payrule";`;
+			const plain = (code: string) =>
+				highlighter.codeToHtml(code, {
+					lang: "ts",
+					theme: "payrule",
+					transformers: [wrapLines],
+				});
+			// Checked like the pages' examples: code that no longer compiles fails the build.
+			const checked = (code: string) => {
+				try {
+					return highlighter.codeToHtml(code, {
+						lang: "ts",
+						theme: "payrule",
+						transformers: [twoslash(false), wrapLines],
+					});
+				} catch (error) {
+					const shown = code.split("// ---cut---\n").pop() ?? code;
+					throw new Error(
+						`API reference code doesn't compile:\n${shown}\n\n${String(error)}`,
+					);
+				}
+			};
+			// Declarations go in a namespace, so they don't clash with the imported names.
+			const declaration = (code: string) =>
+				checked(
+					`${imports}\ndeclare namespace __ {\n// ---cut---\n${code}\n// ---cut-after---\n}`,
+				);
+			// A member inside a copy of its interface, for the type parameters it uses.
+			const member = (head: string, line: string) =>
+				checked(
+					`${imports}\n${head.replace(/^interface (\w+)/, "interface __$1")} {\n// ---cut---\n${line}\n// ---cut-after---\n}`,
+				);
+			// An @example is code, or a title line and a ```ts fence.
+			const example = (text: string) => {
+				const fence = /```\w*\n([\s\S]*?)\n?```/.exec(text);
+				const code = (fence?.[1] ?? text).trim();
+				const title = fence ? text.slice(0, fence.index).trim() : "";
+				const payrule = /from "payrule"/.test(code) ? "" : `${imports}\n`;
+				return {
+					title,
+					html: checked(
+						`${TEMPORAL_TYPES}// @filename: example.ts\n${payrule}// ---cut---\n${code}`,
+					),
+				};
+			};
+			const entries = api.map((entry) => {
+				// An interface is listed by its members; its head keeps the type parameters.
+				const head =
+					entry.signature.split("\n")[0]?.replace(/\s*\{$/, "") ?? "";
+				return {
+					...entry,
+					signatureHtml: entry.members.length
+						? ""
+						: declaration(entry.signature),
+					headHtml: plain(head),
+					examples: entry.examples.map(example),
+					members: entry.members.map((m) => ({
+						...m,
+						html: member(head, memberLine(m.name, m.optional, m.type)),
+					})),
+				};
+			});
+			return `export default ${JSON.stringify(entries)};`;
+		},
+	};
+}
+
+/**
+ * `vite preview` as Cloudflare serves the build: /rules gets dist/rules/index.html, an unknown path 404.html (Vite's
+ * SPA fallback would answer with the home page, which then fails to hydrate as /rules).
+ */
+function prerenderedPages(): Plugin {
+	return {
+		name: "payrule-prerendered-pages",
+		configurePreviewServer(server) {
+			const dist = new URL("dist", import.meta.url).pathname;
+			server.middlewares.use((req, _res, next) => {
+				const path = req.url?.split(/[?#]/)[0] ?? "/";
+				if (!/\.[\w-]+$/.test(path) && path !== "/") {
+					const file = `${path.replace(/\/$/, "")}/index.html`;
+					// Unknown paths get the 404 page, as notFoundHandling does.
+					req.url = existsSync(dist + file) ? file : "/404.html";
+				}
+				next();
+			});
+		},
+	};
+}
+
+export default defineConfig({
+	root: import.meta.dirname,
+	base: "/",
+	// The T3 Code "Docs" script previews this exact port.
+	server: { port: 5173, strictPort: true },
+	plugins: [
+		{
+			enforce: "pre",
+			...mdx({
+				remarkPlugins: [remarkGfm],
+				rehypePlugins: [
+					rehypeSlug,
+					[
+						rehypeShiki,
+						{
+							theme,
+							transformers: [
+								// ```ts twoslash blocks are type-checked against the library's
+								// source, with the types shown on hover: an example that no longer
+								// compiles fails the build.
+								twoslash(true),
+								wrapLines,
+							],
+						},
+					],
+				],
+			}),
+		},
+		api(),
+		prerenderedPages(),
+	],
+	build: {
+		outDir: "dist",
+		emptyOutDir: true,
+		// React, ui-sdk and the playground ship in a few chunks; that's fine for a docs site.
+		chunkSizeWarningLimit: 800,
+		rolldownOptions: {
+			// ui-sdk marks its modules "use client" for React Server Components,
+			// which a client-only bundle can drop.
+			onwarn(warning, warn) {
+				if (warning.code !== "MODULE_LEVEL_DIRECTIVE") warn(warning);
+			},
+		},
+	},
+});

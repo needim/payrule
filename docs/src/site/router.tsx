@@ -1,0 +1,129 @@
+// A small router over the History API: the site is a few dozen static pages, prerendered to
+// HTML, then taken over by React. Same-origin links navigate without a reload, through a view
+// transition where the browser has them: it holds a picture of the page being left until the
+// next one has rendered, then crossfades, so a page settling (headings read, fonts, the
+// playground's chunk) never shows as a jump. The rail has a name of its own (site.css), so it
+// stays put while the content fades.
+import {
+	startTransition,
+	createContext,
+	type ReactNode,
+	useCallback,
+	useContext,
+	useEffect,
+	useLayoutEffect,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
+
+/** A path without its trailing slash ("/" stays "/"). */
+export const normalize = (path: string): string =>
+	path.length > 1 ? path.replace(/\/+$/, "") : path;
+
+interface Router {
+	path: string;
+	navigate: (href: string) => void;
+}
+
+const RouterContext = createContext<Router>({ path: "/", navigate: () => {} });
+
+export const useRouter = (): Router => useContext(RouterContext);
+
+export function RouterProvider({
+	initialPath,
+	children,
+}: {
+	initialPath: string;
+	children: ReactNode;
+}) {
+	const [path, setPath] = useState(() => normalize(initialPath));
+	const current = useRef(path);
+	// Resolves the view transition's update once React has committed the new path.
+	const committed = useRef<(() => void) | null>(null);
+	useLayoutEffect(() => {
+		current.current = path;
+		committed.current?.();
+		committed.current = null;
+	}, [path]);
+
+	/** Shows `next`, then runs `after` (scrolling), inside a view transition when there is one. */
+	const go = useCallback((next: string, after?: () => void) => {
+		// A transition: a page still loading (the playground's chunk) leaves the current one on
+		// screen instead of blanking the window for a Suspense fallback.
+		const update = () =>
+			new Promise<void>((resolve) => {
+				if (next === current.current) return resolve();
+				committed.current = resolve;
+				startTransition(() => setPath(next));
+			});
+		const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+		if (!document.startViewTransition || still) {
+			void update().then(() => after?.());
+			return;
+		}
+		const transition = document.startViewTransition(async () => {
+			await update();
+			after?.();
+		});
+		// A transition the browser skips (a second click mid-way) still updates; nothing to report.
+		transition.ready.catch(() => {});
+		transition.finished.catch(() => {});
+	}, []);
+
+	const navigate = useCallback(
+		(href: string) => {
+			const url = new URL(href, window.location.href);
+			if (url.href === window.location.href) return;
+			window.history.pushState(null, "", url.href);
+			// A new page starts at its top, or at the heading the link names.
+			go(normalize(url.pathname), () => {
+				const target = url.hash && document.getElementById(url.hash.slice(1));
+				if (target) target.scrollIntoView();
+				else window.scrollTo(0, 0);
+			});
+		},
+		[go],
+	);
+
+	useEffect(() => {
+		const onPop = () => go(normalize(window.location.pathname));
+		// Plain <a> elements anywhere (MDX output included) navigate in place.
+		const onClick = (event: MouseEvent) => {
+			if (
+				event.defaultPrevented ||
+				event.button !== 0 ||
+				event.metaKey ||
+				event.ctrlKey ||
+				event.shiftKey ||
+				event.altKey
+			)
+				return;
+			const anchor = (event.target as Element | null)?.closest?.("a");
+			if (!anchor || anchor.target || anchor.hasAttribute("download")) return;
+			const url = new URL(anchor.href, window.location.href);
+			if (url.origin !== window.location.origin) return;
+			// Files the build writes next to the pages (llms.txt) are not routes.
+			if (/\.[\w-]+$/.test(url.pathname)) return;
+			// A link to a heading on the same page is the browser's job.
+			if (
+				normalize(url.pathname) === normalize(window.location.pathname) &&
+				url.hash
+			)
+				return;
+			event.preventDefault();
+			navigate(url.href);
+		};
+		window.addEventListener("popstate", onPop);
+		document.addEventListener("click", onClick);
+		return () => {
+			window.removeEventListener("popstate", onPop);
+			document.removeEventListener("click", onClick);
+		};
+	}, [navigate, go]);
+
+	const value = useMemo(() => ({ path, navigate }), [path, navigate]);
+	return (
+		<RouterContext.Provider value={value}>{children}</RouterContext.Provider>
+	);
+}

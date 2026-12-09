@@ -1,0 +1,18 @@
+node_modules/
+dist/
+docs/dist/
+docs/dist-server/
+.wrangler/
+.cloudflare/
+coverage/
+.vitest/
+*.tgz
+*.tsbuildinfo
+*.log
+.env*
+.DS_Store
+
+# Shared editor settings only
+.vscode/*
+!.vscode/settings.json
+!.vscode/extensions.json

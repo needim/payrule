@@ -1,0 +1,1701 @@
+/*
+ * The docs, in the look styles.css describes (read its top comment before changing anything
+ * here): quiet developer dark. Grey on near-black (#ededed / #a1a1a1 / #878787 / #666 on
+ * #0a0a0a, panels #111), 1px #232323 hairlines and no shadows, Inter with negative tracking on
+ * every style and IBM Plex Mono for anything machine. No accent colour of its own: the primary action is
+ * the light grey, colour comes only from status (a moved date) and code. Cells share their
+ * borders on one grid, radius 10 outside and 0 inside. Hover changes colour only, 150ms.
+ *
+ * On a wide screen: a 1240px frame, a 240px sticky rail on its left (page list with a 1px tick,
+ * project links, the page's sections as a mono index), the content beside it with the text at
+ * 720px. On a phone the rail hides behind a bar. The palette lives in styles.css, shared
+ * with the playground; the frame measures here are the docs' own (not html.playground-page).
+ */
+
+:root:not(.playground-page) {
+	--frame: 1240px;
+	--rail: 240px;
+	--gutter: clamp(32px, 4vw, 64px);
+	--bar: 0px;
+}
+
+.site {
+	min-height: 100vh;
+	background: var(--background);
+	color: var(--foreground);
+}
+
+.site-frame {
+	display: grid;
+	grid-template-columns: var(--rail) minmax(0, 1fr);
+	max-width: var(--frame);
+	margin: 0 auto;
+}
+
+/* --- Page transitions --------------------------------------------------------------------- */
+
+/* router.tsx moves between pages in a view transition: the content crossfades in 160ms while
+   the rail, named on its own, stays exactly where it is. Reduced motion skips it (router.tsx). */
+::view-transition-old(root),
+::view-transition-new(root) {
+	animation-duration: 160ms;
+	animation-timing-function: var(--ease);
+}
+
+.site-rail {
+	view-transition-name: site-rail;
+}
+
+/* The rail is the same on both sides: no crossfade, so its text never ghosts. */
+::view-transition-old(site-rail) {
+	display: none;
+}
+
+::view-transition-new(site-rail) {
+	animation: none;
+}
+
+/* --- Rail --------------------------------------------------------------------------------- */
+
+.site-rail {
+	position: sticky;
+	top: 0;
+	align-self: start;
+	display: flex;
+	flex-direction: column;
+	gap: 28px;
+	height: 100vh;
+	/* 28px at the foot: the author card then sits on the footer's line (below) */
+	padding: 40px 24px 28px;
+	overflow-y: auto;
+	overscroll-behavior: contain;
+	border-right: 1px solid var(--border);
+	scrollbar-width: none;
+}
+
+/* The mark and search on one line: search shrinks to its icon and keys, no outline until hovered. */
+.site-rail-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+}
+
+.site-rail-head button.search-button {
+	height: 28px;
+	padding: 0 4px 0 7px;
+	border-color: transparent;
+	border-radius: 6px;
+}
+
+.site-rail-head button.search-button:hover {
+	border-color: var(--input);
+}
+
+.site-rail-head .search-button > span:not(.kbd-group) {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	overflow: hidden;
+	clip-path: inset(50%);
+	white-space: nowrap;
+}
+
+.site-rail-head .search-button .kbd-group {
+	margin-left: 2px;
+}
+
+.site-wordmark {
+	display: inline-flex;
+	align-items: center;
+	gap: 9px;
+	color: var(--foreground);
+	font-size: 14px;
+	font-weight: 600;
+	letter-spacing: -0.015em;
+	text-decoration: none;
+}
+
+.site-mark {
+	flex: none;
+}
+
+/* The due-cell mark (Mark in Chrome.tsx; the icons and OG image redraw it in scripts/og/): a frame, the grid at 45%, the day
+   filled, all in the ink. */
+.site-mark-frame {
+	fill: none;
+	stroke: currentColor;
+	stroke-width: 2;
+}
+
+.site-mark-grid {
+	stroke: currentColor;
+	stroke-width: 1.2;
+	opacity: 0.45;
+}
+
+.site-mark-day {
+	fill: currentColor;
+}
+
+.site-rail-label {
+	margin: 0 0 6px;
+	color: var(--fainter);
+	font: 400 11px / 1.5 var(--font-mono);
+	letter-spacing: 0.04em;
+}
+
+.site-pages {
+	display: flex;
+	flex-direction: column;
+	gap: 18px;
+}
+
+.site-pages ul,
+.site-index ol {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.site-pages li + li {
+	margin-top: 2px;
+}
+
+/* Each page a plain line on the rail's one left edge (with the mark, search, links and index);
+   the current one white at 500, its 1px tick hung 12px out in the margin so the text stays put. */
+.site-pages a {
+	position: relative;
+	display: block;
+	padding: 1px 0;
+	color: var(--muted-foreground);
+	font-size: 14px;
+	line-height: 1.5;
+	letter-spacing: -0.013em;
+	text-decoration: none;
+	transition: color 150ms ease;
+}
+
+.site-pages a:hover {
+	color: var(--foreground);
+}
+
+.site-pages a[aria-current="page"] {
+	color: var(--foreground);
+	font-weight: 500;
+}
+
+.site-pages a[aria-current="page"]::before {
+	content: "";
+	position: absolute;
+	top: 4px;
+	bottom: 4px;
+	left: -12px;
+	width: 1px;
+	background: var(--foreground);
+}
+
+.site-rail-meta {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	padding-top: 16px;
+	border-top: 1px solid var(--border);
+}
+
+.site-rail-meta a {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	color: var(--faint);
+	font-size: 12.5px;
+	line-height: 1.9;
+	letter-spacing: -0.014em;
+	text-decoration: none;
+	transition: color 150ms ease;
+}
+
+.site-rail-meta a:hover {
+	color: var(--foreground);
+}
+
+/* The playground link: the site's one blue, with a light sweeping across the word now and then
+   (3.6s: the sweep takes the first ~1.8s, then a rest). Reduced motion keeps the blue, still. */
+.shimmer {
+	background: linear-gradient(
+		100deg,
+		#4ea1ff 0% 40%,
+		#dceeff 50%,
+		#4ea1ff 60% 100%
+	);
+	background-size: 250% 100%;
+	background-position: 100% 0;
+	-webkit-background-clip: text;
+	background-clip: text;
+	color: transparent;
+	animation: shimmer 3.6s ease-in-out infinite;
+}
+
+@keyframes shimmer {
+	0% {
+		background-position: 100% 0;
+	}
+	50%,
+	100% {
+		background-position: 0% 0;
+	}
+}
+
+.site-rail-playground:hover .shimmer {
+	background: none;
+	color: #8cc2ff;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.shimmer {
+		animation: none;
+	}
+}
+
+.icon-external {
+	flex: none;
+	opacity: 0.7;
+}
+
+/* The page's sections, numbered in mono: 01 Rules, 02 Months. */
+.site-index ol {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+}
+
+/* A heading that doesn't fit wraps under its own text, not under its number (a hanging indent);
+   the h3s below line up with that text too. */
+.site-index a {
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr);
+	column-gap: 1ch;
+	color: #4f4f4f;
+	font: 400 11px / 1.6 var(--font-mono);
+	letter-spacing: 0.02em;
+	text-decoration: none;
+	text-wrap: pretty;
+	overflow-wrap: anywhere;
+	transition: color 150ms ease;
+}
+
+/* The index arrives after the page renders (its headings are read from it): each line fades
+   in and settles 3px, 240ms, 30ms after the one above, so it eases in instead of popping. */
+.site-index-item {
+	animation: index-in 240ms var(--ease) both;
+	animation-delay: calc(var(--i, 0) * 30ms);
+}
+
+@keyframes index-in {
+	from {
+		opacity: 0;
+		translate: 0 3px;
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.site-index-item {
+		animation: none;
+	}
+}
+
+/* An h2's h3s fold out under it while it's the section being read: the rows open from 0 to
+   their height (grid 0fr → 1fr) and fade in, so the lines below slide instead of jumping. */
+.site-index-sub {
+	display: grid;
+	grid-template-rows: 0fr;
+	opacity: 0;
+	transition:
+		grid-template-rows 280ms var(--ease),
+		opacity 200ms ease;
+}
+
+.site-index-sub.is-open {
+	grid-template-rows: 1fr;
+	opacity: 1;
+	transition:
+		grid-template-rows 280ms var(--ease),
+		opacity 240ms ease 60ms;
+}
+
+.site-index-sub > ol {
+	min-height: 0;
+	overflow: hidden;
+}
+
+.site-index-sub li:first-child {
+	padding-top: 4px;
+}
+
+.site-index-sub a {
+	display: block;
+	/* the number's two digits and their tracking, then the 1ch gap */
+	padding-left: calc(3ch + 0.04em);
+	letter-spacing: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.site-index-sub,
+	.site-index-sub.is-open {
+		transition: none;
+	}
+}
+
+.site-index a:hover {
+	color: var(--muted-foreground);
+}
+
+.site-index a[aria-current="location"] {
+	color: var(--foreground);
+}
+
+/* The author's card at the rail's foot: a hairline, then the avatar with a line of ink and a
+   mono name. Hover: the name goes to ink. */
+.site-author {
+	display: flex;
+	flex-direction: column;
+	gap: 14px;
+	margin-top: auto;
+	padding-top: 19px; /* its hairline and text level with the footer's, page scrolled down */
+	border-top: 1px solid var(--border);
+}
+
+.site-author a {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	color: var(--muted-foreground);
+	text-decoration: none;
+}
+
+.site-author small {
+	display: block;
+	overflow: hidden;
+	color: var(--fainter);
+	font: 400 11.5px / 1.5 var(--font-mono);
+	letter-spacing: 0;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+	transition: color 150ms ease;
+}
+
+a.site-author-head {
+	flex-direction: row;
+	align-items: center;
+	gap: 10px;
+	margin-bottom: 2px;
+	color: var(--foreground);
+	font-size: 13.5px;
+	font-weight: 500;
+	letter-spacing: -0.013em;
+}
+
+.site-author-head img {
+	flex: none;
+	width: 28px;
+	height: 28px;
+	border-radius: 50%;
+	outline: 1px solid var(--border);
+	outline-offset: -1px;
+}
+
+a.site-author-head:hover small {
+	color: var(--foreground);
+}
+
+/* Search: a quiet field-like button in the rail. button.: beats the form reset. */
+button.search-button {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	height: 34px;
+	padding: 0 6px 0 10px;
+	border: 1px solid var(--input);
+	border-radius: 8px;
+	background: transparent;
+	color: var(--faint);
+	font: 400 13px / 1 var(--font-sans);
+	letter-spacing: -0.013em;
+	cursor: pointer;
+	transition:
+		color 150ms ease,
+		border-color 150ms ease;
+}
+
+.search-button:hover {
+	border-color: var(--dash);
+	color: var(--foreground);
+}
+
+.search-button svg {
+	flex: none;
+}
+
+.search-button .kbd-group {
+	margin-left: auto;
+}
+
+.kbd-group {
+	display: inline-flex;
+	align-items: center;
+	gap: 3px;
+}
+
+.kbd {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	min-width: 20px;
+	height: 20px;
+	padding: 0 5px;
+	border: 1px solid var(--border);
+	border-radius: 5px;
+	background: var(--background);
+	color: var(--faint);
+	font: 400 11px / 1 var(--font-mono);
+	letter-spacing: 0;
+	pointer-events: none;
+	user-select: none;
+}
+
+.kbd svg {
+	width: 11px;
+	height: 11px;
+}
+
+/* --- Phone bar (hidden on a wide screen) -------------------------------------------------- */
+
+.site-bar {
+	display: none;
+}
+
+button.menu-button {
+	display: inline-grid;
+	place-items: center;
+	width: 34px;
+	height: 34px;
+	padding: 0;
+	border: 1px solid var(--input);
+	border-radius: 8px;
+	background: transparent;
+	color: var(--foreground);
+	cursor: pointer;
+}
+
+/* --- Column ------------------------------------------------------------------------------- */
+
+.site-column {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+	min-height: 100vh;
+	padding-inline: var(--gutter);
+}
+
+/* The page's first line lines up with the rail's: an h1's cap top on the cap top of the first
+   section label ("Start"), measured (Inter 32px in a 36.8px line, Plex Mono 11px in 16.5px). */
+.site-main {
+	flex: 1;
+	padding: 94px 0 88px;
+}
+
+/* --- Prose -------------------------------------------------------------------------------- */
+
+.prose {
+	max-width: 720px;
+	color: var(--muted-foreground);
+	font-size: 16px;
+	line-height: 1.65;
+	letter-spacing: -0.011em;
+}
+
+.prose h1 {
+	margin: 0 0 14px;
+	color: var(--foreground);
+	font-size: 32px;
+	font-weight: 600;
+	line-height: 1.15;
+	letter-spacing: -0.028em;
+}
+
+.prose h2 {
+	margin: 52px 0 12px;
+	padding-top: 44px;
+	border-top: 1px solid var(--border);
+	color: var(--foreground);
+	font-size: 22px;
+	line-height: 1.5;
+	letter-spacing: -0.015em;
+}
+
+.prose h3 {
+	margin: 32px 0 8px;
+	color: var(--foreground);
+	font-size: 15px;
+	font-weight: 500;
+	line-height: 1.5;
+	letter-spacing: -0.012em;
+}
+
+.prose :is(h2, h3) {
+	scroll-margin-top: calc(var(--bar) + 24px);
+}
+
+.prose p,
+.prose ul,
+.prose ol {
+	margin: 0 0 16px;
+}
+
+.prose ul,
+.prose ol {
+	padding-left: 22px;
+}
+
+.prose li + li {
+	margin-top: 4px;
+}
+
+.prose li::marker {
+	color: var(--fainter);
+}
+
+.prose strong {
+	color: var(--foreground);
+	font-weight: 500;
+}
+
+/* Links underlined in ink, the line a step greyer. */
+.prose a,
+.home-aside a {
+	color: var(--foreground);
+	text-decoration: underline;
+	text-decoration-color: var(--fainter);
+	text-decoration-thickness: 1px;
+	text-underline-offset: 3px;
+	transition: text-decoration-color 150ms ease;
+}
+
+.prose a:hover,
+.home-aside a:hover {
+	text-decoration-color: var(--foreground);
+}
+
+.prose .lede {
+	margin-bottom: 32px;
+	color: var(--muted-foreground);
+	font-size: 16px;
+}
+
+.prose .lede > p {
+	margin: 0;
+}
+
+.prose :not(pre) > code,
+.home-cell-body code,
+.home-section-intro code {
+	padding: 1px 5px;
+	border: 1px solid var(--border);
+	border-radius: 5px;
+	background: var(--panel);
+	color: var(--foreground);
+	font-family: var(--font-mono);
+	font-size: 0.84em;
+	letter-spacing: -0.014em;
+}
+
+/* --- Code blocks (Shiki, coloured through these variables) --------------------------------- */
+
+/* Lines wrap instead of scrolling: nothing hides off the side, and the block doesn't clip
+   the Twoslash popups that hang below its names. */
+.prose pre,
+.code-block pre {
+	margin: 0 0 20px;
+	padding: 18px 20px;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	border: 1px solid var(--border);
+	border-radius: 10px;
+	background: var(--panel) !important;
+	color: #e1e4e8;
+	font-family: var(--font-mono);
+	font-size: 13px;
+	letter-spacing: -0.014em;
+	line-height: 1.69;
+	tab-size: 2;
+}
+
+/* Each line a block (the wrapLines transformer): a long line wraps under its own indent. */
+.code > pre > code > .line,
+.code-block > pre > code > .line {
+	display: block;
+	min-height: 1lh;
+	padding-left: calc(var(--indent, 0ch) + 2ch);
+	text-indent: calc(-1 * (var(--indent, 0ch) + 2ch));
+}
+
+.twoslash .twoslash-popup-container {
+	text-indent: 0;
+}
+
+/* A multi-line type in a popup comes as its own <pre>: no second box inside the popup. */
+.twoslash .twoslash-popup-container pre {
+	margin: 0;
+	padding: 6px 8px;
+	border: 0;
+	border-radius: 0;
+	background: none !important;
+	font-size: 12.5px;
+	line-height: 1.5;
+	white-space: pre-wrap;
+}
+
+/* ui-sdk's web.css gives every <code> a chip; inside a block it would box each line. */
+.prose pre code,
+.code-block pre code {
+	padding: 0;
+	border: 0;
+	border-radius: 0;
+	background: none;
+	color: inherit;
+	font-family: inherit;
+	font-size: inherit;
+	letter-spacing: inherit;
+}
+
+:root {
+	--shiki-foreground: #e1e4e8;
+	--shiki-background: var(--panel);
+	--shiki-token-constant: #79b8ff;
+	--shiki-token-string: #9ecbff;
+	--shiki-token-string-expression: #9ecbff;
+	--shiki-token-comment: #6a6a6a;
+	--shiki-token-keyword: #f97583;
+	--shiki-token-parameter: #e1e4e8;
+	--shiki-token-function: #b392f0;
+	--shiki-token-punctuation: #a1a1a1;
+	--shiki-token-link: #9ecbff;
+
+	/* Twoslash: hover a name in a checked example for its type and docs. */
+	--twoslash-popup-bg: #161616;
+	--twoslash-popup-color: var(--foreground);
+	--twoslash-popup-shadow: none;
+	--twoslash-border-color: var(--input);
+	--twoslash-underline-color: #4a4a4a;
+	--twoslash-docs-color: var(--muted-foreground);
+	--twoslash-docs-font: var(--font-sans);
+	--twoslash-code-font: var(--font-mono);
+	--twoslash-code-font-size: 12.5px;
+	--twoslash-matched-color: var(--foreground);
+	--twoslash-unmatched-color: var(--faint);
+	--twoslash-cursor-color: var(--faint);
+	--twoslash-error-color: #f97583;
+	--twoslash-error-bg: #1f1313;
+	--twoslash-tag-color: var(--muted-foreground);
+	--twoslash-tag-bg: var(--control);
+}
+
+/* Popups wrap within the screen; twoslash.ts moves one left when it would cross the edge.
+   A hidden one takes no space (an invisible popup near the edge would widen the page). */
+.twoslash .twoslash-popup-container {
+	display: none;
+	/* Anchored to the name: just under it, or just over it (.is-above, set by twoslash.ts
+	   when there's no room below). Twoslash's own CSS leaves it where the name starts and
+	   nudges it down a line, which lands on the name when lines wrap. */
+	top: calc(100% + 6px);
+	left: 0;
+	transform: none;
+	transition: none;
+	width: max-content;
+	max-width: min(560px, calc(100vw - 32px));
+	border-radius: 8px;
+	white-space: normal;
+	line-height: 1.5;
+}
+
+.twoslash .twoslash-popup-container.is-above {
+	top: auto;
+	bottom: calc(100% + 6px);
+}
+
+/* Covers the gap between the name and the popup, so moving onto the popup keeps it open. */
+.twoslash .twoslash-popup-container::before {
+	content: "";
+	position: absolute;
+	inset: -8px 0 auto;
+	height: 8px;
+}
+
+.twoslash .twoslash-popup-container.is-above::before {
+	inset: auto 0 -8px;
+}
+
+.twoslash .twoslash-hover:hover > .twoslash-popup-container,
+.twoslash .twoslash-error-hover:hover > .twoslash-popup-container {
+	display: inline-flex;
+	animation: twoslash-in 120ms var(--ease);
+}
+
+@keyframes twoslash-in {
+	from {
+		opacity: 0;
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.twoslash .twoslash-popup-container {
+		animation: none !important;
+	}
+}
+
+.twoslash .twoslash-popup-code {
+	white-space: pre-wrap;
+}
+
+.twoslash .twoslash-popup-docs {
+	font-size: 12.5px;
+	letter-spacing: -0.013em;
+}
+
+.twoslash .twoslash-popup-docs code {
+	padding: 0 3px;
+	font-size: 0.92em;
+}
+
+.twoslash .twoslash-popup-docs-tags {
+	gap: 6px;
+}
+
+.twoslash .twoslash-popup-docs-tag-name {
+	color: var(--faint);
+}
+
+.twoslash .twoslash-popup-example {
+	display: block;
+	margin-top: 4px;
+	padding: 6px 8px;
+	border: 1px solid var(--border);
+	border-radius: 6px;
+	background: var(--background);
+	font-family: var(--font-mono);
+	font-size: 12px;
+	white-space: pre-wrap;
+}
+
+/* A name in code that links to the reference (twoslash.ts marks it when first hovered). */
+.twoslash .twoslash-hover.twoslash-link {
+	cursor: pointer;
+}
+
+.twoslash .twoslash-hover.twoslash-link:hover {
+	border-bottom-style: solid;
+	border-bottom-color: var(--foreground);
+}
+
+/* Copy: in the block's corner, shown on hover or keyboard focus. */
+.code {
+	position: relative;
+}
+
+button.code-copy {
+	position: absolute;
+	top: 10px;
+	right: 10px;
+	display: grid;
+	place-items: center;
+	width: 28px;
+	height: 28px;
+	padding: 0;
+	border: 1px solid var(--input);
+	border-radius: 6px;
+	background: var(--background);
+	color: var(--faint);
+	cursor: pointer;
+	opacity: 0;
+	transition:
+		opacity 150ms ease,
+		color 150ms ease;
+}
+
+.code:hover .code-copy,
+.code-copy:focus-visible {
+	opacity: 1;
+}
+
+.code-copy:hover {
+	color: var(--foreground);
+}
+
+@media (hover: none) {
+	.code-copy {
+		opacity: 1;
+	}
+}
+
+/* --- Tables ------------------------------------------------------------------------------- */
+
+.prose table {
+	width: 100%;
+	margin: 0 0 20px;
+	border-collapse: collapse;
+	font-size: 14px;
+	line-height: 1.6;
+	letter-spacing: -0.013em;
+}
+
+.prose th {
+	padding: 8px 12px 8px 0;
+	border-bottom: 1px solid var(--input);
+	color: var(--faint);
+	font: 400 11px / 1.5 var(--font-mono);
+	letter-spacing: 0;
+	text-align: left;
+}
+
+.prose td {
+	padding: 9px 12px 9px 0;
+	border-bottom: 1px solid var(--border);
+	vertical-align: top;
+}
+
+.prose td:first-child {
+	color: var(--foreground);
+}
+
+/* --- Callouts ----------------------------------------------------------------------------- */
+
+.callout {
+	margin: 0 0 20px;
+	padding: 14px 18px;
+	border: 1px solid var(--border);
+	border-radius: 10px;
+	background: var(--panel);
+	font-size: 14px;
+	line-height: 1.6;
+	letter-spacing: -0.013em;
+}
+
+.callout.warning {
+	border: 1px dashed var(--dash);
+	background: transparent;
+	color: var(--foreground);
+}
+
+.callout > :last-child {
+	margin-bottom: 0;
+}
+
+/* --- Live examples ------------------------------------------------------------------------ */
+
+/* A code block followed by its live example reads as one box: the block's lower corners square
+   off and the table hangs from it. */
+.prose .code:has(+ .example) pre {
+	margin-bottom: 0;
+	border-bottom-left-radius: 0;
+	border-bottom-right-radius: 0;
+}
+
+.example {
+	margin: 0 0 24px;
+	overflow: hidden;
+	border: 1px solid var(--border);
+	border-radius: 10px;
+	background: var(--background);
+}
+
+.code + .example {
+	border-top: 0;
+	border-radius: 0 0 10px 10px;
+}
+
+.prose .example-table {
+	margin: 0;
+	font-family: var(--font-mono);
+	font-size: 13px;
+	letter-spacing: -0.014em;
+	font-variant-numeric: tabular-nums;
+}
+
+.prose .example-table :is(th, td) {
+	padding-inline: 20px 0;
+}
+
+.prose .example-table td {
+	color: var(--muted-foreground);
+}
+
+.example-table td:first-child,
+.example-table th:first-child {
+	width: 56px;
+	color: var(--fainter);
+}
+
+/* A date that moved, or a due date that rolled: white, on a dashed grey line (#878787, light
+   enough to read on the ground), like a moved tag. */
+.example-table .moved {
+	color: var(--foreground);
+	text-decoration: underline dashed var(--faint);
+	text-decoration-thickness: 1px;
+	text-underline-offset: 5px;
+	cursor: help;
+}
+
+.example-table .cancelled td {
+	color: var(--fainter);
+}
+
+.example figcaption {
+	padding: 10px 20px 12px;
+	color: var(--faint);
+	font-size: 12.5px;
+	line-height: 1.6;
+	letter-spacing: -0.014em;
+}
+
+.example-error {
+	padding: 12px 16px;
+	border: 1px dashed #5a2a2a;
+	border-radius: 10px;
+	color: #f97583;
+	font-family: var(--font-mono);
+	font-size: 13px;
+}
+
+/* --- API reference ------------------------------------------------------------------------ */
+
+.api-entry {
+	margin-bottom: 36px;
+}
+
+.api-entry h3 {
+	display: flex;
+	align-items: baseline;
+	gap: 10px;
+}
+
+.prose .api-entry h3 code {
+	padding: 0;
+	border: 0;
+	background: none;
+	font-family: var(--font-mono);
+	font-size: 15px;
+	font-weight: 500;
+	letter-spacing: -0.014em;
+}
+
+.api-kind {
+	padding: 3px 6px;
+	border: 1px solid var(--input);
+	border-radius: 5px;
+	color: var(--faint);
+	font: 400 11px / 1 var(--font-mono);
+	letter-spacing: -0.016em;
+}
+
+/* A member or an entry a link landed on: in view, and marked for a moment. */
+.api-member,
+.api-entry {
+	scroll-margin-top: calc(var(--bar) + 24px);
+}
+
+.api-member:target {
+	animation: api-target 1.6s var(--ease);
+}
+
+@keyframes api-target {
+	from {
+		background: var(--control);
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.api-member:target {
+		animation: none;
+		background: var(--accent);
+	}
+}
+
+/* An interface's members: rows on one bordered list, each a line of TypeScript over its text. */
+.api-members {
+	margin: 0 0 20px;
+	overflow: hidden;
+	border: 1px solid var(--border);
+	border-radius: 10px;
+}
+
+.api-member {
+	padding: 12px 16px;
+}
+
+.api-member + .api-member {
+	border-top: 1px solid var(--border);
+}
+
+.api-member dt pre {
+	margin: 0;
+	padding: 0;
+	border: 0;
+	background: none !important;
+}
+
+.api-member dd {
+	margin: 4px 0 0;
+	color: var(--muted-foreground);
+	font-size: 14px;
+	line-height: 1.6;
+	letter-spacing: -0.013em;
+}
+
+.api-example .label {
+	margin: 0 0 6px;
+	color: var(--faint);
+	font: 400 11px / 1.5 var(--font-mono);
+	letter-spacing: 0;
+	text-transform: none;
+}
+
+/* --- Pager -------------------------------------------------------------------------------- */
+
+/* Two cells sharing a border, like every grid on the site. */
+.pager {
+	display: grid;
+	grid-template-columns: 1fr 1fr;
+	max-width: 720px;
+	margin-top: 64px;
+	overflow: hidden;
+	border: 1px solid var(--border);
+	border-radius: 10px;
+}
+
+.pager > * + * {
+	border-left: 1px solid var(--border);
+}
+
+.pager a {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	padding: 16px 20px 18px;
+	color: var(--foreground);
+	font-size: 15px;
+	font-weight: 500;
+	letter-spacing: -0.012em;
+	text-decoration: none;
+	transition: background-color 150ms ease;
+}
+
+.pager a:hover {
+	background: var(--panel);
+}
+
+.pager-label {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	color: var(--fainter);
+	font: 400 11px / 1.5 var(--font-mono);
+	letter-spacing: 0;
+}
+
+.pager-next {
+	align-items: flex-end;
+	text-align: right;
+}
+
+/* --- Search (cmdk) ---------------------------------------------------------------------- */
+
+/* Up in the window, not centred: the list grows downward as results arrive. ui-sdk centres
+   the box with inset: 0 and margin: auto, so only the top moves. */
+.search-dialog {
+	top: 14vh !important;
+	bottom: auto !important;
+	margin-top: 0 !important;
+	width: min(640px, calc(100vw - 24px));
+	padding: 0 !important;
+	overflow: hidden;
+	border: 1px solid var(--input);
+	border-radius: 12px;
+	background: var(--panel);
+	box-shadow: none;
+	animation: none !important;
+}
+
+.search-backdrop {
+	position: fixed;
+	inset: 0;
+	background: rgb(0 0 0 / 0.6);
+}
+
+.search-field {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	height: 52px;
+	padding: 0 16px;
+	border-bottom: 1px solid var(--border);
+	color: var(--faint);
+}
+
+.search-field input {
+	flex: 1;
+	min-width: 0;
+	height: 100%;
+	border: 0;
+	background: transparent;
+	color: var(--foreground);
+	font: inherit;
+	font-size: 15px;
+	letter-spacing: -0.012em;
+	outline: none;
+}
+
+.search-field input::placeholder {
+	color: var(--fainter);
+}
+
+.search-list {
+	max-height: min(60vh, 440px);
+	padding: 6px;
+	overflow-y: auto;
+	overscroll-behavior: contain;
+	scroll-padding-block: 6px;
+	scrollbar-width: thin;
+	scrollbar-color: var(--input) transparent;
+}
+
+.search-list [cmdk-group-heading] {
+	padding: 10px 10px 6px;
+	color: var(--fainter);
+	font: 400 11px / 1 var(--font-mono);
+	letter-spacing: 0.04em;
+}
+
+.search-item {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	min-height: 40px;
+	padding: 8px 10px;
+	border-radius: 8px;
+	color: var(--muted-foreground);
+	cursor: pointer;
+	user-select: none;
+}
+
+.search-item[data-selected="true"] {
+	background: var(--accent);
+	color: var(--foreground);
+}
+
+.search-item-icon {
+	display: grid;
+	flex: none;
+	place-items: center;
+	width: 28px;
+	height: 28px;
+	border: 1px solid var(--input);
+	border-radius: 6px;
+	background: var(--background);
+	color: var(--faint);
+}
+
+.search-item-icon svg {
+	width: 14px;
+	height: 14px;
+}
+
+.search-item[data-selected="true"] .search-item-icon {
+	border-color: var(--dash);
+	color: var(--foreground);
+}
+
+.search-item-text {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	gap: 2px;
+	min-width: 0;
+}
+
+.search-item-title {
+	display: flex;
+	align-items: baseline;
+	gap: 8px;
+	overflow: hidden;
+	color: var(--foreground);
+	font-size: 14px;
+	font-weight: 500;
+	letter-spacing: -0.013em;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+
+.search-item-hint {
+	overflow: hidden;
+	color: var(--fainter);
+	font-size: 12.5px;
+	font-weight: 400;
+	text-overflow: ellipsis;
+}
+
+.search-item-excerpt {
+	display: -webkit-box;
+	overflow: hidden;
+	color: var(--faint);
+	font-size: 12.5px;
+	line-height: 1.5;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 2;
+}
+
+.search-item-excerpt mark {
+	background: none;
+	color: var(--foreground);
+	font-weight: 500;
+}
+
+.search-item-go {
+	flex: none;
+	width: 14px;
+	height: 14px;
+	color: var(--faint);
+	opacity: 0;
+}
+
+.search-item[data-selected="true"] .search-item-go {
+	opacity: 1;
+}
+
+.search-empty {
+	padding: 28px 16px;
+	color: var(--faint);
+	text-align: center;
+}
+
+.search-foot {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px 16px;
+	padding: 9px 16px;
+	border-top: 1px solid var(--border);
+	color: var(--fainter);
+	font-size: 12px;
+}
+
+.search-foot > span {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+}
+
+.search-foot-note {
+	margin-left: auto;
+}
+
+/* --- Footer ------------------------------------------------------------------------------ */
+
+.site-footer {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px 24px;
+	padding: 28px 0 40px;
+	border-top: 1px solid var(--border);
+	color: var(--faint);
+	font-size: 13px;
+	letter-spacing: -0.014em;
+}
+
+.site-footer-about {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+}
+
+.site-footer-name {
+	color: var(--muted-foreground);
+	font-weight: 500;
+}
+
+.site-footer a {
+	color: var(--faint);
+	text-decoration: none;
+	transition: color 150ms ease;
+}
+
+.site-footer a:hover {
+	color: var(--foreground);
+}
+
+.site-footer nav {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px 24px;
+}
+
+/* On a wide screen the author card's hairline and the footer's meet at the rail's edge: the
+   card's runs on through the rail's right padding, the footer's back through the column's
+   left gutter, one line across the frame. */
+@media (min-width: 861px) {
+	/* Whole-pixel heights from the window's foot (rail 28px padding + card 60px = footer 88px),
+	   so the two hairlines land on the same device pixel; a height from the text's line would
+	   be fractional and split them by a pixel on a retina screen. */
+	.site-author {
+		box-sizing: border-box;
+		height: 60px;
+		margin-right: -24px;
+		padding-right: 24px;
+	}
+	.site-footer {
+		box-sizing: border-box;
+		height: 88px;
+		margin-left: calc(-1 * var(--gutter));
+		padding-left: var(--gutter);
+	}
+}
+
+/* --- Home --------------------------------------------------------------------------------- */
+
+/* The same for the hero (Inter 44px in a 49.3px line). */
+.home {
+	padding-top: 92px;
+}
+
+.display {
+	max-width: 620px;
+	margin: 0;
+	color: var(--foreground);
+	font-size: 44px;
+	font-weight: 600;
+	line-height: 1.12;
+	letter-spacing: -0.03em;
+	text-wrap: pretty;
+}
+
+.display-tail {
+	color: var(--fainter);
+}
+
+.home-hero {
+	padding-bottom: 44px;
+}
+
+.home-lede {
+	max-width: 560px;
+	margin-top: 22px;
+	color: var(--muted-foreground);
+	font-size: 16px;
+	line-height: 1.75;
+	letter-spacing: -0.011em;
+	text-wrap: pretty;
+}
+
+.home-lede p {
+	margin: 0;
+}
+
+.home-actions {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 14px;
+	margin-top: 28px;
+}
+
+.home-aside {
+	margin-top: 26px;
+	color: var(--faint);
+	font-size: 15px;
+	line-height: 1.5;
+	letter-spacing: -0.012em;
+}
+
+/* The solid button is the light grey; the second action has a dashed outline. Hover: colour. */
+.btn {
+	display: inline-flex;
+	align-items: center;
+	gap: 10px;
+	height: 43px;
+	padding: 0 17px;
+	border: 0;
+	border-radius: 8px;
+	font: 500 14px / 1 var(--font-sans);
+	letter-spacing: -0.013em;
+	text-decoration: none;
+	cursor: pointer;
+	transition:
+		background-color 150ms ease,
+		color 150ms ease,
+		border-color 150ms ease;
+}
+
+.btn-solid {
+	background: #ededed;
+	color: #0a0a0a;
+}
+
+.btn-solid:hover {
+	background: #d4d4d4;
+}
+
+.btn-solid:active {
+	background: #c4c4c4;
+}
+
+button.btn-dashed {
+	height: 46px;
+	border: 1px dashed var(--dash);
+	background: transparent;
+	color: var(--muted-foreground);
+	font: 400 13px / 1 var(--font-mono);
+	letter-spacing: -0.014em;
+}
+
+.btn-dashed:hover {
+	border-color: var(--fainter);
+	color: var(--foreground);
+}
+
+.btn-dashed:active {
+	background: var(--panel);
+}
+
+.home-install-prompt {
+	color: var(--fainter);
+}
+
+/* Sections split by a hairline the column's width, ≈ 50px above and below. */
+.home-section {
+	padding: 52px 0 56px;
+	border-top: 1px solid var(--border);
+}
+
+.section-title {
+	margin: 0;
+	color: var(--foreground);
+	font-size: 22px;
+	font-weight: 600;
+	line-height: 1.5;
+	letter-spacing: -0.015em;
+	scroll-margin-top: calc(var(--bar) + 24px);
+}
+
+.home-section-intro {
+	max-width: 720px;
+	margin: 12px 0 0;
+	color: var(--muted-foreground);
+	font-size: 16px;
+	line-height: 1.65;
+	letter-spacing: -0.011em;
+	text-wrap: pretty;
+}
+
+.home-section-body {
+	margin-top: 30px;
+}
+
+/* Cells sharing their borders: the gap shows the hairline between them. */
+.home-grid {
+	display: grid;
+	gap: 1px;
+	overflow: hidden;
+	border: 1px solid var(--border);
+	border-radius: 10px;
+	background: var(--border);
+}
+
+.home-grid.cols-2 {
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.home-grid.cols-3 {
+	grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.home-cell {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	padding: 22px 24px 24px;
+	background: var(--background);
+	color: var(--foreground);
+}
+
+.home-cell h3 {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	align-self: stretch;
+	gap: 8px;
+	margin: 0 0 6px;
+	font-size: 15px;
+	font-weight: 500;
+	line-height: 1.5;
+	letter-spacing: -0.012em;
+}
+
+.home-cell-body {
+	flex: 1;
+	color: var(--muted-foreground);
+	font-size: 14px;
+	line-height: 1.6;
+	letter-spacing: -0.013em;
+	text-wrap: pretty;
+}
+
+.home-cell-body p {
+	margin: 0;
+}
+
+.home-cell-body a {
+	color: var(--foreground);
+	text-decoration: underline;
+	text-decoration-color: var(--fainter);
+	text-underline-offset: 3px;
+}
+
+/* A mono tag at the foot of a cell: what kind of thing it is. */
+.tag {
+	margin-top: 16px;
+	padding: 4px 7px;
+	border: 1px solid var(--input);
+	border-radius: 5px;
+	color: var(--faint);
+	font: 400 11px / 1 var(--font-mono);
+	letter-spacing: -0.016em;
+}
+
+.home-card {
+	text-decoration: none;
+	transition: background-color 150ms ease;
+}
+
+.home-card:hover {
+	background: var(--panel);
+}
+
+.home-card h3 svg {
+	flex: none;
+	color: var(--fainter);
+	transition: color 150ms ease;
+}
+
+.home-card:hover h3 svg {
+	color: var(--foreground);
+}
+
+.home-card:focus-visible {
+	outline-offset: -2px;
+}
+
+/* --- Narrow windows and phones ------------------------------------------------------------ */
+
+@media (max-width: 1100px) {
+	.home-grid.cols-3 {
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+	}
+}
+
+@media (max-width: 860px) {
+	:root:not(.playground-page) {
+		--bar: 57px;
+		--gutter: 16px;
+	}
+	.site-bar {
+		position: sticky;
+		top: 0;
+		z-index: 10;
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		height: var(--bar);
+		padding: 0 16px;
+		border-bottom: 1px solid var(--border);
+		background: var(--background);
+	}
+	.site-bar .site-wordmark {
+		align-self: center;
+	}
+	.site-bar-tools {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+	}
+	.site-bar button.search-button {
+		width: 34px;
+		padding: 0;
+		justify-content: center;
+	}
+	.site-bar .search-button > span,
+	.site-bar .search-button .kbd-group {
+		display: none;
+	}
+	.site-frame {
+		display: block;
+	}
+	.site-rail {
+		display: none;
+	}
+	/* Open, the rail covers the page below the bar. */
+	.site-rail.is-open {
+		position: fixed;
+		inset: var(--bar) 0 0;
+		z-index: 9;
+		display: flex;
+		height: auto;
+		padding: 24px 16px calc(28px + env(safe-area-inset-bottom, 0px));
+		border-right: 0;
+		background: var(--background);
+	}
+	/* The bar above already has the mark and search. */
+	.site-rail.is-open .site-rail-head {
+		display: none;
+	}
+	html.menu-open {
+		overflow: hidden;
+	}
+	.site-main {
+		padding: 36px 0 64px;
+	}
+	.home {
+		padding-top: 44px;
+	}
+	.display {
+		font-size: 34px;
+	}
+	.prose h1 {
+		font-size: 28px;
+	}
+	.home-grid.cols-2,
+	.home-grid.cols-3 {
+		grid-template-columns: minmax(0, 1fr);
+	}
+	.pager {
+		grid-template-columns: minmax(0, 1fr);
+	}
+	.pager > * + * {
+		border-left: 0;
+		border-top: 1px solid var(--border);
+	}
+	.pager > span {
+		display: none;
+	}
+	.search-dialog {
+		top: 12px !important;
+	}
+	.search-foot {
+		display: none;
+	}
+}
+
+.workbench-loading {
+	height: 100%;
+	background: var(--background);
+}

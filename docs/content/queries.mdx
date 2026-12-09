@@ -1,0 +1,35 @@
+export const meta = {
+	title: "Queries",
+	description:
+		"Ranges by date or due date, the next and previous occurrence, and checking dates against the rule.",
+	section: "Guide",
+	order: 4,
+};
+
+# Queries
+
+Compile a series once and query it as often as you like. Every query gives the same answer a walk from the first occurrence would: ranges jump straight to their start, but that is only an optimization.
+
+```ts twoslash
+import { createEngine, type Series } from "payrule";
+const engine = createEngine();
+declare const definition: Series;
+declare const from: string, to: string, date: string;
+// ---cut---
+const series = engine.compile(definition); // validate once, query many times
+
+series.between(from, to); // sorted by date
+series.between(from, to, { by: "dueDate" }); // select by due date instead
+series.next(date, { inclusive: true });
+series.previous(date);
+series.isOriginal(date); // does the rule produce this date?
+series.originals(from); // lazy iterator of original dates
+```
+
+- `between` returns occurrences whose date (or due date, with `by: "dueDate"`) falls in the range, sorted by date. Occurrences moved into the range from outside it are found.
+- `next` and `previous` skip cancelled occurrences and return `null` past the end of the series.
+- `isOriginal` and `originals` answer about the rule's dates, cancelled ones included: they are what exceptions are keyed by.
+
+## Errors
+
+Invalid series throw a `PayruleError` from `compile`, with a message that names the field: `Invalid changes[0].payment: grace must be a non-negative integer, got -2`. `validateRule(rule)` lists a rule's problems without throwing, for forms.

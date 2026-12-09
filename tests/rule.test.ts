@@ -1,0 +1,270 @@
+import { describe, it, expect } from "vite-plus/test";
+import { createEngine, type Rule, validateRule } from "../src";
+
+const engine = createEngine();
+const dates = (start: string, rule: Rule, to = "2026-12-31", from = start) =>
+	engine
+		.compile({ start, rule })
+		.between(from, to)
+		.map((o) => o.date);
+const take = (n: number, start: string, rule: Rule) =>
+	dates(start, rule).slice(0, n);
+
+describe("daily", () => {
+	it("repeats every N days", () => {
+		expect(take(3, "2024-02-28", { freq: "daily", interval: 2 })).toEqual([
+			"2024-02-28",
+			"2024-03-01",
+			"2024-03-03",
+		]);
+	});
+
+	it("filters by weekday", () => {
+		expect(
+			take(3, "2024-01-01", { freq: "daily", byWeekday: ["SA", "SU"] }),
+		).toEqual(["2024-01-06", "2024-01-07", "2024-01-13"]);
+	});
+});
+
+describe("weekly", () => {
+	it("defaults to the start's weekday", () => {
+		expect(take(2, "2024-01-03", { freq: "weekly" })).toEqual([
+			"2024-01-03",
+			"2024-01-10",
+		]);
+	});
+
+	it("picks weekdays across month boundaries", () => {
+		expect(
+			take(3, "2024-05-02", { freq: "weekly", byWeekday: ["MO", "TH"] }),
+		).toEqual(["2024-05-02", "2024-05-06", "2024-05-09"]);
+	});
+
+	it("keeps the phase with an interval", () => {
+		expect(
+			take(4, "2024-01-03", {
+				freq: "weekly",
+				interval: 2,
+				byWeekday: ["MO", "FR"],
+			}),
+		).toEqual(["2024-01-05", "2024-01-15", "2024-01-19", "2024-01-29"]);
+	});
+});
+
+describe("monthly", () => {
+	it("defaults to the start day and falls back to the last day", () => {
+		expect(take(4, "2024-01-31", { freq: "monthly" })).toEqual([
+			"2024-01-31",
+			"2024-02-29",
+			"2024-03-31",
+			"2024-04-30",
+		]);
+	});
+
+	it("can skip missing days like RRULE", () => {
+		expect(take(3, "2024-01-31", { freq: "monthly", skip: "omit" })).toEqual([
+			"2024-01-31",
+			"2024-03-31",
+			"2024-05-31",
+		]);
+	});
+
+	it("can move missing days forward", () => {
+		expect(take(3, "2024-01-31", { freq: "monthly", skip: "forward" })).toEqual(
+			["2024-01-31", "2024-03-01", "2024-03-31"],
+		);
+	});
+
+	it("counts negative month days from the end", () => {
+		expect(
+			take(3, "2024-01-01", { freq: "monthly", byMonthDay: [-1] }),
+		).toEqual(["2024-01-31", "2024-02-29", "2024-03-31"]);
+	});
+
+	it("does not repeat a day that two month days fall back to", () => {
+		expect(
+			take(3, "2024-02-01", { freq: "monthly", byMonthDay: [30, 31] }),
+		).toEqual(["2024-02-29", "2024-03-30", "2024-03-31"]);
+	});
+
+	it("supports positioned weekdays", () => {
+		expect(
+			take(3, "2024-01-01", { freq: "monthly", byWeekday: ["-1FR"] }),
+		).toEqual(["2024-01-26", "2024-02-23", "2024-03-29"]);
+		expect(
+			take(2, "2024-01-01", { freq: "monthly", byWeekday: ["2TU", "4TU"] }),
+		).toEqual(["2024-01-09", "2024-01-23"]);
+	});
+
+	it("skips months without a fifth weekday", () => {
+		expect(
+			take(2, "2024-01-01", { freq: "monthly", byWeekday: ["5MO"] }),
+		).toEqual(["2024-01-29", "2024-04-29"]);
+	});
+
+	it("intersects month days and weekdays (Friday the 13th)", () => {
+		expect(
+			take(3, "2024-01-01", {
+				freq: "monthly",
+				byMonthDay: [13],
+				byWeekday: ["FR"],
+			}),
+		).toEqual(["2024-09-13", "2024-12-13", "2025-06-13"]);
+	});
+
+	it("picks the last business day with bySetPos and byDayType", () => {
+		const r = createEngine({
+			calendars: { default: { holidays: ["2024-05-31"] } },
+		});
+		const series = r.compile({
+			start: "2024-05-01",
+			rule: { freq: "monthly", byDayType: "businessDay", bySetPos: [-1] },
+		});
+		expect(
+			series.between("2024-05-01", "2024-06-30").map((o) => o.date),
+		).toEqual(["2024-05-30", "2024-06-28"]);
+	});
+
+	it("filters months with byMonth", () => {
+		expect(take(3, "2024-01-15", { freq: "monthly", byMonth: [3, 9] })).toEqual(
+			["2024-03-15", "2024-09-15", "2025-03-15"],
+		);
+	});
+});
+
+describe("yearly", () => {
+	it("defaults to the start's month and day", () => {
+		expect(take(2, "2024-02-29", { freq: "yearly" })).toEqual([
+			"2024-02-29",
+			"2025-02-28",
+		]);
+	});
+
+	it("counts positioned weekdays within the month when byMonth is set", () => {
+		expect(
+			take(2, "2024-01-01", {
+				freq: "yearly",
+				byMonth: [11],
+				byWeekday: ["4TH"],
+			}),
+		).toEqual(["2024-11-28", "2025-11-27"]);
+	});
+
+	it("counts positioned weekdays within the year otherwise", () => {
+		expect(
+			take(2, "2024-01-01", { freq: "yearly", byWeekday: ["-1MO"] }),
+		).toEqual(["2024-12-30", "2025-12-29"]);
+	});
+
+	it("applies bySetPos to the whole year or to each month", () => {
+		const rule: Rule = {
+			freq: "yearly",
+			byMonth: [3, 9],
+			byDayType: "weekday",
+			bySetPos: [-1],
+		};
+		expect(take(2, "2024-01-01", rule)).toEqual(["2024-09-30", "2025-09-30"]);
+		expect(take(2, "2024-01-01", { ...rule, setPosScope: "month" })).toEqual([
+			"2024-03-29",
+			"2024-09-30",
+		]);
+	});
+});
+
+describe("bounds", () => {
+	it("stops after count occurrences", () => {
+		expect(dates("2024-01-01", { freq: "monthly", count: 3 })).toEqual([
+			"2024-01-01",
+			"2024-02-01",
+			"2024-03-01",
+		]);
+	});
+
+	it("stops at until (inclusive)", () => {
+		expect(
+			dates("2024-01-01", { freq: "weekly", until: "2024-01-15" }),
+		).toEqual(["2024-01-01", "2024-01-08", "2024-01-15"]);
+	});
+
+	it("never returns days before start", () => {
+		expect(
+			take(2, "2024-01-15", { freq: "monthly", byWeekday: ["1MO"] }),
+		).toEqual(["2024-02-05", "2024-03-04"]);
+	});
+
+	it("ends sparse rules that can never match", () => {
+		expect(
+			dates("2024-01-01", {
+				freq: "monthly",
+				byMonth: [2],
+				byMonthDay: [30],
+				skip: "omit",
+			}),
+		).toEqual([]);
+	});
+});
+
+describe("validateRule", () => {
+	it.each([
+		[{ freq: "hourly" }, /freq/],
+		[{ freq: "monthly", interval: 0 }, /interval/],
+		[{ freq: "monthly", byMonthDay: [0] }, /byMonthDay/],
+		[{ freq: "monthly", byMonth: [13] }, /byMonth/],
+		[{ freq: "monthly", bySetPos: [0] }, /bySetPos/],
+		[{ freq: "monthly", byWeekday: ["XX"] }, /byWeekday/],
+		[{ freq: "weekly", byWeekday: ["1MO"] }, /positioned/],
+		[{ freq: "weekly", byMonthDay: [1] }, /weekly/],
+		[{ freq: "monthly", count: 2, until: "2024-01-01" }, /count and until/],
+		[{ freq: "monthly", setPosScope: "month" }, /yearly/],
+		[{ freq: "monthly", skip: "sideways" }, /skip/],
+	])("reports %j", (rule, message) => {
+		expect(validateRule(rule as never).join("\n")).toMatch(message);
+	});
+
+	it("accepts a valid rule", () => {
+		expect(
+			validateRule({
+				freq: "monthly",
+				interval: 2,
+				byWeekday: ["-1FR", "MO"],
+				bySetPos: [1, -1],
+			}),
+		).toEqual([]);
+	});
+});
+
+describe("daily rules filtered by month day", () => {
+	it("keep only the listed days, counting from the month's end for negatives", () => {
+		expect(
+			engine
+				.compile({
+					start: "2024-01-01",
+					rule: { freq: "daily", byMonthDay: [1, -1] },
+				})
+				.between("2024-01-01", "2024-03-31")
+				.map((o) => o.date),
+		).toEqual([
+			"2024-01-01",
+			"2024-01-31",
+			"2024-02-01",
+			"2024-02-29",
+			"2024-03-01",
+			"2024-03-31",
+		]);
+	});
+});
+
+describe("positions from the end", () => {
+	it("skip months without that many matches", () => {
+		// The fifth Friday from the end only exists in months with five Fridays.
+		expect(
+			engine
+				.compile({
+					start: "2024-01-01",
+					rule: { freq: "monthly", byWeekday: ["-5FR"] },
+				})
+				.between("2024-01-01", "2024-12-31")
+				.map((o) => o.date),
+		).toEqual(["2024-03-01", "2024-05-03", "2024-08-02", "2024-11-01"]);
+	});
+});

@@ -1,0 +1,89 @@
+export const meta = {
+	title: "Getting started",
+	description:
+		"Install PayRule, create an engine with a business calendar and compile a first series.",
+	section: "Start",
+	order: 1,
+};
+
+# Getting started
+
+## Install
+
+```bash
+npm install payrule
+```
+
+PayRule is published as ESM only. It runs in browsers, Deno, Bun and Node.js 22.12 or later, where `require("payrule")` works too. It has no dependencies.
+
+## A first series
+
+An **engine** holds the date type and the business calendars; a **series** is one schedule with its edits. Compile a series once and query it as often as you like.
+
+```ts twoslash
+import { createEngine, mergePatch } from "payrule";
+
+const engine = createEngine({
+	calendars: {
+		default: { weekendDays: [6, 7], holidays: ["2024-01-01", "2024-04-23"] },
+	},
+});
+
+const rent = engine.compile({
+	start: "2024-01-01",
+	rule: { freq: "monthly" },
+	payment: { roll: "following" },
+	changes: [{ from: "2024-03-01", patch: { amount: 1100 } }], // from March on
+	exceptions: [{ date: "2024-05-01", cancelled: true }], // May skipped
+});
+
+rent.between("2024-01-01", "2024-06-30");
+// [
+//   { originalDate: "2024-01-01", date: "2024-01-01", dueDate: "2024-01-02", patch: undefined, moved: false },
+//   { originalDate: "2024-02-01", date: "2024-02-01", dueDate: "2024-02-01", patch: undefined, moved: false },
+//   { originalDate: "2024-03-01", date: "2024-03-01", dueDate: "2024-03-01", patch: { amount: 1100 }, moved: false },
+//   …
+// ]
+
+rent.next("2024-04-15"); // { date: "2024-06-01", dueDate: "2024-06-03", … }
+```
+
+Each occurrence has its **original date** (what the rule gave), its **date** (after shifts and moves) and its **due date** (after the payment policy). `patch` carries the data the changes and exceptions set; merge it into your own record:
+
+```ts twoslash
+import { type CompiledSeries, mergePatch } from "payrule";
+declare const rent: CompiledSeries<string, { amount: number }>;
+// ---cut---
+const entry = { label: "Rent", amount: 1000 };
+const [first] = rent.between("2024-03-01", "2024-03-31");
+mergePatch(entry, first.patch); // { label: "Rent", amount: 1100 }
+```
+
+## Several series at once
+
+`engine.between` merges many series by date and tags each occurrence with your key, for a ledger or a cash flow:
+
+```ts twoslash
+import { type CompiledSeries, createEngine } from "payrule";
+const engine = createEngine();
+declare const rent: CompiledSeries<string, { amount: number }>;
+// ---cut---
+engine.between(
+	[
+		{ key: "rent", series: rent },
+		{
+			key: "salary",
+			series: {
+				start: "2024-01-01",
+				rule: { freq: "monthly", byDayType: "businessDay", bySetPos: [-1] },
+			},
+		},
+	],
+	"2024-01-01",
+	"2024-12-31",
+); // [{ key: "rent", date: "2024-01-01", … }, { key: "salary", date: "2024-01-31", … }, …]
+```
+
+## Next
+
+The [rules](/rules) page lists every schedule PayRule understands; [business days](/business-days) covers due dates.

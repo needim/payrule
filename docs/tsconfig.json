@@ -1,0 +1,20 @@
+{
+	"extends": "../tsconfig.json",
+	"compilerOptions": {
+		"jsx": "react-jsx",
+		"lib": ["es2022", "dom", "dom.iterable"],
+		"types": ["vite-plus/client", "node"],
+		"isolatedDeclarations": false,
+		"declaration": false,
+		"allowImportingTsExtensions": true,
+		"noUncheckedIndexedAccess": false,
+		"exactOptionalPropertyTypes": false
+	},
+	"include": [
+		"src",
+		"../src",
+		"scripts",
+		"vite.config.ts",
+		"cloudflare.config.ts"
+	]
+}

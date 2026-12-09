@@ -1,0 +1,130 @@
+// The API reference: every export of payrule, read from the source at build time
+// (scripts/api-model.ts), grouped by the file that declares it.
+import raw from "virtual:payrule-api";
+import type { ApiEntry } from "../../scripts/api-model.ts";
+
+import { Fragment, type ReactNode } from "react";
+
+const entries = raw as (Omit<ApiEntry, "members" | "examples"> & {
+	signatureHtml: string;
+	headHtml: string;
+	examples: { title: string; html: string }[];
+	members: (ApiEntry["members"][number] & { html: string })[];
+})[];
+
+/** Code highlighted at build time by Shiki, from the library's own source. */
+function Code({ html, className }: { html: string; className?: string }) {
+	return (
+		<div
+			className={className ? `code-block ${className}` : "code-block"}
+			dangerouslySetInnerHTML={{ __html: html }}
+		/>
+	);
+}
+
+const MODULES: Record<string, string> = {
+	engine: "Engine",
+	series: "Series",
+	rule: "Rules",
+	business: "Business days",
+	adapters: "Date adapters",
+	calendar: "Calendar dates",
+	errors: "Errors",
+};
+
+/** TSDoc prose: paragraphs, and `code` spans as code. */
+function Doc({ text }: { text: string }) {
+	if (!text) return null;
+	return (
+		<>
+			{text.split(/\n{2,}/).map((paragraph, i) => (
+				<p key={i}>{inline(paragraph)}</p>
+			))}
+		</>
+	);
+}
+
+function inline(text: string): ReactNode[] {
+	return text
+		.split(/(`[^`]+`)/)
+		.map((part, i) =>
+			part.startsWith("`") && part.endsWith("`") ? (
+				<code key={i}>{part.slice(1, -1)}</code>
+			) : (
+				<Fragment key={i}>{part}</Fragment>
+			),
+		);
+}
+
+export const apiHeadings = (): { id: string; text: string; depth: number }[] =>
+	Object.keys(MODULES).flatMap((module) => {
+		const inModule = entries.filter((e) => e.module === module);
+		return inModule.length
+			? [
+					{ id: module, text: MODULES[module] ?? module, depth: 2 },
+					...inModule.map((e) => ({ id: e.name, text: e.name, depth: 3 })),
+				]
+			: [];
+	});
+
+export function ApiPage() {
+	return (
+		<>
+			<h1>API reference</h1>
+			<p className="lede">
+				Every export of <code>payrule</code>, generated from the source with the
+				TypeScript compiler, so it says exactly what the code does.
+			</p>
+			{Object.entries(MODULES).map(([module, title]) => {
+				const inModule = entries.filter((e) => e.module === module);
+				if (!inModule.length) return null;
+				return (
+					<section key={module}>
+						<h2 id={module}>{title}</h2>
+						{inModule.map((entry) => (
+							<article key={entry.name} className="api-entry">
+								<h3 id={entry.name}>
+									<code>{entry.name}</code>
+									<span className="api-kind">{entry.kind}</span>
+								</h3>
+								{entry.members.length > 0 ? (
+									<>
+										<Code html={entry.headHtml} />
+										<Doc text={entry.doc} />
+										<dl className="api-members">
+											{entry.members.map((m) => (
+												<div
+													key={m.name}
+													id={`${entry.name}.${m.name}`}
+													className="api-member"
+												>
+													<dt>
+														<Code html={m.html} />
+													</dt>
+													{m.doc && <dd>{inline(m.doc)}</dd>}
+												</div>
+											))}
+										</dl>
+									</>
+								) : (
+									<>
+										<Code html={entry.signatureHtml} />
+										<Doc text={entry.doc} />
+									</>
+								)}
+								{entry.examples.map((example, i) => (
+									<div key={i} className="api-example">
+										<p className="label">
+											{example.title ? inline(example.title) : "Example"}
+										</p>
+										<Code html={example.html} />
+									</div>
+								))}
+							</article>
+						))}
+					</section>
+				);
+			})}
+		</>
+	);
+}

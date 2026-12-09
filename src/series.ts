@@ -1,0 +1,534 @@
+import type { DateAdapter } from "./adapters";
+import {
+	type BusinessCalendar,
+	dueDay,
+	type PaymentPolicy,
+	policyReach,
+	validatePolicy,
+} from "./business";
+import {
+	type CivilDate,
+	type EpochDay,
+	fromEpochDay,
+	isValidCivil,
+	toEpochDay,
+} from "./calendar";
+import { PayruleError } from "./errors";
+import {
+	type CompiledRule,
+	compileRule,
+	type Rule,
+	validateRule,
+} from "./rule";
+
+/**
+ * A change that applies from `from` on: "this and following". Anything left
+ * out is inherited from the change before it.
+ */
+export interface Change<D = string, P = Record<string, unknown>> {
+	/** First original date the change applies to. */
+	from: D;
+	/** New rule; `null` pauses the series. Inherited when left out. */
+	rule?: Rule<D> | null;
+	/** Anchor of the new rule (its phase and default day). Defaults to `from`. */
+	start?: D | null;
+	/** Days added to every later occurrence. Inherited when left out. */
+	shift?: number | null;
+	/** New due date policy. Inherited when left out. */
+	payment?: PaymentPolicy | null;
+	/** Data for this and later occurrences, merged over earlier patches. */
+	patch?: P | null;
+}
+
+/** A change to one occurrence, keyed by the date the rule gave it. */
+export interface Exception<D = string, P = Record<string, unknown>> {
+	/**
+	 * The occurrence's original date. When the rule no longer gives this date (after a schedule
+	 * change), the exception is kept but has no effect; check with `isOriginal` and decide in
+	 * your app whether to carry it over, drop it or ask.
+	 */
+	date: D;
+	/** Removes the occurrence. */
+	cancelled?: boolean | null;
+	/** Moves the occurrence to another date. */
+	moveTo?: D | null;
+	/** Sets the due date exactly, skipping the payment policy. */
+	dueDate?: D | null;
+	/** Data for this occurrence, merged over the series' patches. */
+	patch?: P | null;
+}
+
+/** A recurring series: a rule, the changes made to it over time, and per-occurrence exceptions. */
+export interface Series<D = string, P = Record<string, unknown>> {
+	/** First day of the series; no occurrence comes before it. Also anchors the rule. */
+	start: D;
+	/** The rule; without one the series has a single occurrence on `start`. */
+	rule?: Rule<D> | null;
+	payment?: PaymentPolicy | null;
+	/** Name of the business calendar to use. Defaults to `"default"`. */
+	calendar?: string | null;
+	/** Last original date of the series (inclusive). */
+	until?: D | null;
+	changes?: readonly Change<D, P>[] | null;
+	exceptions?: readonly Exception<D, P>[] | null;
+}
+
+export interface Occurrence<D = string, P = Record<string, unknown>> {
+	/** The date the rule gave this occurrence; the key for exceptions. */
+	originalDate: D;
+	/** When it happens, after shifts and moves. */
+	date: D;
+	/** When it is due, after the payment policy. */
+	dueDate: D;
+	/** Merged patches of the changes and the exception that apply, if any. */
+	patch: P | undefined;
+	/** Whether an exception moved it. */
+	moved: boolean;
+}
+
+export interface CompiledSeries<D = string, P = Record<string, unknown>> {
+	/** Occurrences whose `date` (or `dueDate`) falls in `[from, to]`, sorted by date. */
+	between(
+		from: D,
+		to: D,
+		options?: { by?: "date" | "dueDate" },
+	): Occurrence<D, P>[];
+	/** The first occurrence after `date` (or on it, with `inclusive`). */
+	next(date: D, options?: { inclusive?: boolean }): Occurrence<D, P> | null;
+	/** The last occurrence before `date` (or on it, with `inclusive`). */
+	previous(date: D, options?: { inclusive?: boolean }): Occurrence<D, P> | null;
+	/** Whether the rule produces `date` as an original date (cancelled or not). */
+	isOriginal(date: D): boolean;
+	/** Original dates from `from` on (cancelled ones included), in order. Can be endless. */
+	originals(from?: D): IterableIterator<D>;
+}
+
+interface Segment<P> {
+	readonly from: EpochDay;
+	/** Last original day (inclusive). */
+	to: EpochDay;
+	readonly rule: CompiledRule | null;
+	/** The single day of a series without a rule. */
+	readonly single: EpochDay | null;
+	readonly shift: number;
+	readonly policy: PaymentPolicy;
+	readonly patch: P | undefined;
+}
+
+interface CompiledException<P> {
+	readonly cancelled: boolean;
+	readonly moveTo: EpochDay | null;
+	readonly dueDate: EpochDay | null;
+	readonly patch: P | undefined;
+}
+
+/** Copies the set fields of `patch` over `base`; `undefined` means "not set". */
+export function mergePatch<P>(
+	base: P | undefined,
+	patch: P | null | undefined,
+): P | undefined {
+	if (patch == null) return base;
+	const result = { ...base } as Record<string, unknown>;
+	for (const [key, value] of Object.entries(patch as Record<string, unknown>)) {
+		if (value !== undefined) result[key] = value;
+	}
+	return result as P;
+}
+
+/** Periods in a row without an occurrence before a rule is treated as exhausted. */
+const MAX_EMPTY_PERIODS = 5000;
+/** How far `next`/`previous` look, in days. */
+const MAX_SEARCH_DAYS = 366 * 200;
+
+/** Internal query by epoch days, used by the engine to merge series without re-reading dates. */
+export const COLLECT: unique symbol = Symbol("payrule.collect");
+
+export type Collected<D, P> = {
+	day: EpochDay;
+	original: EpochDay;
+	occurrence: Occurrence<D, P>;
+};
+
+export interface InternalSeries<D, P> extends CompiledSeries<D, P> {
+	[COLLECT](lo: EpochDay, hi: EpochDay, byDue: boolean): Collected<D, P>[];
+}
+
+export function compileSeries<D, P>(
+	series: Series<D, P>,
+	adapter: DateAdapter<D>,
+	calendars: ReadonlyMap<string, BusinessCalendar>,
+	writeDate?: (day: EpochDay) => D,
+): CompiledSeries<D, P> {
+	const fail = (message: string): never => {
+		throw new PayruleError(message);
+	};
+	const read = (date: D, field: string): EpochDay => {
+		let parts: CivilDate;
+		try {
+			parts = adapter.toParts(date);
+		} catch (error) {
+			return fail(
+				`Invalid ${field}: ${error instanceof Error ? error.message : String(error)}`,
+			);
+		}
+		const { year, month, day } = parts ?? ({} as CivilDate);
+		if (!isValidCivil(year, month, day))
+			fail(`Invalid ${field}: ${JSON.stringify(parts)}`);
+		return toEpochDay(year, month, day);
+	};
+	const write =
+		writeDate ?? ((day: EpochDay): D => adapter.fromParts(fromEpochDay(day)));
+
+	const calendarName = series.calendar ?? "default";
+	const calendar =
+		calendars.get(calendarName) ??
+		fail(`Unknown calendar ${JSON.stringify(calendarName)}`);
+
+	const checkRule = (rule: Rule<D> | null | undefined, field: string) => {
+		if (rule == null) return;
+		const issues = validateRule(rule as Rule<unknown>);
+		if (issues.length) fail(`Invalid ${field}: ${issues.join("; ")}`);
+	};
+	const checkPolicy = (
+		policy: PaymentPolicy | null | undefined,
+		field: string,
+	) => {
+		if (policy == null) return;
+		const issues = validatePolicy(policy);
+		if (issues.length) fail(`Invalid ${field}: ${issues.join("; ")}`);
+	};
+
+	const start = read(series.start, "start");
+	const seriesUntil =
+		series.until != null
+			? read(series.until, "until")
+			: Number.POSITIVE_INFINITY;
+	checkRule(series.rule, "rule");
+	checkPolicy(series.payment, "payment");
+
+	// Build the segments in order of `from`.
+	const changes = (series.changes ?? [])
+		.map((change, k) => ({
+			change,
+			from: read(change.from, `changes[${k}].from`),
+			k,
+		}))
+		.sort((a, b) => a.from - b.from || a.k - b.k);
+
+	const ruleEnd = (rule: Rule<D> | null | undefined, field: string): EpochDay =>
+		rule?.until != null
+			? read(rule.until, `${field}.until`)
+			: Number.POSITIVE_INFINITY;
+
+	const segments: Segment<P>[] = [];
+	let rule = series.rule ?? null;
+	let anchor = start;
+	let shift = 0;
+	let policy: PaymentPolicy = series.payment ?? {};
+	let patch: P | undefined;
+	let single: EpochDay | null = series.rule ? null : start;
+
+	const push = (from: EpochDay, field: string) => {
+		const compiled = rule
+			? compileRule(rule as Rule<unknown>, fromEpochDay(anchor), calendar)
+			: null;
+		segments.push({
+			from,
+			to: Math.min(seriesUntil, ruleEnd(rule, field)),
+			rule: compiled,
+			single,
+			shift,
+			policy,
+			patch,
+		});
+	};
+	push(start, "rule");
+
+	for (const { change, from, k } of changes) {
+		const field = `changes[${k}]`;
+		if (from < start) fail(`${field}.from is before the series start`);
+		if (change.rule !== undefined) {
+			checkRule(change.rule, `${field}.rule`);
+			rule = change.rule;
+			single = null;
+			anchor =
+				change.start != null ? read(change.start, `${field}.start`) : from;
+		} else if (change.start != null) {
+			anchor = read(change.start, `${field}.start`);
+		}
+		if (change.shift != null) {
+			if (!Number.isInteger(change.shift))
+				fail(`${field}.shift must be an integer`);
+			shift = change.shift;
+		}
+		if (change.payment !== undefined) {
+			checkPolicy(change.payment, `${field}.payment`);
+			policy = change.payment ?? {};
+		}
+		patch = mergePatch(patch, change.patch);
+		push(from, `${field}.rule`);
+	}
+
+	// Each segment ends where the next begins.
+	for (const [k, segment] of segments.entries()) {
+		const next = segments[k + 1];
+		if (next) segment.to = Math.min(segment.to, next.from - 1);
+	}
+
+	/** Original days of a segment in `[lo, hi]`, ascending. */
+	function* segmentOriginals(
+		segment: Segment<P>,
+		lo: EpochDay,
+		hi: EpochDay = Number.POSITIVE_INFINITY,
+	): Generator<EpochDay> {
+		const first = Math.max(lo, segment.from);
+		const end = Math.min(hi, segment.to);
+		if (first > end) return;
+		if (segment.single !== null) {
+			if (segment.single >= first && segment.single <= end)
+				yield segment.single;
+			return;
+		}
+		const compiled = segment.rule;
+		if (!compiled) return;
+		// Start one period early: a day pushed forward by `skip` can spill over.
+		let i =
+			Math.floor((compiled.periodOf(first) - 1) / compiled.step) *
+			compiled.step;
+		let last = Number.NEGATIVE_INFINITY;
+		let empty = 0;
+		const days: EpochDay[] = [];
+		for (; ; i += compiled.step) {
+			if (compiled.periodStart(i) > end) return;
+			// Each generator has its own array, so resuming another can't overwrite it.
+			days.length = compiled.days(i, days);
+			let produced = false;
+			for (const day of days) {
+				if (day < first || day <= last) continue;
+				if (day > end) return;
+				last = day;
+				produced = true;
+				yield day;
+			}
+			if (produced) empty = 0;
+			else if (++empty > MAX_EMPTY_PERIODS) return;
+		}
+	}
+
+	// Apply `count`: a rule ends on its count-th original date.
+	{
+		let current: Rule<D> | null = series.rule ?? null;
+		const rulesBySegment: (Rule<D> | null)[] = [current];
+		for (const { change } of changes) {
+			if (change.rule !== undefined) current = change.rule;
+			rulesBySegment.push(current);
+		}
+		// A segment that only changes data continues the count of the segment it came from:
+		// `first` is where the run of segments sharing this rule began.
+		let first = start;
+		segments.forEach((segment, k) => {
+			if (k > 0 && rulesBySegment[k] !== rulesBySegment[k - 1])
+				first = segment.from;
+			const count = rulesBySegment[k]?.count;
+			if (count == null || !segment.rule) return;
+			let remaining = count;
+			if (first !== segment.from) {
+				// Only the count matters here, not the days.
+				const earlier = segmentOriginals(
+					{ ...segment, from: first, to: segment.from - 1 },
+					first,
+				);
+				while (!earlier.next().done) remaining--;
+			}
+			if (remaining <= 0) {
+				segment.to = segment.from - 1;
+				return;
+			}
+			for (const day of segmentOriginals(segment, segment.from)) {
+				if (--remaining === 0) {
+					segment.to = Math.min(segment.to, day);
+					return;
+				}
+			}
+		});
+	}
+
+	const exceptions = new Map<EpochDay, CompiledException<P>>();
+	(series.exceptions ?? []).forEach((exception, k) => {
+		const field = `exceptions[${k}]`;
+		exceptions.set(read(exception.date, `${field}.date`), {
+			cancelled: !!exception.cancelled,
+			moveTo:
+				exception.moveTo != null
+					? read(exception.moveTo, `${field}.moveTo`)
+					: null,
+			dueDate:
+				exception.dueDate != null
+					? read(exception.dueDate, `${field}.dueDate`)
+					: null,
+			patch: exception.patch ?? undefined,
+		});
+	});
+
+	const segmentAt = (original: EpochDay): Segment<P> | null => {
+		for (let k = segments.length - 1; k >= 0; k--) {
+			const segment = segments[k];
+			if (segment && original >= segment.from)
+				return original <= segment.to ? segment : null;
+		}
+		return null;
+	};
+
+	const isOriginalDay = (day: EpochDay): boolean => {
+		const segment = segmentAt(day);
+		if (!segment) return false;
+		if (segment.single !== null) return segment.single === day;
+		if (!segment.rule) return false;
+		for (const original of segmentOriginals(segment, day, day))
+			return original === day;
+		return false;
+	};
+
+	/** The occurrence of an original day that isn't cancelled (callers skip those). */
+	const occurrenceOf = (
+		original: EpochDay,
+		segment: Segment<P>,
+	): Occurrence<D, P> => {
+		const exception = exceptions.get(original);
+		const date = exception?.moveTo ?? original + segment.shift;
+		const due = exception?.dueDate ?? dueDay(date, segment.policy, calendar);
+		const dateValue = write(date);
+		return {
+			originalDate:
+				original === date && adapter.immutable ? dateValue : write(original),
+			date: dateValue,
+			dueDate: due === date && adapter.immutable ? dateValue : write(due),
+			patch: exception?.patch
+				? mergePatch(segment.patch, exception.patch)
+				: segment.patch,
+			moved: exception?.moveTo != null,
+		};
+	};
+
+	/** Occurrences with the match day (date or due date) in `[lo, hi]`, unsorted, with their match days. */
+	const collect = (
+		lo: EpochDay,
+		hi: EpochDay,
+		byDue: boolean,
+	): { day: EpochDay; original: EpochDay; occurrence: Occurrence<D, P> }[] => {
+		const found: {
+			day: EpochDay;
+			original: EpochDay;
+			occurrence: Occurrence<D, P>;
+		}[] = [];
+		const matchDay = (
+			date: EpochDay,
+			segment: Segment<P>,
+			exception?: CompiledException<P>,
+		) =>
+			byDue
+				? (exception?.dueDate ?? dueDay(date, segment.policy, calendar))
+				: date;
+
+		for (const segment of segments) {
+			const reach = byDue
+				? policyReach(segment.policy)
+				: { before: 0, after: 0 };
+			const first = lo - segment.shift - reach.after;
+			const last = hi - segment.shift + reach.before;
+			if (first > segment.to || last < segment.from) continue;
+			for (const original of segmentOriginals(segment, first, last)) {
+				const exception = exceptions.get(original);
+				if (exception?.cancelled || exception?.moveTo != null) continue;
+				const date = original + segment.shift;
+				const day = matchDay(date, segment, exception);
+				if (day < lo || day > hi) continue;
+				found.push({
+					day: date,
+					original,
+					occurrence: occurrenceOf(original, segment),
+				});
+			}
+		}
+		// Moved occurrences are found by their exception, wherever they came from.
+		for (const [original, exception] of exceptions) {
+			if (exception.cancelled || exception.moveTo === null) continue;
+			const segment = segmentAt(original);
+			if (!segment) continue;
+			const day = matchDay(exception.moveTo, segment, exception);
+			if (day < lo || day > hi || !isOriginalDay(original)) continue;
+			found.push({
+				day: exception.moveTo,
+				original,
+				occurrence: occurrenceOf(original, segment),
+			});
+		}
+		return found.sort((a, b) => a.day - b.day || a.original - b.original);
+	};
+
+	const lastPossibleDay = (): EpochDay => {
+		let last = Number.NEGATIVE_INFINITY;
+		for (const segment of segments) {
+			if (segment.single !== null || segment.rule)
+				last = Math.max(last, segment.to + segment.shift);
+		}
+		for (const exception of exceptions.values()) {
+			if (exception.moveTo !== null) last = Math.max(last, exception.moveTo);
+		}
+		return last;
+	};
+
+	const firstPossibleDay = (): EpochDay => {
+		let first = Number.POSITIVE_INFINITY;
+		for (const segment of segments)
+			first = Math.min(first, segment.from + Math.min(segment.shift, 0));
+		for (const exception of exceptions.values()) {
+			if (exception.moveTo !== null) first = Math.min(first, exception.moveTo);
+		}
+		return first;
+	};
+
+	const compiled: InternalSeries<D, P> = {
+		[COLLECT]: collect,
+		between(from, to, options) {
+			const lo = read(from, "from");
+			const hi = read(to, "to");
+			return collect(lo, hi, options?.by === "dueDate").map(
+				(f) => f.occurrence,
+			);
+		},
+
+		next(date, options) {
+			const after = read(date, "date") + (options?.inclusive ? 0 : 1);
+			const end = Math.min(lastPossibleDay(), after + MAX_SEARCH_DAYS);
+			for (let span = 64, lo = after; lo <= end; lo += span, span *= 2) {
+				const found = collect(lo, Math.min(lo + span - 1, end), false);
+				const hit = found[0];
+				if (hit) return hit.occurrence;
+			}
+			return null;
+		},
+
+		previous(date, options) {
+			const before = read(date, "date") - (options?.inclusive ? 0 : 1);
+			const end = Math.max(firstPossibleDay(), before - MAX_SEARCH_DAYS);
+			for (let span = 64, hi = before; hi >= end; hi -= span, span *= 2) {
+				const found = collect(Math.max(hi - span + 1, end), hi, false);
+				const hit = found.at(-1);
+				if (hit) return hit.occurrence;
+			}
+			return null;
+		},
+
+		isOriginal: (date) => isOriginalDay(read(date, "date")),
+
+		*originals(from) {
+			const lo = from != null ? read(from, "from") : start;
+			for (const segment of segments) {
+				for (const original of segmentOriginals(segment, lo))
+					yield write(original);
+			}
+		},
+	};
+	return compiled;
+}

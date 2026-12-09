@@ -1,0 +1,2549 @@
+import { Input } from "@ui-sdk/react/input";
+import {
+	ChevronDown,
+	Code,
+	Database,
+	FlaskConical,
+	Link,
+	Pencil,
+	Plus,
+	RotateCcw,
+	Share2,
+	X,
+} from "lucide-react";
+import {
+	Popover,
+	PopoverContent,
+	PopoverTitle,
+	PopoverTrigger,
+} from "@ui-sdk/react/popover";
+import { Switch, SwitchThumb } from "@ui-sdk/react/switch";
+import { Tabs, TabsList, TabsPanel, TabsTab } from "@ui-sdk/react/tabs";
+import { Menu, MenuContent, MenuItem, MenuTrigger } from "@ui-sdk/react/menu";
+import {
+	Toast,
+	ToastDescription,
+	ToastRegion,
+	ToastTitle,
+	toast,
+} from "@ui-sdk/react/toast";
+import { Toggle } from "@ui-sdk/react/toggle";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@ui-sdk/react/tooltip";
+import {
+	Fragment,
+	type ReactNode,
+	useCallback,
+	useEffect,
+	useMemo,
+	useState,
+} from "react";
+import {
+	type CompiledSeries,
+	createEngine,
+	type PaymentPolicy,
+	type Rule,
+	type WeekdayCode,
+} from "../../src";
+import {
+	DataDiff,
+	MarkedJson,
+	type PreviewDate,
+	ScheduleEditor,
+	type ScheduleValue,
+} from "./components";
+import { type Derivation, derive } from "./explain";
+import { Mark } from "./site/Chrome";
+import { exportCode, exportInput, exportTest } from "./export";
+import { SCENARIO_GROUPS, SCENARIOS, scenarioById } from "./scenarios";
+import { decodeShared, encodeShared, isSharedLink } from "./share";
+import {
+	CashFlow,
+	type Companion,
+	DateCard,
+	Derivations,
+	MonthView,
+	statusOf,
+} from "./views";
+import {
+	type PlaygroundState,
+	dayDiff,
+	type EntryData,
+	type Patch,
+	patchesTouching,
+} from "./model";
+import { describe, formatDate, WEEKDAYS } from "./schedule";
+import {
+	numberOf,
+	type Op,
+	replay,
+	type Step,
+	type Tone,
+	targetOf,
+} from "./story";
+import {
+	buildRows,
+	formatIndex,
+	formatMoney,
+	holidayName,
+	indexWidth,
+	type Row,
+	TR_HOLIDAYS,
+} from "./support";
+import { ACTION_MARK, MARK_LABEL, rowMarks, stepMark } from "./marks";
+import {
+	Button,
+	Chips,
+	Choice,
+	DateField,
+	FieldRow,
+	Labelled,
+	Modal,
+	NumberField,
+	type Option,
+	ScenarioButton,
+	Segmented,
+	ShortcutButton,
+	TextField,
+} from "./ui";
+
+type Scope = "only" | "following" | "all";
+
+type ModalState =
+	| { kind: "details"; row: Row }
+	| { kind: "edit"; row: Row }
+	| { kind: "delete"; row: Row }
+	| { kind: "schedule"; row: Row }
+	| { kind: "overwrite"; patch: Patch; count: number };
+
+/**
+ * A story in the menu's preview pane: its group, name and point, the schedule it starts from,
+ * then its steps as the story panel would list them, each with its tone's dot.
+ */
+function ScenarioPreview({ id, steps }: { id: string; steps: Step[] }) {
+	const scenario = scenarioById(id);
+	if (!scenario) return null;
+	const group = SCENARIO_GROUPS.find((g) => g.id === scenario.group);
+	const [create, ...rest] = steps;
+	return (
+		<>
+			<p className="label sp-group">{group?.label}</p>
+			<h4 className="sp-name">{scenario.name}</h4>
+			<p className="sp-shows">{scenario.shows}</p>
+			{create?.detail && <p className="sp-schedule">{create.detail}</p>}
+			<ol className="sp-steps">
+				{rest.map((step, i) => (
+					<li key={i} className="step-item" data-mark={stepMark(step.op).mark}>
+						<span className="sp-dot" aria-hidden="true" />
+						<span className="sp-kind">{stepMark(step.op).label}</span>
+						<span className="sp-text">{step.text}</span>
+					</li>
+				))}
+			</ol>
+			<p className="sp-hint">Click or press Enter to play</p>
+		</>
+	);
+}
+
+const ENTRY_TYPES: Option<EntryData["type"]>[] = [
+	{ value: "income", label: "Income" },
+	{ value: "expense", label: "Expense" },
+];
+
+/** On narrow screens one panel shows at a time. */
+type Pane = "story" | "ledger" | "settings";
+const PANES: Option<Pane>[] = [
+	{ value: "settings", label: "Settings" },
+	{ value: "ledger", label: "Ledger" },
+	{ value: "story", label: "Story" },
+];
+
+const EDIT_SCOPES: Option<Scope>[] = [
+	{ value: "only", label: "Only this" },
+	{ value: "following", label: "This and following" },
+	{ value: "all", label: "All occurrences" },
+];
+
+/** Amounts are Turkish lira, whole numbers. */
+const TRY: Intl.NumberFormatOptions = {
+	style: "currency",
+	currency: "TRY",
+	maximumFractionDigits: 0,
+};
+
+/** The rows' left bar: none for the base schedule, then three tones in turn, one per change. */
+/** Rows before any change get no bar; each change takes the next of three hues. */
+const segmentTone = (segment: number) => (segment < 0 ? 0 : (segment % 3) + 1);
+
+/** Scrolls the story list, not the page, so the selected step is in view. */
+const revealInList = (step: HTMLElement | null) => {
+	const list = step?.closest<HTMLElement>(".steps");
+	if (!step || !list) return;
+	const top = step.offsetTop;
+	const bottom = top + step.offsetHeight;
+	if (top < list.scrollTop) list.scrollTop = top;
+	else if (bottom > list.scrollTop + list.clientHeight)
+		list.scrollTop = bottom - list.clientHeight;
+};
+
+/** ISO weekday n (1 = Monday) is WEEKDAY_CODES[n - 1]. */
+const WEEKDAY_CODES: WeekdayCode[] = WEEKDAYS.map((w) => w.code);
+const WEEKDAY_OPTIONS = WEEKDAYS.map((w) => ({
+	value: w.code,
+	label: w.short,
+}));
+
+const firstStep: Step = {
+	op: { type: "create" },
+	text: "Created Salary",
+	detail:
+		"₺50.000 income, monthly on the second-to-last business day from 1 Nov 2025",
+	tone: "create",
+};
+
+const snapshot = (state: PlaygroundState) =>
+	JSON.stringify(state.removed ? { ...state, removed: true } : state, null, 2);
+
+/** The real today; the playground can simulate another. */
+const REAL_TODAY = new Date().toISOString().slice(0, 10);
+
+type View = "list" | "month" | "flow";
+const VIEWS: Option<View>[] = [
+	{ value: "list", label: "List" },
+	{ value: "month", label: "Month" },
+	{ value: "flow", label: "Cash flow" },
+];
+
+/** The story at one moment: its steps and the one being viewed. */
+interface Story {
+	steps: Step[];
+	selected: number;
+}
+
+/** Undo/redo over the story. Each entry keeps the story before (or after) a change and its name. */
+interface History {
+	now: Story;
+	past: { story: Story; label: string }[];
+	future: { story: Story; label: string }[];
+}
+
+const START: Story = { steps: [firstStep], selected: 0 };
+const HISTORY_LIMIT = 200;
+
+export function App() {
+	// The hash this page opened with, read once: the URL is rewritten as the story changes.
+	const [opening] = useState(() => window.location.hash);
+	// A story link decodes asynchronously; until it has, nothing renders and nothing rewrites the URL.
+	const [ready, setReady] = useState(() => !isSharedLink(opening));
+	const [history, setHistory] = useState<History>({
+		now: START,
+		past: [],
+		future: [],
+	});
+	const { steps, selected } = history.now;
+	/** Changes the story and records it, so undo can step back; a new change clears redo. */
+	const commit = useCallback(
+		(label: string, next: (now: Story) => Story) =>
+			setHistory((h) => {
+				const story = next(h.now);
+				// A change that changes nothing (Start over at the start, the sample over itself) isn't kept.
+				if (JSON.stringify(story) === JSON.stringify(h.now)) return h;
+				return {
+					now: story,
+					past: [...h.past, { story: h.now, label }].slice(-HISTORY_LIMIT),
+					future: [],
+				};
+			}),
+		[],
+	);
+	const undo = () =>
+		setHistory((h) => {
+			const last = h.past.at(-1);
+			if (!last) return h;
+			return {
+				now: last.story,
+				past: h.past.slice(0, -1),
+				future: [{ story: h.now, label: last.label }, ...h.future],
+			};
+		});
+	const redo = () =>
+		setHistory((h) => {
+			const [next, ...rest] = h.future;
+			if (!next) return h;
+			return {
+				now: next.story,
+				past: [...h.past, { story: h.now, label: next.label }],
+				future: rest,
+			};
+		});
+	/** Selecting a step only looks at the story; it isn't a change to undo. */
+	const setSelected = (index: number) =>
+		setHistory((h) => ({ ...h, now: { ...h.now, selected: index } }));
+	const [modal, setModal] = useState<ModalState | null>(null);
+	const [limit, setLimit] = useState(18);
+	const [onlyChanges, setOnlyChanges] = useState(true);
+	const [pane, setPane] = useState<Pane>("ledger");
+	const [weekendDays, setWeekendDays] = useState<number[]>([6, 7]);
+	const [useHolidays, setUseHolidays] = useState(true);
+	const [today, setToday] = useState(REAL_TODAY);
+
+	useEffect(() => {
+		if (ready) return;
+		let cancelled = false;
+		// decodeShared resolves to null on a bad link; it doesn't reject.
+		void decodeShared(opening).then((shared) => {
+			if (cancelled) return;
+			if (shared) {
+				setHistory({
+					now: { steps: shared.steps, selected: shared.selected },
+					past: [],
+					future: [],
+				});
+				setWeekendDays(shared.weekendDays);
+				setUseHolidays(shared.useHolidays);
+				if (shared.today) setToday(shared.today);
+			}
+			setReady(true);
+		});
+		return () => {
+			cancelled = true;
+		};
+	}, [opening, ready]);
+	const [view, setView] = useState<View>("list");
+	const [flowKeys, setFlowKeys] = useState<string[]>(["rent", "card", "loan"]);
+
+	const engine = useMemo(
+		() =>
+			createEngine({
+				calendars: {
+					default: {
+						weekendDays,
+						holidays: useHolidays ? TR_HOLIDAYS.map((h) => h.date) : [],
+					},
+				},
+			}),
+		[weekendDays, useHolidays],
+	);
+
+	// Every step is replayed from the start, so any step can be removed.
+	const replayed = useMemo(() => replay(steps, engine), [steps, engine]);
+	const state = replayed[selected].state;
+	const previous = selected > 0 ? replayed[selected - 1].state : null;
+	const viewingPast = selected < steps.length - 1;
+
+	const compiled = useMemo((): {
+		series?: CompiledSeries<string, Patch>;
+		error?: string;
+	} => {
+		try {
+			return { series: engine.compile(state.series) };
+		} catch (error) {
+			return { error: error instanceof Error ? error.message : String(error) };
+		}
+	}, [engine, state.series]);
+
+	const { rows, hasMore } = useMemo(
+		() =>
+			compiled.series && !state.removed
+				? buildRows(state, compiled.series, limit)
+				: { rows: [] as Row[], hasMore: false },
+		[compiled, state, limit],
+	);
+	const width = indexWidth(rows);
+
+	const orphans = useMemo(
+		() =>
+			compiled.series
+				? (state.series.exceptions ?? []).filter(
+						(e) => !compiled.series?.isOriginal(e.date),
+					)
+				: [],
+		[compiled, state.series.exceptions],
+	);
+
+	const run = useCallback(
+		(op: Op, text: string, tone: Tone, detail?: string) => {
+			commit(`Add “${text}”`, (now) => ({
+				steps: [
+					...now.steps.slice(0, now.selected + 1),
+					{ op, text, tone, detail },
+				],
+				selected: now.selected + 1,
+			}));
+			setModal(null);
+		},
+		[commit],
+	);
+
+	/** The first dates a schedule would produce, for the form's preview. */
+	const previewDates = useCallback(
+		(value: ScheduleValue): PreviewDate[] => {
+			try {
+				const series = engine.compile({
+					start: value.start,
+					rule: value.rule,
+					payment: value.payment ?? null,
+				});
+				const end = `${Number(value.start.slice(0, 4)) + 3}-12-31`;
+				return series
+					.between(value.start, end)
+					.slice(0, 3)
+					.map((o) => ({ date: o.date, due: o.dueDate }));
+			} catch {
+				return [];
+			}
+		},
+		[engine],
+	);
+
+	const [composerOpen, setComposerOpen] = useState(false);
+
+	const removeStep = (index: number) =>
+		commit(`Remove step ${index + 1}`, (now) => ({
+			steps: now.steps.filter((_, k) => k !== index),
+			selected: now.selected >= index ? now.selected - 1 : now.selected,
+		}));
+
+	/** "#6 · amount ₺55.000": the number comes from the series before the step. */
+	const titleOf = (index: number) => {
+		const step = steps[index];
+		const date = targetOf(step.op);
+		if (!date) return step.text;
+		const n =
+			index > 0 ? numberOf(replayed[index - 1].state, date, engine) : undefined;
+		return `${n ? formatIndex(n, width) : formatDate(date)} · ${step.text}`;
+	};
+
+	/** Loads a ready-made story; undo brings back the one before it. */
+	// Every story's steps, built once, for the menu's preview pane.
+	const scenarioSteps = useMemo(
+		() => new Map(SCENARIOS.map((s) => [s.id, s.build(engine)])),
+		[engine],
+	);
+
+	const playScenario = (id: string) => {
+		const scenario = scenarioById(id);
+		if (!scenario) return;
+		const list = scenario.build(engine);
+		commit(`Play “${scenario.name}”`, () => ({
+			steps: list,
+			selected: list.length - 1,
+		}));
+		setLimit(18);
+	};
+
+	// Opening the page with #sample plays the sample story.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: run once on load
+	useEffect(() => {
+		// The sample is where history starts, not a change to undo; setting it (rather than
+		// committing it) also stays correct when StrictMode runs this effect twice.
+		if (opening !== "#sample") return;
+		const list = SCENARIOS[0]?.build(engine) ?? START.steps;
+		setHistory({
+			now: { steps: list, selected: list.length - 1 },
+			past: [],
+			future: [],
+		});
+	}, []);
+
+	const reset = () => {
+		commit("Start over", () => START);
+		setLimit(18);
+	};
+
+	/** Edits through the same paths as the mobile app: only this, this and following, or all. */
+	const applyEdit = (
+		row: Row | null,
+		patch: Patch,
+		date: string | undefined,
+		scope: Scope,
+	) => {
+		const current = row ? (row.occurrence?.date ?? row.original) : "";
+		const what = [
+			Object.keys(patch).length ? describePatch(patch) : "",
+			date && date !== current ? `moved to ${formatDate(date)}` : "",
+		]
+			.filter(Boolean)
+			.join(", ");
+		if (row && scope === "only") {
+			run(
+				{
+					type: "editOnly",
+					date: row.original,
+					patch,
+					moveTo: date && date !== current ? date : undefined,
+				},
+				what,
+				"edit",
+				"Only this occurrence",
+			);
+		} else if (row && scope === "following") {
+			const days =
+				date && date !== current ? dayDiff(current, date) : undefined;
+			run(
+				{ type: "editFollowing", date: row.original, patch, days },
+				what,
+				"edit",
+				days
+					? "This and following occurrences, all shifted by the same days"
+					: "This and following occurrences",
+			);
+		} else {
+			const count = patchesTouching(state, Object.keys(patch));
+			if (count > 0) setModal({ kind: "overwrite", patch, count });
+			else
+				run(
+					{ type: "editAll", patch, overwrite: false },
+					`All occurrences · ${describePatch(patch)}`,
+					"edit",
+				);
+		}
+	};
+
+	const applyComposer = (action: ComposerAction) => {
+		const row = rows.find((r) => r.n === action.n);
+		if (!row) return;
+		const date = row.original;
+		switch (action.kind) {
+			case "paid":
+			case "unpaid":
+				run(
+					{ type: "paid", date, paid: action.kind === "paid" },
+					`marked as ${action.kind}`,
+					"paid",
+				);
+				break;
+			case "paidUpTo":
+				run(
+					{ type: "paidUpTo", date },
+					"and all before marked as paid",
+					"paid",
+				);
+				break;
+			case "amount":
+				applyEdit(row, { amount: action.amount }, undefined, action.scope);
+				break;
+			case "note":
+				applyEdit(row, { note: action.note }, undefined, action.scope);
+				break;
+			case "move":
+				applyEdit(
+					row,
+					{},
+					action.date,
+					action.scope === "all" ? "following" : action.scope,
+				);
+				break;
+			case "delete":
+				deleteWith(row, action.scope);
+				break;
+			case "schedule":
+				setModal({ kind: "schedule", row });
+				break;
+			case "restore":
+				run({ type: "restore", date }, "restored", "edit");
+				break;
+			case "undo":
+				run({ type: "undo", date }, "changes undone", "edit");
+				break;
+		}
+	};
+
+	const deleteWith = (row: Row, scope: Scope) => {
+		if (scope === "only")
+			run(
+				{ type: "deleteOnly", date: row.original },
+				"cancelled",
+				"delete",
+				"Only this occurrence",
+			);
+		else if (scope === "following")
+			run(
+				{ type: "deleteFollowing", date: row.original },
+				"and following cancelled",
+				"delete",
+				"The series ends before it",
+			);
+		else
+			run(
+				{ type: "removeEntry" },
+				"Entry deleted",
+				"delete",
+				"Every occurrence",
+			);
+	};
+
+	/** How a row's date and due date came about, for its hover card and details. */
+	const explainRow = (row: Row) =>
+		derive(row, state, engine, { weekendDays, useHolidays });
+
+	const togglePaid = (row: Row) =>
+		run(
+			{ type: "paid", date: row.original, paid: !row.data.paid },
+			`marked as ${row.data.paid ? "unpaid" : "paid"}`,
+			"paid",
+		);
+
+	// The URL carries the story, so a reload or a shared link opens the same state. The default
+	// state keeps a clean URL.
+	useEffect(() => {
+		if (!ready) return;
+		const fresh =
+			JSON.stringify(history.now) === JSON.stringify(START) &&
+			weekendDays.join() === "6,7" &&
+			useHolidays &&
+			today === REAL_TODAY;
+		let stale = false;
+		const write = (hash: string) => {
+			if (stale || window.location.hash === hash) return;
+			window.history.replaceState(
+				null,
+				"",
+				hash || `${window.location.pathname}${window.location.search}`,
+			);
+		};
+		if (fresh) write("");
+		else
+			encodeShared({
+				steps,
+				selected,
+				weekendDays,
+				useHolidays,
+				...(today !== REAL_TODAY && { today }),
+			}).then(write, () => {
+				// Couldn't encode: the URL keeps its last good link.
+			});
+		// A newer change supersedes this one's slower encoding.
+		return () => {
+			stale = true;
+		};
+	}, [ready, history.now, steps, selected, weekendDays, useHolidays, today]);
+
+	/** The other stories' entries as they end, for the cash flow next to this one. */
+	const companions = useMemo(
+		(): Companion[] =>
+			SCENARIOS.flatMap((scenario) => {
+				const last = replay(scenario.build(engine), engine).at(-1)?.state;
+				return last
+					? [{ key: scenario.id, name: last.data.name, state: last }]
+					: [];
+			}),
+		[engine],
+	);
+	const others = companions.filter((c) => c.name !== state.data.name);
+	const flowEntries: Companion[] = [
+		{ key: "current", name: state.data.name, state },
+		...others.filter((c) => flowKeys.includes(c.key)),
+	];
+
+	const copy = async (text: string, what: string) => {
+		try {
+			await navigator.clipboard.writeText(text);
+			toast(`${what} copied`);
+		} catch {
+			toast("Couldn't copy", {
+				description: "The browser didn't allow access to the clipboard.",
+			});
+		}
+	};
+	const share = (action: string) => {
+		const input = () =>
+			exportInput(
+				engine,
+				state,
+				titleOf(selected),
+				{
+					weekendDays,
+					holidays: useHolidays ? TR_HOLIDAYS.map((h) => h.date) : [],
+				},
+				limit,
+			);
+		if (action === "link") return copy(window.location.href, "Link");
+		if (action === "code") return copy(exportCode(input()), "Code");
+		if (action === "test") return copy(exportTest(input()), "Test");
+		return copy(snapshot(state), "Stored data");
+	};
+
+	if (!ready) return <div className="app" />;
+
+	return (
+		<div className="app">
+			<header className="topbar">
+				<h1 className="wordmark">
+					<a href="/" title="PayRule home">
+						<Mark />
+						PayRule
+					</a>
+					<span className="wordmark-section shimmer">Playground</span>
+				</h1>
+				<p className="tagline">
+					Edit one series every way and see what PayRule stores
+				</p>
+				<div className="topbar-actions">
+					<Menu onAction={share}>
+						<MenuTrigger className="button">
+							<Share2 className="lead-icon" size={14} aria-hidden="true" />
+							Share
+							<ChevronDown size={14} aria-hidden="true" />
+						</MenuTrigger>
+						<MenuContent align="end" sideOffset={6} className="share-menu">
+							<MenuItem value="link">
+								<Link size={15} aria-hidden="true" />
+								Copy link
+							</MenuItem>
+							<MenuItem value="code">
+								<Code size={15} aria-hidden="true" />
+								Copy as code
+							</MenuItem>
+							<MenuItem value="test">
+								<FlaskConical size={15} aria-hidden="true" />
+								Copy as test
+							</MenuItem>
+							<MenuItem value="data">
+								<Database size={15} aria-hidden="true" />
+								Copy stored data
+							</MenuItem>
+						</MenuContent>
+					</Menu>
+					<Button onClick={reset} aria-label="Start over">
+						<RotateCcw className="lead-icon" size={14} aria-hidden="true" />
+						<span className="wide-only">Start over</span>
+						<span className="narrow-only" aria-hidden="true">
+							Reset
+						</span>
+					</Button>
+					<ScenarioButton
+						scenarios={SCENARIOS}
+						groups={SCENARIO_GROUPS}
+						preview={(id) => (
+							<ScenarioPreview id={id} steps={scenarioSteps.get(id) ?? []} />
+						)}
+						onPlay={() => playScenario("salary")}
+						onPick={playScenario}
+					/>
+				</div>
+			</header>
+
+			<nav className="pane-switch" aria-label="Panels">
+				<Segmented
+					label="Panel"
+					value={pane}
+					options={PANES}
+					onChange={setPane}
+				/>
+			</nav>
+
+			<main className="workbench" data-pane={pane}>
+				<section
+					className="pane inspector"
+					aria-label="Settings and stored data"
+				>
+					<Tabs className="settings" defaultValue="schedule">
+						<TabsList className="tabs" aria-label="Entry settings">
+							<TabsTab className="tab" value="schedule">
+								Schedule
+							</TabsTab>
+							<TabsTab className="tab" value="payment">
+								Payment
+							</TabsTab>
+							<TabsTab className="tab" value="calendar">
+								Calendar
+							</TabsTab>
+						</TabsList>
+						<TabsPanel value="payment">
+							<EntryCard
+								key={`entry-${selected}`}
+								data={state.data}
+								disabled={!!state.removed}
+								onSave={(patch) => applyEdit(null, patch, undefined, "all")}
+							/>
+						</TabsPanel>
+						<TabsPanel value="schedule">
+							<ScheduleEditor
+								start={state.series.start}
+								rule={state.series.rule}
+								payment={state.series.payment}
+								submitLabel="Update for all occurrences"
+								preview={previewDates}
+								note={
+									(state.series.changes ?? []).some(
+										(c) => c.rule !== undefined,
+									) ? (
+										<p className="hint">
+											Schedule changes made from a specific occurrence stay in
+											place.
+										</p>
+									) : null
+								}
+								onSubmit={({ start, rule, payment }) =>
+									run(
+										{ type: "setSchedule", start, rule, payment },
+										"Schedule updated",
+										"schedule",
+										describe(start, rule, payment),
+									)
+								}
+							/>
+						</TabsPanel>
+						<TabsPanel value="calendar" className="sheet">
+							<div className="group">
+								<FieldRow label="Weekend">
+									<Chips
+										label="Weekend days"
+										value={weekendDays.map((d) => WEEKDAY_CODES[d - 1] ?? "SU")}
+										options={WEEKDAY_OPTIONS}
+										onChange={(codes) => {
+											// A calendar needs at least one business day.
+											if (codes.length === 7) return;
+											setWeekendDays(
+												codes
+													.map((code) => WEEKDAY_CODES.indexOf(code) + 1)
+													.sort((a, b) => a - b),
+											);
+										}}
+									/>
+								</FieldRow>
+								<FieldRow label="Holidays">
+									<label className="check">
+										<Switch
+											checked={useHolidays}
+											onCheckedChange={(checked) => setUseHolidays(checked)}
+										>
+											<SwitchThumb />
+										</Switch>
+										<span className="check-text">
+											Turkish public holidays, 2025–2027
+											<span className="count">{TR_HOLIDAYS.length} days</span>
+										</span>
+									</label>
+								</FieldRow>
+							</div>
+							<p className="hint">
+								Business days decide “second-to-last business day” and due
+								dates. The calendar is a setting of the app, not part of the
+								stored series.
+							</p>
+						</TabsPanel>
+					</Tabs>
+
+					<div className="data">
+						<div className="pane-head">
+							<h2>Stored data</h2>
+							<Segmented
+								label="Diff view"
+								value={onlyChanges ? "changes" : "full"}
+								options={[
+									{ value: "changes", label: "Changes" },
+									{ value: "full", label: "Full" },
+								]}
+								onChange={(v) => setOnlyChanges(v === "changes")}
+							/>
+						</div>
+						<div className="pane-scroll">
+							<p className="muted small saves">
+								What the app saves after <b>{titleOf(selected)}</b>, compared
+								with the step before.
+							</p>
+							<DataDiff
+								before={previous ? snapshot(previous) : ""}
+								after={snapshot(state)}
+								onlyChanges={onlyChanges}
+							/>
+							{orphans.length > 0 && (
+								<div className="warning orphans">
+									<p className="warning-text">
+										<b>
+											{orphans.length === 1
+												? "1 edit no longer matches an occurrence."
+												: `${orphans.length} edits no longer match an occurrence.`}
+										</b>{" "}
+										Edits are kept by the date the schedule gave an occurrence,
+										and the schedule no longer gives{" "}
+										{orphans.length === 1 ? "this date" : "these dates"}, so{" "}
+										{orphans.length === 1 ? "it is" : "they are"} ignored.
+									</p>
+									<ul className="orphan-list">
+										{orphans.map((e) => {
+											const now = compiled.series
+												?.originals(e.date)
+												.next().value;
+											return (
+												<li key={e.date}>
+													<span className="orphan-date">
+														{formatDate(e.date)}
+													</span>
+													<span className="orphan-what">
+														{describeException(e)}
+													</span>
+													{now && (
+														<span className="orphan-now">
+															now {formatDate(now)}
+														</span>
+													)}
+												</li>
+											);
+										})}
+									</ul>
+									<div className="actions">
+										<Button
+											disabled={viewingPast}
+											onClick={() =>
+												run(
+													{ type: "removeOrphans" },
+													"Removed unused exceptions",
+													"delete",
+												)
+											}
+										>
+											Remove them
+										</Button>
+									</div>
+								</div>
+							)}
+						</div>
+					</div>
+				</section>
+
+				<section className="pane ledger-pane" aria-label="Ledger">
+					<div className="entry-head">
+						<div>
+							<h2>{state.data.name}</h2>
+							<p className="muted">
+								{state.removed
+									? "Entry deleted"
+									: compiled.series
+										? describe(
+												state.series.start,
+												state.series.rule,
+												state.series.payment,
+											)
+										: compiled.error}
+							</p>
+							<div className="meta">
+								<span className={`type ${state.data.type}`}>
+									{state.data.type}
+								</span>
+								<span className="pill">#{state.data.tag}</span>
+								<span className="pill">{state.data.group}</span>
+							</div>
+						</div>
+					</div>
+					<div className="ledger-bar">
+						<Segmented
+							label="Ledger view"
+							value={view}
+							options={VIEWS}
+							onChange={setView}
+						/>
+						<div className="today-control">
+							<span className="label">Today</span>
+							<DateField label="Today" value={today} onChange={setToday} />
+							{today !== REAL_TODAY && (
+								<Button onClick={() => setToday(REAL_TODAY)}>Reset</Button>
+							)}
+						</div>
+					</div>
+					<div className="pane-scroll" data-view={view}>
+						{view === "month" && !state.removed && (
+							<MonthView
+								rows={rows}
+								today={today}
+								weekendDays={weekendDays}
+								useHolidays={useHolidays}
+								onOpen={(row) => setModal({ kind: "details", row })}
+								explain={explainRow}
+							/>
+						)}
+						{view === "flow" && (
+							<div className="flow-view">
+								<FieldRow label="With">
+									<Chips
+										label="Other entries"
+										value={flowKeys.filter((k) =>
+											others.some((o) => o.key === k),
+										)}
+										options={others.map((o) => ({
+											value: o.key,
+											label: o.name,
+										}))}
+										onChange={setFlowKeys}
+									/>
+								</FieldRow>
+								<CashFlow engine={engine} entries={flowEntries} today={today} />
+							</div>
+						)}
+						{view !== "list" ? null : state.removed ? (
+							<div className="empty">
+								<p>This entry and all its occurrences were deleted.</p>
+								<Button
+									onClick={() =>
+										run({ type: "restoreEntry" }, "Entry restored", "create")
+									}
+								>
+									Restore entry
+								</Button>
+							</div>
+						) : (
+							<OccurrenceTable
+								rows={rows}
+								data={state.data}
+								series={state.series}
+								today={today}
+								useHolidays={useHolidays}
+								explain={explainRow}
+								onOpen={(row) => setModal({ kind: "details", row })}
+								onTogglePaid={togglePaid}
+							/>
+						)}
+
+						{view !== "flow" && !state.removed && state.series.until && (
+							<div className="ended">
+								<span>Series ends after {formatDate(state.series.until)}.</span>
+								<Button
+									onClick={() =>
+										run({ type: "resume" }, "Series resumed", "schedule")
+									}
+								>
+									Resume
+								</Button>
+							</div>
+						)}
+						{view !== "flow" && hasMore && (
+							<Button className="more" onClick={() => setLimit(limit + 12)}>
+								Show 12 more
+							</Button>
+						)}
+					</div>
+				</section>
+
+				<section className="pane story-pane" aria-label="User story">
+					<div className="pane-head">
+						<h2>User story</h2>
+						<span className="count">
+							{steps.length} {steps.length === 1 ? "step" : "steps"}
+						</span>
+						<div className="history">
+							<ShortcutButton
+								keys="mod+z"
+								hint={
+									history.past.length
+										? `Undo: ${history.past.at(-1)?.label}`
+										: "Nothing to undo"
+								}
+								disabled={history.past.length === 0}
+								onPress={undo}
+							>
+								Undo
+							</ShortcutButton>
+							<ShortcutButton
+								keys="mod+shift+z"
+								alsoKeys="mod+y"
+								hint={
+									history.future.length
+										? `Redo: ${history.future[0]?.label}`
+										: "Nothing to redo"
+								}
+								disabled={history.future.length === 0}
+								onPress={redo}
+							>
+								Redo
+							</ShortcutButton>
+						</div>
+					</div>
+					<ol className="steps">
+						{steps.map((step, i) => (
+							<li
+								key={i}
+								className="step-item"
+								data-mark={stepMark(step.op).mark}
+							>
+								<button
+									type="button"
+									className={[
+										"step",
+										i === selected ? "on" : "",
+										replayed[i].skipped ? "skipped" : "",
+										i > selected ? "after" : "",
+									].join(" ")}
+									ref={i === selected ? revealInList : undefined}
+									onClick={() => setSelected(i)}
+									aria-current={i === selected ? "step" : undefined}
+								>
+									<span className="rail" aria-hidden="true">
+										<span className="dot" />
+									</span>
+									<span className="step-body">
+										<span className="step-meta">
+											<span className="step-kind">
+												{stepMark(step.op).label}
+											</span>
+										</span>
+										<span className="step-title">{titleOf(i)}</span>
+										{replayed[i].skipped ? (
+											<span className="step-skipped">
+												Not applied: {replayed[i].skipped}
+											</span>
+										) : (
+											step.detail && (
+												<span className="step-detail">{step.detail}</span>
+											)
+										)}
+									</span>
+								</button>
+								{i > 0 && (
+									<Tooltip>
+										<TooltipTrigger
+											className="step-remove"
+											aria-label={`Remove step ${i + 1}`}
+											onClick={() => removeStep(i)}
+										>
+											<X size={12} aria-hidden="true" />
+										</TooltipTrigger>
+										<TooltipContent className="tooltip">
+											Remove this step
+										</TooltipContent>
+									</Tooltip>
+								)}
+							</li>
+						))}
+						{/* The timeline's open end: opens the step composer in a popover beside it. */}
+						<li className="step-item step-add-item">
+							<Popover open={composerOpen} onOpenChange={setComposerOpen}>
+								<PopoverTrigger
+									className="step step-add"
+									disabled={!!state.removed}
+								>
+									<span className="rail" aria-hidden="true">
+										<span className="dot">
+											<Plus size={7} strokeWidth={3} />
+										</span>
+									</span>
+									<span className="step-body">
+										<span className="step-title">Add a step</span>
+									</span>
+								</PopoverTrigger>
+								<PopoverContent
+									className="composer-popover"
+									side="bottom"
+									align="start"
+									sideOffset={6}
+								>
+									<StoryComposer
+										rows={rows}
+										disabled={!!state.removed}
+										replaces={viewingPast ? steps.length - 1 - selected : 0}
+										onAdd={(action) => {
+											applyComposer(action);
+											setComposerOpen(false);
+										}}
+									/>
+								</PopoverContent>
+							</Popover>
+						</li>
+					</ol>
+				</section>
+			</main>
+
+			{modal?.kind === "details" && (
+				<DetailsDialog
+					row={modal.row}
+					rows={rows}
+					useHolidays={useHolidays}
+					width={width}
+					state={state}
+					today={today}
+					derivation={explainRow(modal.row)}
+					onClose={() => setModal(null)}
+					onEdit={() => setModal({ kind: "edit", row: modal.row })}
+					onDelete={() => setModal({ kind: "delete", row: modal.row })}
+					onSchedule={() => setModal({ kind: "schedule", row: modal.row })}
+					onPaid={() => togglePaid(modal.row)}
+					onPaidUpTo={() =>
+						run(
+							{ type: "paidUpTo", date: modal.row.original },
+							"and all before marked as paid",
+							"paid",
+						)
+					}
+					onUndo={() =>
+						run(
+							{ type: "undo", date: modal.row.original },
+							"changes undone",
+							"edit",
+						)
+					}
+					onRestore={() =>
+						run(
+							{ type: "restore", date: modal.row.original },
+							"restored",
+							"edit",
+						)
+					}
+				/>
+			)}
+
+			{modal?.kind === "edit" && (
+				<EditDialog
+					row={modal.row}
+					width={width}
+					onClose={() => setModal(null)}
+					onSave={(patch, date, scope) =>
+						applyEdit(modal.row, patch, date, scope)
+					}
+				/>
+			)}
+
+			{modal?.kind === "delete" && (
+				<Modal
+					title={`Cancel ${formatIndex(modal.row.n, width)}`}
+					subtitle={formatDate(
+						modal.row.occurrence?.date ?? modal.row.original,
+						true,
+					)}
+					onClose={() => setModal(null)}
+				>
+					<div className="choices">
+						<Button onClick={() => deleteWith(modal.row, "only")}>
+							<strong>Cancel this occurrence</strong>
+							<span>
+								Only this occurrence. Adds an exception with{" "}
+								<code>cancelled: true</code>.
+							</span>
+						</Button>
+						<Button onClick={() => deleteWith(modal.row, "following")}>
+							<strong>Cancel it and all following</strong>
+							<span>
+								Ends the series here. Sets <code>until</code> to the day before.
+							</span>
+						</Button>
+						<Button
+							className="danger"
+							onClick={() => deleteWith(modal.row, "all")}
+						>
+							<strong>Delete the whole entry</strong>
+							<span>Removes the entry and every occurrence.</span>
+						</Button>
+					</div>
+				</Modal>
+			)}
+
+			{modal?.kind === "schedule" && (
+				<Modal
+					wide
+					title={`Change schedule from ${formatIndex(modal.row.n, width)}`}
+					subtitle={`Occurrences before ${formatDate(modal.row.original)} keep the current schedule.`}
+					onClose={() => setModal(null)}
+				>
+					<ScheduleEditor
+						start={modal.row.original}
+						rule={state.series.rule}
+						payment={state.series.payment}
+						submitLabel={`Apply from ${formatIndex(modal.row.n, width)}`}
+						preview={previewDates}
+						note={
+							<p className="hint">
+								Saved as a change:{" "}
+								<code>{`{ from: "${modal.row.original}", rule, … }`}</code>
+							</p>
+						}
+						onSubmit={({
+							start,
+							rule,
+							payment,
+						}: {
+							start: string;
+							rule: Rule | null;
+							payment?: PaymentPolicy;
+						}) =>
+							run(
+								{
+									type: "scheduleFrom",
+									date: modal.row.original,
+									start:
+										start < modal.row.original ? modal.row.original : start,
+									rule,
+									payment,
+								},
+								`${describe(start, rule, payment).split(", from")[0]} from here`,
+								"schedule",
+								describe(start, rule, payment),
+							)
+						}
+					/>
+				</Modal>
+			)}
+
+			{modal?.kind === "overwrite" && (
+				<Modal
+					title="Edit all occurrences"
+					subtitle={describePatch(modal.patch)}
+					onClose={() => setModal(null)}
+				>
+					<p className="dialog-text">
+						{modal.count} earlier change
+						{modal.count > 1 ? "s also set" : " also sets"} these fields for
+						some occurrences. Should they keep their own values?
+					</p>
+					<div className="choices">
+						<Button
+							onClick={() =>
+								run(
+									{ type: "editAll", patch: modal.patch, overwrite: true },
+									`All occurrences · ${describePatch(modal.patch)}`,
+									"edit",
+									"Overwrote per-occurrence values",
+								)
+							}
+						>
+							<strong>Overwrite them</strong>
+							<span>Every occurrence gets the new value.</span>
+						</Button>
+						<Button
+							onClick={() =>
+								run(
+									{ type: "editAll", patch: modal.patch, overwrite: false },
+									`All occurrences · ${describePatch(modal.patch)}`,
+									"edit",
+									"Kept per-occurrence values",
+								)
+							}
+						>
+							<strong>Keep their values</strong>
+							<span>Only occurrences without their own value change.</span>
+						</Button>
+					</div>
+				</Modal>
+			)}
+			<ToastRegion className="toasts">
+				{() => (
+					<Toast className="toast">
+						<ToastTitle />
+						<ToastDescription />
+					</Toast>
+				)}
+			</ToastRegion>
+		</div>
+	);
+}
+
+/** What an exception changes, in a few words: "paid", "amount ₺22.340", "moved to 03 Oct 2026". */
+function describeException(
+	e: NonNullable<PlaygroundState["series"]["exceptions"]>[number],
+): string {
+	const parts: string[] = [];
+	if (e.cancelled) parts.push("cancelled");
+	if (e.moveTo) parts.push(`moved to ${formatDate(e.moveTo)}`);
+	if (e.dueDate) parts.push(`due ${formatDate(e.dueDate)}`);
+	for (const [key, value] of Object.entries(e.patch ?? {})) {
+		if (key === "paid") parts.push(value ? "paid" : "unpaid");
+		else if (key === "amount")
+			parts.push(`amount ${formatMoney(value as number)}`);
+		else if (key === "note") parts.push(value ? `note “${value}”` : "no note");
+		else parts.push(`${key} ${String(value)}`);
+	}
+	return parts.join(" · ") || "no changes";
+}
+
+function describePatch(patch: Patch): string {
+	const parts = Object.entries(patch).map(([key, value]) => {
+		if (key === "amount") return `amount ${formatMoney(value as number)}`;
+		if (key === "note") return value ? `note “${value}”` : "note removed";
+		return `${key} ${value}`;
+	});
+	return parts.join(", ") || "no changes";
+}
+
+function EntryCard({
+	data,
+	disabled,
+	onSave,
+}: {
+	data: EntryData;
+	disabled: boolean;
+	onSave: (patch: Patch) => void;
+}) {
+	const [form, setForm] = useState(data);
+	const patch: Patch = {};
+	for (const key of ["name", "type", "amount", "tag", "group"] as const) {
+		if (form[key] !== data[key])
+			(patch as Record<string, unknown>)[key] = form[key];
+	}
+	const dirty = Object.keys(patch).length > 0;
+	return (
+		<form
+			className="sheet"
+			onSubmit={(e) => {
+				e.preventDefault();
+				if (dirty) onSave(patch);
+			}}
+		>
+			<p className="hint">
+				The entry's own data. Every occurrence shares it unless a change or an
+				exception overrides it.
+			</p>
+			<div className="group">
+				<FieldRow label="Name">
+					<Input
+						value={form.name}
+						disabled={disabled}
+						onValueChange={(name) => setForm({ ...form, name })}
+					/>
+				</FieldRow>
+				<FieldRow label="Type">
+					<Segmented
+						label="Type"
+						value={form.type}
+						options={ENTRY_TYPES}
+						onChange={(type) => setForm({ ...form, type })}
+					/>
+				</FieldRow>
+				<FieldRow label="Amount">
+					<NumberField
+						label="Amount"
+						className="money"
+						min={0}
+						step={100}
+						format={TRY}
+						value={form.amount}
+						disabled={disabled}
+						onChange={(amount) => setForm({ ...form, amount })}
+					/>
+				</FieldRow>
+			</div>
+			<div className="group">
+				<FieldRow label="Tag">
+					<Input
+						value={form.tag}
+						disabled={disabled}
+						onValueChange={(tag) => setForm({ ...form, tag })}
+					/>
+				</FieldRow>
+				<FieldRow label="Group">
+					<Input
+						value={form.group}
+						disabled={disabled}
+						onValueChange={(group) => setForm({ ...form, group })}
+					/>
+				</FieldRow>
+			</div>
+			<div className="sheet-foot">
+				<div className="foot-row">
+					<p className="summary">
+						{dirty
+							? `Sets ${describePatch(patch)} on every occurrence.`
+							: "No changes yet."}
+					</p>
+					<div className="actions">
+						<Button disabled={!dirty} onClick={() => setForm(data)}>
+							Reset
+						</Button>
+						<Button
+							type="submit"
+							data-variant="solid"
+							disabled={!dirty || disabled}
+						>
+							Save
+						</Button>
+					</div>
+				</div>
+			</div>
+		</form>
+	);
+}
+
+function OccurrenceTable({
+	rows,
+	data,
+	series,
+	today,
+	useHolidays,
+	explain,
+	onOpen,
+	onTogglePaid,
+}: {
+	rows: Row[];
+	data: EntryData;
+	series: PlaygroundState["series"];
+	today: string;
+	useHolidays: boolean;
+	explain: (row: Row) => Derivation[];
+	onOpen: (row: Row) => void;
+	onTogglePaid: (row: Row) => void;
+}) {
+	if (rows.length === 0) return <p className="empty">No occurrences.</p>;
+	const width = indexWidth(rows);
+	// Each row's own exception, for its markers (with the changes that start at it, rowMarks).
+	const exceptionOf = new Map(
+		(series.exceptions ?? []).map((e) => [e.date, e] as const),
+	);
+	const marksOf = (row: Row) => rowMarks(row, exceptionOf.get(row.original));
+	const amountSetAt = (row: Row) =>
+		exceptionOf.get(row.original)?.patch?.amount !== undefined ||
+		row.changeStarts.some(({ change }) => change.patch?.amount !== undefined);
+	// The today line goes before the first row on or after today.
+	const firstUpcoming = rows.find(
+		(r) => (r.occurrence?.date ?? r.original) >= today,
+	);
+	return (
+		<div className="table-wrap">
+			<table className="ledger-table">
+				<colgroup>
+					<col className="col-n" />
+					<col className="col-date" />
+					<col className="col-due" />
+					<col className="col-amount" />
+					<col className="col-status" />
+				</colgroup>
+				<thead>
+					<tr>
+						<th scope="col">#</th>
+						<th scope="col">Date</th>
+						<th scope="col">Due</th>
+						<th scope="col" className="num">
+							Amount
+						</th>
+						<th scope="col">Status</th>
+					</tr>
+				</thead>
+				<tbody>
+					{rows.map((row) => {
+						const occurrence = row.occurrence;
+						const date = occurrence?.date ?? row.original;
+						// A date on a public holiday gets a dot; the name is in its tooltip.
+						const holiday = useHolidays ? holidayName(date) : undefined;
+						const status = statusOf(row, today);
+						return (
+							<Fragment key={row.original}>
+								{row === firstUpcoming && (
+									<tr className="today-line">
+										<td className="n" />
+										<td colSpan={4}>
+											<Tooltip>
+												<TooltipTrigger
+													className="today-chip"
+													onClick={() =>
+														document
+															.querySelector<HTMLInputElement>(
+																".today-control input",
+															)
+															?.focus()
+													}
+												>
+													Today
+													<span className="sr-only">
+														, {formatDate(today, true)}
+													</span>
+												</TooltipTrigger>
+												<TooltipContent className="tooltip tooltip-wide">
+													{formatDate(today, true)}, simulated: rows before this
+													line are in the past. Click to change it in the Today
+													field above.
+												</TooltipContent>
+											</Tooltip>
+										</td>
+									</tr>
+								)}
+								{row.changeStarts.map(({ change, index, empty }) => (
+									<tr
+										key={change.from}
+										className={`divider seg${segmentTone(index)}${empty ? " no-rows" : ""}`}
+									>
+										<td colSpan={5}>
+											<div className="divider-body">
+												{/* A change that gives no rows (a pause) is named by its date. */}
+												<span className="from">
+													{empty
+														? `From ${formatDate(change.from)}`
+														: `From ${formatIndex(row.n, width)}`}
+												</span>
+												{changeSummary(change, data, series)}
+											</div>
+										</td>
+									</tr>
+								))}
+								<tr
+									className={[
+										row.cancelled ? "cancelled" : "",
+										date < today ? "is-past" : "",
+										`seg${segmentTone(row.segment)}`,
+									].join(" ")}
+									onClick={() => onOpen(row)}
+									tabIndex={0}
+									onKeyDown={(e) => {
+										// Keys on the paid toggle inside belong to the toggle.
+										if (e.target !== e.currentTarget) return;
+										if (e.key === "Enter" || e.key === " ") {
+											e.preventDefault();
+											onOpen(row);
+										}
+									}}
+								>
+									<td className="n">
+										{formatIndex(row.n, width, false)}
+										{marksOf(row).length > 0 && (
+											<span
+												className="row-marks"
+												role="img"
+												aria-label={marksOf(row)
+													.map((m) => MARK_LABEL[m])
+													.join(", ")}
+												title={marksOf(row)
+													.map((m) => MARK_LABEL[m])
+													.join(", ")}
+											>
+												{marksOf(row).map((m) => (
+													<span key={m} className="mark-dot" data-mark={m} />
+												))}
+											</span>
+										)}
+									</td>
+									<td>
+										{/* A date on a public holiday is underlined in amber; its card or tooltip names it. */}
+										{date !== row.original ? (
+											<DateCard
+												title={`${formatIndex(row.n, width)} · ${occurrence?.moved ? "moved" : "shifted"} from ${formatDate(row.original)}${holiday ? ` · ${holiday}` : ""}`}
+												explain={() => explain(row)}
+												trigger={
+													<span
+														className={
+															holiday
+																? "date has-card holiday"
+																: "date has-card"
+														}
+														tabIndex={0}
+													>
+														{formatDate(date, true)}
+													</span>
+												}
+											/>
+										) : holiday ? (
+											<Tooltip>
+												<TooltipTrigger
+													render={
+														<span
+															className="date holiday"
+															tabIndex={0}
+															aria-label={`${formatDate(date, true)}, ${holiday}`}
+														/>
+													}
+												>
+													{formatDate(date, true)}
+												</TooltipTrigger>
+												<TooltipContent className="tooltip">
+													{holiday}
+												</TooltipContent>
+											</Tooltip>
+										) : (
+											<span className="date">{formatDate(date, true)}</span>
+										)}
+									</td>
+									<td>
+										{occurrence ? (
+											<>
+												{occurrence.dueDate !== occurrence.date ? (
+													<DateCard
+														title={`${formatIndex(row.n, width)} · due ${formatDate(occurrence.dueDate)}`}
+														explain={() => explain(row)}
+														trigger={
+															<span
+																className="date due-moved has-card"
+																tabIndex={0}
+															>
+																{formatDate(occurrence.dueDate)}
+															</span>
+														}
+													/>
+												) : (
+													<span className="date">
+														{formatDate(occurrence.dueDate)}
+													</span>
+												)}
+											</>
+										) : (
+											<span className="muted">—</span>
+										)}
+									</td>
+									<td className="num">
+										<span
+											className={
+												// Violet where the amount was set: by this row's own exception
+												// or a change starting at it. The rest of a segment is plain.
+												amountSetAt(row) ? "amount changed" : "amount"
+											}
+										>
+											{data.type === "expense" ? "−" : "+"}
+											{formatMoney(row.data.amount)}
+										</span>
+									</td>
+									<td>
+										<div className="badges">
+											{row.cancelled ? (
+												<span className="badge deleted">Cancelled</span>
+											) : (
+												<Toggle
+													className={`badge ${status}`}
+													aria-label="Paid"
+													pressed={!!row.data.paid}
+													onPressedChange={() => onTogglePaid(row)}
+													onClick={(e) => e.stopPropagation()}
+												>
+													{status === "paid"
+														? "Paid"
+														: status === "overdue"
+															? "Overdue"
+															: "Unpaid"}
+												</Toggle>
+											)}
+											{occurrence?.moved && (
+												<span className="badge moved">Moved</span>
+											)}
+											{row.changed
+												.filter((k) => k !== "amount" && k !== "note")
+												.map((k) => (
+													<span key={k} className="badge edited">
+														{k}
+													</span>
+												))}
+											{row.data.note && (
+												<Tooltip>
+													<TooltipTrigger
+														render={<span />}
+														className="badge note"
+														aria-label={`Note: ${row.data.note}`}
+													>
+														“{row.data.note}”
+													</TooltipTrigger>
+													<TooltipContent className="tooltip">
+														{row.data.note}
+													</TooltipContent>
+												</Tooltip>
+											)}
+										</div>
+										{/* What a click on the row does: a hint, the row itself is the control. */}
+										<Pencil className="row-edit" size={14} aria-hidden="true" />
+									</td>
+								</tr>
+							</Fragment>
+						);
+					})}
+				</tbody>
+			</table>
+		</div>
+	);
+}
+
+type Change = NonNullable<PlaygroundState["series"]["changes"]>[number];
+
+const ROLL_TEXT: Record<string, string> = {
+	none: "keep the date",
+	following: "next business day",
+	preceding: "previous business day",
+	modifiedFollowing: "next, unless it changes month",
+	modifiedPreceding: "previous, unless it changes month",
+};
+
+const SKIP_TEXT: Record<string, string> = {
+	backward: "the day before",
+	forward: "the day after",
+	omit: "skipped",
+};
+
+/** The rule without its trailing notes, for a short label: "Every 2 weeks on Fri". */
+const ruleLabel = (from: string, rule: Rule | null) =>
+	rule
+		? (describe(from, rule).split(", from")[0] ?? "").replace(/ \(.*\)$/, "")
+		: "paused";
+
+/** One change, with what it was before: "Amount ₺50.000 → ₺55.000". */
+function Was({
+	label,
+	was,
+	now,
+}: {
+	label: string;
+	was?: string;
+	now: string;
+}) {
+	return (
+		<span className="change">
+			{label && <span className="change-label">{label} </span>}
+			{was !== undefined && (
+				<>
+					<s className="was">{was}</s> <span aria-hidden="true">→</span>{" "}
+				</>
+			)}
+			{now && <b>{now}</b>}
+		</span>
+	);
+}
+
+/**
+ * What a change does, against the segment before it: the schedule, the due date, the dates'
+ * shift and the data, each as "was → now". The segment before is the series' own fields with
+ * every earlier change laid over them, the way payrule compiles them.
+ */
+function changeSummary(
+	change: Change,
+	data: EntryData,
+	series: PlaygroundState["series"],
+) {
+	const changes = series.changes ?? [];
+	let rule = series.rule ?? null;
+	let start = series.start;
+	let payment = series.payment ?? null;
+	let shift = 0;
+	let patch: Record<string, unknown> = {};
+	for (const c of changes) {
+		if (c === change || c.from >= change.from) break;
+		if (c.rule !== undefined) {
+			rule = c.rule ?? null;
+			start = c.start ?? c.from;
+		}
+		if (c.payment !== undefined) payment = c.payment ?? null;
+		if (c.shift !== undefined) shift = c.shift ?? 0;
+		patch = { ...patch, ...c.patch };
+	}
+	const before = { ...data, ...patch } as Record<string, unknown>;
+	const parts: ReactNode[] = [];
+
+	// Short on purpose: the new value, and the old one only where it's a figure.
+	if (change.rule !== undefined) {
+		const now = change.rule ?? null;
+		const nowStart = change.start ?? change.from;
+		if (!now) parts.push(<Was key="rule" label="Paused" now="" />);
+		else if (!rule)
+			parts.push(
+				<Was key="rule" label="Resumes:" now={ruleLabel(nowStart, now)} />,
+			);
+		else if (ruleLabel(start, rule) !== ruleLabel(nowStart, now))
+			parts.push(<Was key="rule" label="" now={ruleLabel(nowStart, now)} />);
+		else if ((rule.skip ?? "omit") !== (now.skip ?? "omit"))
+			parts.push(
+				<Was
+					key="skip"
+					label="Short months:"
+					now={SKIP_TEXT[now.skip ?? "omit"] ?? ""}
+				/>,
+			);
+	}
+	if (change.payment !== undefined) {
+		const was = payment ?? {};
+		const now = change.payment ?? {};
+		if (
+			(was.grace ?? 0) !== (now.grace ?? 0) ||
+			was.graceUnit !== now.graceUnit
+		)
+			parts.push(
+				<Was
+					key="grace"
+					label="Due"
+					now={
+						now.grace
+							? `+${now.grace} ${now.graceUnit === "businessDays" ? "business " : ""}days`
+							: "on the date"
+					}
+				/>,
+			);
+		if ((was.roll ?? "none") !== (now.roll ?? "none"))
+			parts.push(
+				<Was
+					key="roll"
+					label="Off days:"
+					now={ROLL_TEXT[now.roll ?? "none"] ?? ""}
+				/>,
+			);
+	}
+	if (change.shift !== undefined && (change.shift ?? 0) !== shift) {
+		const n = change.shift ?? 0;
+		parts.push(
+			<Was
+				key="shift"
+				label="Dates"
+				now={
+					n === 0
+						? "back on schedule"
+						: `${n > 0 ? "+" : "−"}${Math.abs(n)} day${Math.abs(n) === 1 ? "" : "s"}`
+				}
+			/>,
+		);
+	}
+	for (const [key, value] of Object.entries(change.patch ?? {})) {
+		if (value === undefined || value === before[key]) continue;
+		if (key === "amount")
+			parts.push(
+				<Was
+					key={key}
+					label="Amount"
+					was={formatMoney(before.amount as number)}
+					now={formatMoney(value as number)}
+				/>,
+			);
+		else if (key === "paid")
+			parts.push(
+				<Was key={key} label="Marked" now={value ? "paid" : "unpaid"} />,
+			);
+		else if (key === "note")
+			parts.push(
+				<Was
+					key={key}
+					label="Note"
+					now={value ? `“${String(value)}”` : "removed"}
+				/>,
+			);
+		else
+			parts.push(
+				<Was
+					key={key}
+					label={key[0]?.toUpperCase() + key.slice(1)}
+					was={
+						before[key] === undefined ? undefined : JSON.stringify(before[key])
+					}
+					now={typeof value === "string" ? value : JSON.stringify(value)}
+				/>,
+			);
+	}
+	return parts.length ? (
+		<span className="changes">{parts}</span>
+	) : (
+		<span className="change muted">No change</span>
+	);
+}
+
+/**
+ * Where an occurrence's patch in effect comes from: "this and following" changes accumulate,
+ * and its own exception goes on top. Each change is named by its first occurrence ("#06", as its
+ * band in the ledger), and every source is in the edited mark, the colour of the keys it set.
+ * Without this the merged patch says nothing about why a row with no exception has an edited
+ * amount.
+ */
+function PatchSources({
+	state,
+	row,
+	rows,
+	width,
+	exception,
+}: {
+	state: PlaygroundState;
+	row: Row;
+	rows: Row[];
+	width: number;
+	exception: { patch?: Patch | null } | undefined;
+}) {
+	const sources: ReactNode[] = (state.series.changes ?? [])
+		.map((change, index) => ({ change, index }))
+		.slice(0, row.segment + 1)
+		.filter(
+			({ change }) => change.patch && Object.keys(change.patch).length > 0,
+		)
+		.map(({ change, index }) => {
+			const first = rows.find((r) =>
+				r.changeStarts.some((start) => start.index === index),
+			);
+			return (
+				<span key={index} className="patch-source" data-mark="edited">
+					the change from{" "}
+					{first ? formatIndex(first.n, width) : formatDate(change.from)} on
+				</span>
+			);
+		});
+	if (exception?.patch && Object.keys(exception.patch).length > 0)
+		sources.push(
+			<span key="own" className="patch-source" data-mark="edited">
+				this occurrence's own exception
+			</span>,
+		);
+	if (sources.length === 0) return <>Merged from the series.</>;
+	return (
+		<>
+			Set by{" "}
+			{sources.map((source, i) => (
+				<Fragment key={i}>
+					{i > 0 && (i === sources.length - 1 ? " and " : ", ")}
+					{source}
+				</Fragment>
+			))}
+			{sources.length > 1 ? ", each over the one before." : "."}
+		</>
+	);
+}
+
+function DetailsDialog({
+	row,
+	rows,
+	useHolidays,
+	width,
+	state,
+	today,
+	derivation,
+	onClose,
+	onEdit,
+	onDelete,
+	onSchedule,
+	onPaid,
+	onPaidUpTo,
+	onUndo,
+	onRestore,
+}: {
+	row: Row;
+	/** The rows listed, to name the change that set a patch by its first occurrence. */
+	rows: Row[];
+	/** Whether the calendar counts public holidays, to name one a date falls on. */
+	useHolidays: boolean;
+	/** Digits in an occurrence number (see indexWidth). */
+	width: number;
+	state: PlaygroundState;
+	today: string;
+	derivation: Derivation[];
+	onClose: () => void;
+	onEdit: () => void;
+	onDelete: () => void;
+	onSchedule: () => void;
+	onPaid: () => void;
+	onPaidUpTo: () => void;
+	onUndo: () => void;
+	onRestore: () => void;
+}) {
+	const exception = state.series.exceptions?.find(
+		(e) => e.date === row.original,
+	);
+	const occurrence = row.occurrence;
+	// A date in the facts, and the public holiday it falls on (the ledger's pink underline).
+	const factDate = (date: string) => {
+		const holiday = useHolidays ? holidayName(date) : undefined;
+		return (
+			<>
+				{formatDate(date, true)}
+				{holiday && (
+					<span className="holiday-name" data-mark="holiday">
+						{" "}
+						· {holiday}
+					</span>
+				)}
+			</>
+		);
+	};
+
+	return (
+		<Modal
+			title={`Occurrence ${formatIndex(row.n, width)}`}
+			subtitle={formatDate(occurrence?.date ?? row.original, true)}
+			onClose={onClose}
+		>
+			<dl className="facts">
+				<dt>Original date</dt>
+				<dd>{factDate(row.original)}</dd>
+				<dt>Date</dt>
+				<dd>{occurrence ? factDate(occurrence.date) : "—"}</dd>
+				<dt>Due</dt>
+				<dd>{occurrence ? factDate(occurrence.dueDate) : "—"}</dd>
+				<dt>Amount</dt>
+				<dd>{formatMoney(row.data.amount)}</dd>
+				<dt>Status</dt>
+				<dd>
+					{
+						{
+							deleted: "Cancelled",
+							paid: "Paid",
+							overdue: "Overdue",
+							unpaid: "Unpaid",
+						}[statusOf(row, today)]
+					}
+				</dd>
+			</dl>
+			<div className="stored">
+				<span className="label">How this date came about</span>
+				<Derivations items={derivation} />
+			</div>
+			<div className="stored">
+				<span className="label">Stored for this occurrence</span>
+				<pre className="code small">
+					{exception ? (
+						<MarkedJson value={exception} />
+					) : (
+						"Nothing. It follows the schedule."
+					)}
+				</pre>
+				{occurrence?.patch && (
+					<>
+						<span className="label">Patch in effect</span>
+						<pre className="code small">
+							<span className="json-comment">
+								{"// "}
+								<PatchSources
+									state={state}
+									row={row}
+									rows={rows}
+									width={width}
+									exception={exception}
+								/>
+							</span>
+							<MarkedJson value={occurrence.patch} root="patch" />
+						</pre>
+					</>
+				)}
+			</div>
+			{row.cancelled ? (
+				<div className="choices">
+					<Button onClick={onRestore}>
+						<strong>Restore</strong>
+						<span>Removes the cancellation.</span>
+					</Button>
+				</div>
+			) : (
+				<div className="action-grid">
+					<Button data-variant="solid" onClick={onPaid}>
+						{row.data.paid ? "Mark as unpaid" : "Mark as paid"}
+					</Button>
+					{/* From the first occurrence it would only repeat "Mark as paid". */}
+					{row.n > 1 && (
+						<Button
+							onClick={onPaidUpTo}
+							aria-label={`Mark ${formatIndex(1, width)} to ${formatIndex(row.n, width)} as paid`}
+						>
+							{/* A range of occurrences drawn as one: the ends in mono, dots for the rows between. */}
+							Mark
+							<span className="index-range" aria-hidden="true">
+								<span className="index-range-paren">(</span>
+								<span>{formatIndex(1, width)}</span>
+								<span className="index-range-dots">··</span>
+								<span>{formatIndex(row.n, width)}</span>
+								<span className="index-range-paren">)</span>
+							</span>
+							as paid
+						</Button>
+					)}
+					<Button onClick={onEdit}>Edit…</Button>
+					<Button onClick={onSchedule}>Change schedule from here…</Button>
+					<Button disabled={!exception} onClick={onUndo}>
+						Undo changes to {formatIndex(row.n, width)}
+					</Button>
+					<Button className="danger" onClick={onDelete}>
+						Cancel occurrence…
+					</Button>
+				</div>
+			)}
+		</Modal>
+	);
+}
+
+function EditDialog({
+	row,
+	width,
+	onClose,
+	onSave,
+}: {
+	row: Row;
+	width: number;
+	onClose: () => void;
+	onSave: (patch: Patch, date: string | undefined, scope: Scope) => void;
+}) {
+	const currentDate = row.occurrence?.date ?? row.original;
+	const [form, setForm] = useState({
+		...row.data,
+		note: row.data.note ?? "",
+		date: currentDate,
+	});
+	const [scope, setScope] = useState<Scope>("only");
+	const patch: Patch = {};
+	for (const key of ["name", "amount", "tag", "group", "note"] as const) {
+		const before = key === "note" ? (row.data.note ?? "") : row.data[key];
+		if (form[key] !== before)
+			(patch as Record<string, unknown>)[key] = form[key];
+	}
+	const dateChanged = form.date !== currentDate;
+	const dirty =
+		Object.keys(patch).length > 0 || (dateChanged && scope !== "all");
+	const explain: Record<Scope, string> = {
+		only: "Saved as an exception keyed by this occurrence's original date. A new date moves only this one.",
+		following:
+			"Saved as a change from this occurrence on. A new date shifts every later occurrence by the same number of days.",
+		all: "Changes the entry's own data. Dates of all occurrences come from the schedule, so the date can't change here.",
+	};
+	return (
+		<Modal
+			title={`Edit ${formatIndex(row.n, width)}`}
+			subtitle={formatDate(currentDate, true)}
+			onClose={onClose}
+		>
+			<form
+				className="edit-form"
+				onSubmit={(e) => {
+					e.preventDefault();
+					if (dirty)
+						onSave(
+							patch,
+							scope !== "all" && dateChanged ? form.date : undefined,
+							scope,
+						);
+				}}
+			>
+				<div className="grid2">
+					<Labelled label="Amount">
+						<NumberField
+							label="Amount"
+							className="money"
+							min={0}
+							step={100}
+							format={TRY}
+							value={form.amount}
+							onChange={(amount) => setForm({ ...form, amount })}
+						/>
+					</Labelled>
+					<Labelled label="Date">
+						<DateField
+							label="Date"
+							value={form.date}
+							disabled={scope === "all"}
+							onChange={(date) => setForm({ ...form, date })}
+						/>
+					</Labelled>
+					<TextField
+						label="Name"
+						value={form.name}
+						onChange={(name) => setForm({ ...form, name })}
+					/>
+					<TextField
+						label="Note"
+						value={form.note}
+						placeholder="Optional"
+						onChange={(note) => setForm({ ...form, note })}
+					/>
+					<TextField
+						label="Tag"
+						value={form.tag}
+						onChange={(tag) => setForm({ ...form, tag })}
+					/>
+					<TextField
+						label="Group"
+						value={form.group}
+						onChange={(group) => setForm({ ...form, group })}
+					/>
+				</div>
+				<Labelled label="Apply to">
+					<Segmented
+						label="Apply to"
+						value={scope}
+						options={EDIT_SCOPES}
+						onChange={setScope}
+					/>
+				</Labelled>
+				<p className="hint">{explain[scope]}</p>
+				<div className="actions">
+					<Button onClick={onClose}>Cancel</Button>
+					<Button type="submit" data-variant="solid" disabled={!dirty}>
+						Save
+					</Button>
+				</div>
+			</form>
+		</Modal>
+	);
+}
+
+type ComposerKind =
+	| "paid"
+	| "unpaid"
+	| "paidUpTo"
+	| "amount"
+	| "note"
+	| "move"
+	| "delete"
+	| "schedule"
+	| "restore"
+	| "undo";
+
+interface ComposerAction {
+	n: number;
+	kind: ComposerKind;
+	amount: number;
+	note: string;
+	date: string;
+	scope: Scope;
+}
+
+const KINDS: { value: ComposerKind; label: string; scopes?: Scope[] }[] = [
+	{
+		value: "amount",
+		label: "Change amount",
+		scopes: ["only", "following", "all"],
+	},
+	{ value: "paid", label: "Mark as paid" },
+	{ value: "unpaid", label: "Mark as unpaid" },
+	{ value: "paidUpTo", label: "Mark paid up to here" },
+	{ value: "move", label: "Move date", scopes: ["only", "following"] },
+	{ value: "note", label: "Set note", scopes: ["only", "following", "all"] },
+	{ value: "schedule", label: "Change schedule…" },
+	{ value: "delete", label: "Cancel", scopes: ["only", "following", "all"] },
+	{ value: "undo", label: "Undo its changes" },
+];
+
+const SCOPE_LABEL: Record<Scope, string> = {
+	only: "This occurrence",
+	following: "This and following",
+	all: "All occurrences",
+};
+
+function StoryComposer({
+	rows,
+	disabled,
+	replaces,
+	onAdd,
+}: {
+	rows: Row[];
+	disabled: boolean;
+	/** Steps after the selected one, which a new step replaces. */
+	replaces: number;
+	onAdd: (action: ComposerAction) => void;
+}) {
+	const [n, setN] = useState(1);
+	const row = rows.find((r) => r.n === n) ?? rows[0];
+	const width = indexWidth(rows);
+	const [kind, setKind] = useState<ComposerKind>("amount");
+	const [scope, setScope] = useState<Scope>("following");
+	const [amount, setAmount] = useState(row?.data.amount ?? 0);
+	const [note, setNote] = useState("");
+	const [date, setDate] = useState(
+		row?.occurrence?.date ?? row?.original ?? "",
+	);
+
+	// When the ledger under the form changes (another story, an undo), start from the row's values.
+	const rowKey = row
+		? `${row.original}|${row.data.amount}|${row.data.note ?? ""}|${row.occurrence?.date ?? ""}`
+		: "";
+	useEffect(() => {
+		if (!row) return;
+		setAmount(row.data.amount);
+		setNote(row.data.note ?? "");
+		setDate(row.occurrence?.date ?? row.original);
+		// oxlint-disable-next-line react-hooks/exhaustive-deps -- keyed on the row's values
+	}, [rowKey]);
+
+	const pickRow = (next: number) => {
+		setN(next);
+		const r = rows.find((x) => x.n === next);
+		if (!r) return;
+		setAmount(r.data.amount);
+		setNote(r.data.note ?? "");
+		setDate(r.occurrence?.date ?? r.original);
+		if (r.cancelled) setKind("restore");
+		else if (kind === "restore") setKind("amount");
+	};
+
+	if (!row) return null;
+	const kinds = row.cancelled
+		? [{ value: "restore" as const, label: "Restore" }]
+		: KINDS;
+	const current = kinds.find((k) => k.value === kind) ?? kinds[0];
+	const scopes = "scopes" in current ? current.scopes : undefined;
+	const effectiveScope = scopes && !scopes.includes(scope) ? scopes[0] : scope;
+	const scopeLabel = (s: Scope) =>
+		current.value === "delete" && s === "all"
+			? "The whole entry"
+			: SCOPE_LABEL[s];
+
+	// What the step will do, in one line, and whether it would change anything at all.
+	const at = formatIndex(row.n, width);
+	const who =
+		effectiveScope === "only"
+			? at
+			: effectiveScope === "following"
+				? `${at} onward`
+				: "Every occurrence";
+	const rowDate = row.occurrence?.date ?? row.original;
+	const outcome = ((): { text: ReactNode; noop?: boolean } => {
+		switch (current.value) {
+			case "amount":
+				return amount === row.data.amount
+					? {
+							text: `${at} is ${formatMoney(amount)}; set a different amount`,
+							noop: true,
+						}
+					: {
+							text: (
+								<>
+									{who}: <s className="was">{formatMoney(row.data.amount)}</s> →{" "}
+									<b>{formatMoney(amount)}</b>
+								</>
+							),
+						};
+			case "paid":
+				return row.data.paid
+					? { text: `${at} is already paid`, noop: true }
+					: {
+							text: (
+								<>
+									{at} <b>marked as paid</b>
+								</>
+							),
+						};
+			case "unpaid":
+				return !row.data.paid
+					? { text: `${at} isn't paid yet`, noop: true }
+					: {
+							text: (
+								<>
+									{at} <b>marked as unpaid</b>
+								</>
+							),
+						};
+			case "paidUpTo":
+				return {
+					text: (
+						<>
+							#1–{at} <b>marked as paid</b>
+						</>
+					),
+				};
+			case "move":
+				return date === rowDate
+					? {
+							text: `Pick a date other than ${formatDate(rowDate)}`,
+							noop: true,
+						}
+					: {
+							text: (
+								<>
+									{who}: <s className="was">{formatDate(rowDate)}</s> →{" "}
+									<b>{formatDate(date)}</b>
+								</>
+							),
+						};
+			case "note":
+				return {
+					text: (
+						<>
+							{who}: {note ? <b>note “{note}”</b> : <b>note removed</b>}
+						</>
+					),
+				};
+			case "schedule":
+				return { text: `Opens the schedule form, changing it from ${at} on` };
+			case "delete":
+				return {
+					text:
+						effectiveScope === "all" ? (
+							<b>The whole entry is deleted</b>
+						) : (
+							<>
+								{who} <b>cancelled</b>
+							</>
+						),
+				};
+			case "undo":
+				return { text: `${at} goes back to what the schedule gives` };
+			default:
+				return {
+					text: (
+						<>
+							{at} <b>restored</b>
+						</>
+					),
+				};
+		}
+	})();
+
+	return (
+		<form
+			className="sheet composer"
+			onSubmit={(e) => {
+				e.preventDefault();
+				onAdd({
+					n: row.n,
+					kind: current.value,
+					amount,
+					note,
+					date,
+					scope: effectiveScope,
+				});
+			}}
+		>
+			<header className="composer-head">
+				<PopoverTitle className="label">Add a step</PopoverTitle>
+				<span className="muted small">
+					{/* Where the ledger is: beside the story on a wide screen, its own tab on a narrow one. */}
+					<span className="beside-only">or click a payment on the left</span>
+					<span className="tabs-only">or tap a payment in Ledger</span>
+				</span>
+			</header>
+			<div className="group">
+				<FieldRow label="On">
+					<Choice
+						label="Occurrence"
+						className="mono-choice"
+						value={String(row.n)}
+						options={rows.map((r) => ({
+							value: String(r.n),
+							label: `${formatIndex(r.n, width)} · ${formatDate(r.occurrence?.date ?? r.original)}${r.cancelled ? " (cancelled)" : ""}`,
+						}))}
+						onChange={(v) => pickRow(Number(v))}
+					/>
+				</FieldRow>
+				<FieldRow label="Action">
+					<Choice<ComposerKind>
+						label="Action"
+						value={current.value}
+						options={kinds.map((k) => ({ ...k, mark: ACTION_MARK[k.value] }))}
+						onChange={setKind}
+					/>
+				</FieldRow>
+				{current.value === "amount" && (
+					<FieldRow label="Amount">
+						<NumberField
+							label="Amount"
+							className="money"
+							min={0}
+							step={500}
+							format={TRY}
+							value={amount}
+							onChange={setAmount}
+						/>
+					</FieldRow>
+				)}
+				{current.value === "note" && (
+					<FieldRow label="Note">
+						<Input
+							value={note}
+							placeholder="Year-end bonus"
+							onValueChange={setNote}
+						/>
+					</FieldRow>
+				)}
+				{current.value === "move" && (
+					<FieldRow label="To">
+						<DateField label="New date" value={date} onChange={setDate} />
+					</FieldRow>
+				)}
+				{scopes && (
+					<FieldRow label="Apply to">
+						<Choice<Scope>
+							label="Apply to"
+							value={effectiveScope}
+							options={scopes.map((s) => ({ value: s, label: scopeLabel(s) }))}
+							onChange={setScope}
+						/>
+					</FieldRow>
+				)}
+			</div>
+			<div className="composer-foot">
+				<p
+					className={
+						outcome.noop ? "composer-outcome noop" : "composer-outcome"
+					}
+				>
+					{outcome.text}
+				</p>
+				{replaces > 0 && (
+					<p className="composer-warning">
+						Replaces the {replaces === 1 ? "step" : `${replaces} steps`} after
+						the selected one.
+					</p>
+				)}
+				<Button
+					type="submit"
+					data-variant="solid"
+					disabled={disabled || !!outcome.noop}
+				>
+					{current.value === "schedule" ? "Continue" : "Add step"}
+				</Button>
+			</div>
+		</form>
+	);
+}

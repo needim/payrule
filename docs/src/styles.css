@@ -1,0 +1,3598 @@
+/* ui-sdk's own CSS goes in this layer, so every rule below wins over it. */
+@layer ui-sdk;
+
+/*
+ * The look of the docs and the playground alike (read this before changing anything here):
+ * quiet developer dark. Grey on near-black (#ededed / #a1a1a1 / #878787 / #666 on #0a0a0a,
+ * panels #111), 1px hairlines and no shadows, Inter with negative tracking and IBM Plex Mono
+ * for anything machine: dates, amounts, chips, table heads, the stored JSON. No accent of its
+ * own: the primary action is the light grey (#ededed, #d4d4d4 on hover). Status hues (green paid, red overdue, amber moved, blue today) appear only as tinted
+ * mono chips and text. Corners 6 on controls, 8 on buttons and menus, 10 on containers.
+ * Hover changes colour only, 150ms.
+ */
+:root {
+	color-scheme: dark;
+
+	--void: #070707;
+	/* The playground's column; the docs set their own frame in site.css. */
+	--frame: 1600px;
+	--background: #0a0a0a;
+	--card: #111111;
+	--popover: #111111;
+	--muted: #111111;
+	--accent: #1f1f1f;
+	--border: #232323;
+	--input: #2e2e2e;
+	--dash: #3a3a3a;
+	--control: #292929;
+	--foreground: #ededed;
+	--muted-foreground: #a1a1a1;
+	--faint: #878787;
+	--fainter: #666666;
+	--primary: #ededed;
+	--primary-foreground: #0a0a0a;
+	--ring: #a1a1a1;
+	--destructive: #f07a7a;
+	--panel: #111111; /* the side panes, a step above the ground */
+
+	/* status hues, only ever as tinted chips and text */
+	--green: oklch(80.8% 0.1 150);
+	--green-line: oklch(50.5% 0.1 137 / 0.6);
+	--green-fill: color-mix(
+		in srgb,
+		oklch(63.7% 0.135 143) 10%,
+		var(--background)
+	);
+	--amber: oklch(80.8% 0.115 88);
+	--amber-line: oklch(50.5% 0.1 88 / 0.6);
+	--amber-fill: color-mix(in srgb, oklch(70.4% 0.14 88) 10%, var(--background));
+	--red: oklch(72% 0.15 27);
+	--red-line: oklch(41% 0.115 32 / 0.6);
+	--red-fill: color-mix(in srgb, oklch(58% 0.18 27) 10%, var(--background));
+	--blue: oklch(80.8% 0.09 256);
+	--blue-line: oklch(50.5% 0.14 270 / 0.6);
+	--blue-fill: color-mix(in srgb, oklch(57.7% 0.16 268) 10%, var(--background));
+	--violet: oklch(78% 0.11 300);
+	--violet-line: oklch(50% 0.13 300 / 0.6);
+	--violet-fill: color-mix(in srgb, oklch(60% 0.16 300) 10%, var(--background));
+	--cyan: oklch(82% 0.09 205);
+	--cyan-line: oklch(52% 0.1 205 / 0.6);
+	--cyan-fill: color-mix(in srgb, oklch(62% 0.12 205) 10%, var(--background));
+	--pink: oklch(78% 0.12 355);
+	--pink-line: oklch(50% 0.13 355 / 0.6);
+	--pink-fill: color-mix(in srgb, oklch(62% 0.16 355) 10%, var(--background));
+
+	--font-sans:
+		"Inter Variable", "Inter Fallback", "Inter Fallback Roboto", ui-sans-serif,
+		system-ui, sans-serif;
+	--font-mono:
+		"IBM Plex Mono", "Plex Mono Fallback", "Plex Mono Fallback Courier",
+		ui-monospace, monospace;
+	--ease: cubic-bezier(0.4, 0, 0.2, 1);
+	/* weekends and holidays in the month view */
+	--hatch: repeating-linear-gradient(
+		-45deg,
+		rgb(255 255 255 / 0.035) 0 1px,
+		transparent 1px 6px
+	);
+
+	/* ui-sdk's web.css, on this palette. Selected states invert to the light tone, like a
+	   picked filter. */
+	--ui-background: var(--popover);
+	--ui-foreground: var(--foreground);
+	--ui-muted: var(--accent);
+	--ui-muted-foreground: var(--muted-foreground);
+	--ui-border: var(--border);
+	--ui-input: var(--input);
+	--ui-primary: var(--foreground);
+	--ui-primary-foreground: var(--background);
+	--ui-destructive: var(--destructive);
+	--ui-ring: rgb(161 161 161 / 0.3);
+	--ui-ring-border: var(--faint);
+	--ui-overlay: rgb(0 0 0 / 0.6);
+	--ui-shadow: none;
+	--ui-radius: 6px;
+	--ui-font-size: 14px;
+	--ui-font-sans: var(--font-sans);
+	--ui-font-mono: var(--font-mono);
+}
+
+/*
+ * The colour standard (src/marks.ts): every action and status is one mark, and a mark is one
+ * colour family. --tone is its text and dots, --tone-line its hairline, --tone-fill its wash.
+ *   paid      green   the paid status (marking paid is an edit, violet)
+ *   overdue   red     unpaid past its due date
+ *   moved     amber   a date that isn't the rule's: moved, shifted, rolled; a due date after it
+ *   edited    violet  a value changed: amount, note, name, tag, paid
+ *   schedule  cyan    the schedule changed from a date on, or paused
+ *   cancelled grey    a cancelled occurrence, a deleted entry (gone, not wrong)
+ *   holiday   pink    a public holiday, a fact of the calendar
+ *   today     blue    the (simulated) today
+ *   neutral   grey    created, undone, restored
+ * Amber alone also marks warnings (a step that no longer applies, unsaved settings).
+ */
+[data-mark] {
+	--tone: var(--faint);
+	--tone-line: var(--input);
+	--tone-fill: transparent;
+}
+[data-mark="paid"] {
+	--tone: var(--green);
+	--tone-line: var(--green-line);
+	--tone-fill: var(--green-fill);
+}
+[data-mark="overdue"] {
+	--tone: var(--red);
+	--tone-line: var(--red-line);
+	--tone-fill: var(--red-fill);
+}
+[data-mark="moved"] {
+	--tone: var(--amber);
+	--tone-line: var(--amber-line);
+	--tone-fill: var(--amber-fill);
+}
+[data-mark="edited"] {
+	--tone: var(--violet);
+	--tone-line: var(--violet-line);
+	--tone-fill: var(--violet-fill);
+}
+[data-mark="schedule"] {
+	--tone: var(--cyan);
+	--tone-line: var(--cyan-line);
+	--tone-fill: var(--cyan-fill);
+}
+[data-mark="cancelled"] {
+	--tone: var(--muted-foreground);
+}
+[data-mark="holiday"] {
+	--tone: var(--pink);
+	--tone-line: var(--pink-line);
+	--tone-fill: var(--pink-fill);
+}
+[data-mark="today"] {
+	--tone: var(--blue);
+	--tone-line: var(--blue-line);
+	--tone-fill: var(--blue-fill);
+}
+
+/* A ledger row's markers, after its number: what it carries beyond the rule (moved, edited,
+   deleted), one dot each, so edited rows show from across the table. */
+.row-marks {
+	display: inline-flex;
+	gap: 3px;
+	margin-left: 6px;
+	vertical-align: 1px;
+}
+
+.row-marks .mark-dot {
+	width: 6px;
+	height: 6px;
+}
+
+[data-slot="select-item"] .mark-dot {
+	margin-right: 2px;
+}
+
+/* A mark as a small dot: before an action in a list, beside a row number. */
+.mark-dot {
+	display: inline-block;
+	flex: none;
+	width: 7px;
+	height: 7px;
+	border-radius: 50%;
+	background: var(--tone);
+}
+/* Neutral is a hollow ring: no colour, no change of state. Cancelled stays a filled grey dot, so
+   the two read apart side by side. */
+.mark-dot[data-mark="neutral"] {
+	border: 1.5px solid var(--tone);
+	background: transparent;
+}
+
+/*
+ * Metric-matched fallbacks, so the swap to the web fonts changes letterforms, not line breaks.
+ * Inter's values are smashing.tools', measured on the same @fontsource Inter file (ascent 0.96875,
+ * descent 0.24121 em). Plex Mono's come from its hhea table (ascent 1.025, descent 0.275, advance
+ * 0.6 em) against Menlo (advance 0.6021) and Courier New (0.6). Re-measure if a font file changes.
+ */
+@font-face {
+	font-family: "Inter Fallback";
+	src: local("Arial"), local("ArialMT");
+	font-weight: 100 400;
+	size-adjust: 106.311%;
+	ascent-override: 91.124%;
+	descent-override: 22.689%;
+	line-gap-override: 0%;
+}
+@font-face {
+	font-family: "Inter Fallback";
+	src: local("Arial"), local("ArialMT");
+	font-weight: 500;
+	size-adjust: 107.262%;
+	ascent-override: 90.316%;
+	descent-override: 22.488%;
+	line-gap-override: 0%;
+}
+@font-face {
+	font-family: "Inter Fallback";
+	src: local("Arial Bold"), local("Arial-BoldMT");
+	font-weight: 600 900;
+	size-adjust: 100.881%;
+	ascent-override: 96.029%;
+	descent-override: 23.91%;
+	line-gap-override: 0%;
+}
+@font-face {
+	font-family: "Inter Fallback Roboto";
+	src: local("Roboto"), local("Roboto Regular"), local("Roboto-Regular");
+	font-weight: 100 400;
+	size-adjust: 107.178%;
+	ascent-override: 90.387%;
+	descent-override: 22.506%;
+	line-gap-override: 0%;
+}
+@font-face {
+	font-family: "Inter Fallback Roboto";
+	src: local("Roboto"), local("Roboto Regular"), local("Roboto-Regular");
+	font-weight: 500;
+	size-adjust: 108.137%;
+	ascent-override: 89.585%;
+	descent-override: 22.306%;
+	line-gap-override: 0%;
+}
+@font-face {
+	font-family: "Inter Fallback Roboto";
+	src: local("Roboto Bold"), local("Roboto-Bold");
+	font-weight: 600 900;
+	size-adjust: 107.48%;
+	ascent-override: 90.133%;
+	descent-override: 22.442%;
+	line-gap-override: 0%;
+}
+@font-face {
+	font-family: "Plex Mono Fallback";
+	src: local("Menlo"), local("Menlo-Regular");
+	size-adjust: 99.65%;
+	ascent-override: 102.86%;
+	descent-override: 27.6%;
+	line-gap-override: 0%;
+}
+@font-face {
+	font-family: "Plex Mono Fallback Courier";
+	src: local("Courier New"), local("CourierNewPSMT");
+	size-adjust: 100%;
+	ascent-override: 102.5%;
+	descent-override: 27.5%;
+	line-gap-override: 0%;
+}
+
+* {
+	box-sizing: border-box;
+}
+
+html {
+	font-feature-settings:
+		"cv11", "ss03"; /* Inter: single-storey a, round quotes */
+	-webkit-text-size-adjust: 100%;
+}
+
+body {
+	margin: 0;
+}
+
+/* The playground's workbench fills the window through percentages, not 100vh/100dvh:
+   percentages follow the window on every resize, while viewport units can lag behind an
+   embedded webview's. Only on the playground page; the docs scroll like any page. */
+html.playground-page,
+html.playground-page body,
+html.playground-page #root {
+	height: 100%;
+}
+
+html.playground-page body {
+	overflow: hidden;
+}
+
+body {
+	background: var(--background);
+	color: var(--foreground);
+	font: 14px / 1.5 var(--font-sans);
+	font-feature-settings:
+		"cv11", "ss03"; /* after the shorthand, which resets it */
+	letter-spacing: -0.013em;
+	-webkit-font-smoothing: antialiased;
+}
+
+h1,
+h2,
+h3 {
+	margin: 0;
+	font-weight: 600;
+	text-wrap: balance;
+}
+
+p {
+	margin: 0;
+}
+
+/* Plain controls take the page's type. ui-sdk's parts ([data-slot]) are left to web.css, which sets
+   their weight and size; an unlayered `font: inherit` here would beat it and thin every button. */
+:is(button, input, select, textarea):not([data-slot]) {
+	font: inherit;
+	color: inherit;
+	letter-spacing: inherit;
+}
+
+/* The `font` shorthand resets features; keep Inter's single-storey a and round quotes in controls. */
+button,
+input,
+select,
+textarea {
+	font-feature-settings: inherit;
+}
+
+a,
+button,
+[role="button"] {
+	touch-action: manipulation;
+}
+
+::selection {
+	background: var(--primary);
+	color: var(--primary-foreground);
+}
+
+/*
+ * Focus, one ring everywhere: 2px of the ring grey, 2px clear of the element, following its
+ * corners. Anything that has no radius of its own (links, the wordmark, text buttons) gets 4px,
+ * so no ring is square; :where keeps that at zero specificity, so a part's own radius wins.
+ * Rows and cells inside a box draw the same ring inset (offset -2px) instead.
+ */
+:focus-visible {
+	outline: 2px solid var(--ring);
+	outline-offset: 2px;
+}
+
+:where(:focus-visible:not(input, textarea)) {
+	border-radius: 4px;
+}
+
+/* Text fields: the ring goes round the field's box, never the bare input inside it, and it
+   replaces ui-sdk's own 4px halo there, so a field doesn't get two rings. */
+:is(input, textarea):focus-visible {
+	outline: none;
+}
+
+/* Inside a field group the input keeps its resting hairline; the ring on the group is enough. */
+[data-slot="number-input-control"]:focus-visible {
+	border-color: var(--input);
+}
+
+:is([data-slot="input"], textarea[data-slot]):focus-visible,
+:is(
+	[data-slot="number-input-group"],
+	[data-slot="input-group"],
+	[data-slot="date-input"],
+	[data-slot="time-input"],
+	[data-slot="password-input"],
+	[data-slot="date-picker-input"]
+):has(:focus-visible) {
+	outline: 2px solid var(--ring);
+	outline-offset: 2px;
+}
+
+code,
+.code {
+	font-family: var(--font-mono);
+	letter-spacing: -0.014em;
+}
+
+code {
+	font-size: 12px;
+	color: var(--foreground);
+	background: var(--muted);
+	border: 1px solid var(--border);
+	border-radius: 5px;
+	padding: 0 4px;
+}
+
+.muted {
+	color: var(--muted-foreground);
+}
+
+.small {
+	font-size: 12.5px;
+}
+
+/* mono label: 11px Plex Mono in the grey, as written (no capitals, no tracking). Field
+   labels, pane heads and table heads use it. */
+.eyebrow,
+.label,
+:where(table.ledger-table) th {
+	font-family: var(--font-mono);
+	font-size: 11px;
+	line-height: 1;
+	font-weight: 400;
+	letter-spacing: 0.02em;
+	text-transform: lowercase;
+	color: var(--faint);
+}
+
+/*
+ * The workbench: a top bar over three panes that fill the screen, separated by hairlines.
+ * The page itself never scrolls; each pane scrolls on its own, so a pane that grows (a step
+ * added, a tab switched) moves nothing in the others. Settings and data | ledger | story.
+ */
+/* A column, not a grid: the pane switch is display:none on wide screens, and a grid would then
+   put the workbench in its auto row and leave the stretching row empty. */
+.app {
+	display: flex;
+	flex-direction: column;
+	height: 100%;
+	max-width: var(--frame);
+	margin: 0 auto;
+	background: var(--background);
+}
+
+/* On a wide screen a 1rem gutter on each side and a hairline down each edge. */
+@media (min-width: 1024px) {
+	.app {
+		max-width: min(var(--frame), calc(100% - 2rem));
+		border-inline: 1px solid var(--border);
+	}
+	/* The border takes a pixel the site's overlaid hairline doesn't: 24px from the edge in all. */
+	.app > .topbar {
+		padding-inline: 23px;
+	}
+}
+
+/* Top bar */
+.topbar {
+	display: flex;
+	flex: none;
+	align-items: center;
+	gap: 16px;
+	/* The site bar's measures: 56px under a 1px hairline, 24px in from the column's edge. */
+	min-height: 57px;
+	padding-top: env(safe-area-inset-top, 0px);
+	padding-inline: max(24px, env(safe-area-inset-left, 0px))
+		max(24px, env(safe-area-inset-right, 0px));
+	border-bottom: 1px solid var(--border);
+}
+
+.wordmark {
+	font-family: var(--font-sans);
+	font-size: 14px;
+	font-weight: 600;
+	letter-spacing: -0.015em;
+	color: var(--foreground);
+	white-space: nowrap;
+}
+
+.wordmark a {
+	display: inline-flex;
+	align-items: center;
+	gap: 9px;
+	color: inherit;
+	text-decoration: none;
+	vertical-align: middle;
+}
+
+/* On a phone the bar's buttons draw in so the row fits 360px. */
+@media (max-width: 560px) {
+	.topbar {
+		gap: 10px;
+	}
+	.topbar-actions {
+		gap: 6px;
+	}
+	.topbar :is([data-slot="button"], .button):not(.split > .button) {
+		padding-inline: 9px;
+	}
+	.topbar .split > .button {
+		width: 24px;
+	}
+}
+
+.wordmark a:hover {
+	color: var(--muted-foreground);
+}
+
+/* "Playground" beside the wordmark, set apart and in the site's one blue (the docs rail's
+   playground link, shimmer included), not a path. */
+.wordmark .wordmark-section {
+	margin-left: 12px;
+	font-weight: 500;
+}
+
+.tagline {
+	padding-left: 16px;
+	border-left: 1px solid var(--border);
+	color: var(--faint);
+	font-size: 13px;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	min-width: 0;
+}
+
+@media (max-width: 760px) {
+	.topbar {
+		padding-inline: max(16px, env(safe-area-inset-left, 0px))
+			max(16px, env(safe-area-inset-right, 0px));
+	}
+}
+
+.topbar-actions {
+	display: flex;
+	gap: 8px;
+	margin-left: auto;
+}
+
+/* Text for where the panes are: side by side, or one at a time behind the switch (1023px). */
+.tabs-only {
+	display: none;
+}
+
+@media (max-width: 1023px) {
+	.beside-only {
+		display: none;
+	}
+	.tabs-only {
+		display: inline;
+	}
+}
+
+/* Narrow screens show one pane at a time; this picks it. */
+.pane-switch {
+	display: none;
+}
+
+.workbench {
+	display: grid;
+	flex: 1;
+	grid-template-columns: 400px minmax(0, 1fr) 340px;
+	min-height: 0;
+}
+
+.pane {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+	min-height: 0;
+	overflow: hidden;
+	background: var(--panel);
+}
+
+.pane + .pane {
+	border-left: 1px solid var(--border);
+}
+
+/* The ledger is the result: the deeper ground, so the side panes read as tools around it. */
+.ledger-pane {
+	background: var(--background);
+}
+
+.pane-head {
+	display: flex;
+	flex: none;
+	align-items: center;
+	gap: 12px;
+	min-height: 48px;
+	padding: 8px 16px;
+	border-bottom: 1px solid var(--border);
+}
+
+/* A pane's title ("User story", "Stored data") names the pane: a title, Inter 500 in ink, not
+   a field label's lowercase mono. The count beside it stays mono, grey: it's data. */
+.pane-head h2 {
+	color: var(--foreground);
+	font-family: var(--font-sans);
+	font-size: 14px;
+	font-weight: 500;
+	line-height: 1.5;
+	letter-spacing: -0.013em;
+}
+
+.pane-head .count {
+	font-family: var(--font-mono);
+	font-size: 11px;
+	color: var(--faint);
+	letter-spacing: 0;
+	font-variant-numeric: tabular-nums;
+}
+
+.pane-head > :last-child {
+	margin-left: auto;
+}
+
+.pane-scroll,
+.steps,
+.settings [data-slot="tabs-panel"] {
+	flex: 1;
+	min-height: 0;
+	overflow: auto;
+	overscroll-behavior: contain;
+	scrollbar-width: thin;
+	scrollbar-color: var(--input) transparent;
+}
+
+@media (max-width: 1279px) {
+	.workbench {
+		grid-template-columns: 360px minmax(0, 1fr) 300px;
+	}
+	.tagline {
+		display: none;
+	}
+}
+
+@media (max-width: 1023px) {
+	.pane-switch {
+		display: block;
+		padding: 8px 16px;
+		border-bottom: 1px solid var(--border);
+	}
+	.pane-switch [data-slot="segmented-control"] {
+		display: flex;
+		width: 100%;
+	}
+	.workbench {
+		grid-template-columns: minmax(0, 1fr);
+	}
+	.pane {
+		display: none;
+	}
+	.pane + .pane {
+		border-left: 0;
+	}
+	.workbench[data-pane="story"] .story-pane,
+	.workbench[data-pane="ledger"] .ledger-pane,
+	.workbench[data-pane="settings"] .inspector {
+		display: flex;
+	}
+}
+
+/* Inspector: settings on top, the stored data under them, each scrolling on its own. */
+.settings {
+	display: flex;
+	flex: 1 1 60%;
+	flex-direction: column;
+	min-height: 0;
+}
+
+.tabs {
+	flex: none;
+	gap: 4px;
+	padding: 0 8px;
+	border-bottom-color: var(--border);
+}
+
+.tab {
+	height: 48px;
+	padding-inline: 10px;
+	font-size: 14px;
+	font-weight: 500;
+	color: var(--muted-foreground);
+	border-bottom-width: 1px;
+}
+
+.tab[data-selected] {
+	color: var(--foreground);
+	border-bottom-color: var(--foreground);
+	box-shadow: inset 0 -1px 0 var(--foreground);
+}
+
+.settings [data-slot="tabs-panel"] {
+	padding: 16px;
+}
+
+.data {
+	display: flex;
+	flex: 1 1 40%;
+	flex-direction: column;
+	min-height: 0;
+	border-top: 1px solid var(--border);
+}
+
+.data .pane-scroll {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+	padding: 12px 16px 16px;
+}
+
+.data pre.code {
+	max-height: none;
+}
+
+/* not .edit: that is also a story chip's tone class */
+.panel,
+.edit-form {
+	display: flex;
+	flex-direction: column;
+	gap: 16px;
+}
+
+/* Fields */
+.field {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	min-width: 0;
+}
+
+.field.inline,
+.inline {
+	display: flex;
+	flex-direction: row;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+}
+
+.field.inline > .label {
+	min-width: 52px;
+}
+
+.grid2 {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 16px 12px;
+}
+
+.grid2 [data-slot="input"],
+.grid2 [data-slot="number-input"],
+.grid2 [data-slot="number-input-group"],
+.grid2 [data-slot="date-picker"] {
+	width: 100%;
+}
+
+.grid2 .money [data-slot="number-input-control"] {
+	flex: 1;
+	width: auto;
+	min-width: 0;
+}
+
+.stack {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+.radio,
+.radio > label,
+.check {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+}
+
+.check {
+	color: var(--muted-foreground);
+}
+
+/* A row of controls under a segmented choice ("[1] of the month", "[last] [business day]"). */
+.fill-row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+	width: 100%;
+	min-width: 0;
+}
+
+/* Two selects that read as one phrase: they share the row, each as wide as its value needs
+   and the rest split between them; each takes a line of its own when they don't fit. The
+   selects' hidden form inputs are absolutely placed and take no room. */
+.fill-row.fill > button {
+	flex: 1 1 auto;
+	white-space: nowrap;
+}
+/* An unchecked radio or switch needs an edge that holds 3:1 against the card. */
+:is([data-slot="radio"], [data-slot="switch"]):not([data-checked]) {
+	border-color: #4d4d4d;
+}
+
+/* Controls: inputs, selects, steppers and date pickers share one well. */
+:is(
+	[data-slot="input"],
+	[data-slot="select-trigger"],
+	[data-slot="number-input-group"],
+	[data-slot="date-picker-input"]
+) {
+	height: 32px;
+	border-color: var(--input);
+	border-radius: 6px;
+	background: var(--background);
+	color: var(--foreground);
+	transition: border-color 150ms ease;
+}
+
+:is(
+		[data-slot="input"],
+		[data-slot="select-trigger"],
+		[data-slot="number-input-group"],
+		[data-slot="date-picker-input"]
+	):hover:not([data-disabled]) {
+	border-color: var(--dash);
+}
+
+:is([data-slot="input"], [data-slot="date-picker-input"])::placeholder {
+	color: var(--faint);
+}
+
+[data-slot="select-trigger"]:hover:not([data-disabled]) {
+	background: var(--background);
+}
+
+/* The playground is a ledger: every figure in it, in Inter or in a list, popover or tooltip it
+   opens, uses tabular figures so dates and amounts line up. Figures that stand alone (dates,
+   amounts, counts, row numbers) are set in the mono face besides. */
+html.playground-page body {
+	font-variant-numeric: tabular-nums;
+}
+
+html.playground-page :is(input, textarea, select) {
+	font-variant-numeric: tabular-nums;
+}
+
+/* A choice of occurrences ("#01 · 27 Nov 2025") is machine data: the mono face, as in the ledger. */
+:is([data-slot="select-trigger"], [data-slot="select-content"]).mono-choice,
+.mono-choice [data-slot="select-item"] {
+	font-family: var(--font-mono);
+	font-size: 13px;
+	letter-spacing: -0.014em;
+}
+
+/* web.css stretches selects inside a field; here they sit inline in sentences. */
+[data-slot="field"] [data-slot="select-trigger"] {
+	width: auto;
+	min-width: 0;
+}
+
+:is([data-slot="number-input-control"], [data-slot="date-picker-input"]) {
+	font-family: var(--font-mono);
+	font-size: 13px;
+	letter-spacing: -0.014em;
+	font-variant-numeric: tabular-nums;
+}
+
+[data-slot="number-input-control"] {
+	width: 3.5rem;
+	text-align: center;
+}
+
+.money [data-slot="number-input-control"] {
+	width: 7.5rem;
+}
+
+/* Buttons: a hairline outline on the ground; hover lifts the outline and the text, nothing else
+   moves. The primary is the light grey block. */
+:is([data-slot="button"], .button) {
+	height: 32px;
+	padding: 0 11px;
+	border-color: var(--input);
+	background-clip: padding-box;
+	font-weight: 500;
+	line-height: 20px;
+	border-radius: 8px;
+	background-color: transparent;
+	box-shadow: none;
+	color: var(--muted-foreground);
+	font-size: 13.5px;
+	letter-spacing: -0.013em;
+	transition:
+		color 150ms ease,
+		background-color 150ms ease,
+		border-color 150ms ease;
+}
+
+:is([data-slot="button"], .button):hover:not(
+		[data-disabled],
+		[aria-disabled="true"]
+	) {
+	border-color: var(--dash);
+	background-color: transparent;
+	color: var(--foreground);
+}
+
+:is([data-slot="button"], .button):active:not(
+		[data-disabled],
+		[aria-disabled="true"]
+	) {
+	background-color: var(--panel);
+}
+
+/* border-box: the transparent border would otherwise show the ground as a dark rim, and a 2px
+   black seam where the split button's halves meet. */
+:is([data-slot="button"], .button)[data-variant="solid"] {
+	border-color: transparent;
+	background-clip: border-box;
+	background-color: var(--primary);
+	color: var(--primary-foreground);
+}
+
+:is([data-slot="button"], .button)[data-variant="solid"]:hover:not(
+		[data-disabled],
+		[aria-disabled="true"]
+	) {
+	border-color: transparent;
+	background-color: #d4d4d4;
+	color: var(--primary-foreground);
+}
+
+:is([data-slot="button"], .button)[data-variant="solid"]:active:not(
+		[data-disabled],
+		[aria-disabled="true"]
+	) {
+	background-color: #c4c4c4;
+}
+
+:is([data-slot="button"], .button):is([data-disabled], [aria-disabled="true"]) {
+	opacity: 0.5;
+	cursor: not-allowed;
+}
+
+/* A disabled primary goes to the outline: a faded light block still reads as the action. */
+:is([data-slot="button"], .button)[data-variant="solid"]:is(
+		[data-disabled],
+		[aria-disabled="true"]
+	) {
+	border-color: var(--border);
+	background-color: transparent;
+	color: var(--faint);
+	opacity: 0.7;
+}
+
+.danger {
+	color: var(--destructive);
+}
+
+.actions {
+	display: flex;
+	justify-content: flex-end;
+	gap: 8px;
+}
+
+/* Segmented control: a sunken track, the checked item a raised key. */
+[data-slot="segmented-control"] {
+	align-self: flex-start;
+	max-width: 100%;
+	border-color: var(--input);
+	border-radius: 8px;
+	background: var(--background);
+}
+
+[data-slot="segmented-control-item"] {
+	height: 26px;
+	padding-inline: 10px;
+	border-radius: 6px;
+	font-size: 13px;
+	letter-spacing: -0.013em;
+}
+
+[data-slot="segmented-control-indicator"] {
+	border-color: var(--dash);
+	border-radius: 6px;
+	background: var(--control);
+	box-shadow: none;
+}
+
+/* Chips: grayscale mono; a pressed chip inverts, like a picked filter. */
+.chips {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+	padding: 0;
+}
+
+.chips .chip {
+	height: 26px;
+	margin: 0;
+	padding: 0 9px;
+	border: 1px solid var(--input);
+	border-radius: 6px;
+	background: transparent;
+	color: var(--muted-foreground);
+	font-family: var(--font-mono);
+	font-size: 12px;
+	font-weight: 400;
+	letter-spacing: -0.015em;
+}
+
+.chips .chip:hover:not([data-pressed]) {
+	border-color: var(--dash);
+	color: var(--foreground);
+	background: transparent;
+}
+
+.chips .chip[data-pressed] {
+	border-color: var(--foreground);
+	background: var(--foreground);
+	color: var(--background);
+}
+
+/* Popups: the panel ground and a hairline; no shadow. */
+:is([data-slot="select-content"], [data-slot="date-picker-content"]) {
+	border: 1px solid var(--input);
+	border-radius: 10px;
+	background: var(--popover);
+}
+
+/*
+ * ui-sdk 0.1.0-beta.17's date picker: the previous / month / next header comes wrapped in a div
+ * that its grid leaves in the first column, and the arrows print their text glyph beside the
+ * drawn chevron. Lay the header out as one row and keep only the chevron.
+ */
+[data-slot="date-picker-content"] > div:has(> [data-slot="calendar-previous"]) {
+	display: grid;
+	grid-column: 1 / -1;
+	grid-template-columns: auto 1fr auto;
+	align-items: center;
+}
+
+:is([data-slot="calendar-previous"], [data-slot="calendar-next"]) {
+	font-size: 0;
+}
+
+[data-slot="select-item"] {
+	border-radius: 6px;
+}
+
+[data-slot="tooltip-content"] {
+	border: 1px solid var(--input);
+	border-radius: 6px;
+	background: var(--accent);
+	color: var(--foreground);
+	font-size: 12.5px;
+}
+
+/* Prose bits */
+
+.hint {
+	color: var(--faint);
+	font-size: 12.5px;
+	text-wrap: pretty;
+}
+
+.error {
+	color: var(--destructive);
+}
+
+/* Stored data diff */
+.diff {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+.diff-stats {
+	display: flex;
+	gap: 10px;
+	font-family: var(--font-mono);
+	font-size: 12px;
+	letter-spacing: 0;
+}
+
+.diff-stats .add {
+	color: var(--green);
+}
+
+.diff-stats .remove {
+	color: var(--red);
+}
+
+pre.code {
+	margin: 0;
+	padding: 8px 0;
+	overflow: auto;
+	max-height: 520px;
+	background: var(--background);
+	border: 1px solid var(--border);
+	border-radius: 10px;
+	color: var(--muted-foreground);
+	font-size: 12px;
+	line-height: 1.6;
+	white-space: pre;
+}
+
+pre.code.small {
+	padding: 8px 10px;
+	max-height: 200px;
+}
+
+.diff .line {
+	display: block;
+	padding-right: 10px;
+}
+
+/* Stored JSON: each key in the colour of what it means (marks.ts), the values left plain. */
+.json-key[data-mark] {
+	color: var(--tone);
+}
+
+.json-line {
+	display: block;
+}
+
+/* Where the JSON below comes from, as a comment line above it: wraps under its own "// ". */
+.json-comment {
+	display: block;
+	margin-bottom: 4px;
+	padding-left: 3ch;
+	text-indent: -3ch;
+	color: var(--fainter);
+	white-space: normal;
+}
+
+.diff .line .sign {
+	display: inline-block;
+	width: 24px;
+	text-align: center;
+	color: var(--faint);
+	user-select: none;
+}
+
+.diff .line.add {
+	background: var(--green-fill);
+	color: var(--foreground);
+}
+
+.diff .line.add .sign {
+	color: var(--green);
+}
+
+.diff .line.remove {
+	background: var(--red-fill);
+	text-decoration: line-through;
+	text-decoration-color: var(--red-line);
+}
+
+.diff .line.remove .sign {
+	color: var(--red);
+}
+
+.diff .line.gap {
+	padding-left: 24px;
+	color: var(--faint);
+}
+
+.warning {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	padding: 10px 12px;
+	border: 1px solid var(--amber-line);
+	border-radius: 10px;
+	background: var(--amber-fill);
+	color: var(--amber);
+}
+
+/* Edits whose date the schedule no longer gives: the why, then each one and where it went. */
+.warning.orphans {
+	flex-direction: column;
+	align-items: stretch;
+	gap: 10px;
+	padding: 12px;
+}
+
+.warning-text {
+	color: color-mix(in srgb, var(--amber) 80%, var(--foreground));
+	font-size: 13px;
+	line-height: 1.5;
+	text-wrap: pretty;
+}
+
+.warning-text b {
+	color: var(--amber);
+	font-weight: 500;
+}
+
+.orphan-list {
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr) auto;
+	gap: 6px 14px;
+	margin: 0;
+	padding: 10px 0 0;
+	border-top: 1px solid var(--amber-line);
+	list-style: none;
+	font-family: var(--font-mono);
+	font-size: 12px;
+	letter-spacing: 0;
+	font-variant-numeric: tabular-nums;
+}
+
+.orphan-list li {
+	display: contents;
+}
+
+.orphan-date {
+	color: var(--foreground);
+	text-decoration: line-through;
+	text-decoration-color: color-mix(in srgb, var(--amber) 60%, transparent);
+}
+
+.orphan-what {
+	color: var(--amber);
+}
+
+.orphan-now {
+	color: var(--muted-foreground);
+	text-align: right;
+}
+
+/* Tinted mono chips: story tones, entry type and row status. */
+.tone,
+.type,
+.badge,
+.pill {
+	display: inline-flex;
+	align-items: center;
+	height: 20px;
+	padding: 0 7px;
+	border: 1px solid var(--input);
+	border-radius: 5px;
+	background: transparent;
+	color: var(--muted-foreground);
+	font-family: var(--font-mono);
+	font-size: 11px;
+	font-weight: 400;
+	letter-spacing: -0.016em;
+	line-height: 1;
+	white-space: nowrap;
+}
+
+.tone.paid,
+.type.income,
+.badge.paid {
+	border-color: var(--green-line);
+	background: var(--green-fill);
+	color: var(--green);
+}
+
+.type.expense {
+	border-color: var(--red-line);
+	background: var(--red-fill);
+	color: var(--red);
+}
+
+/* Deleted is gone, not wrong: a neutral, hollow chip, so red stays for overdue. */
+.tone.delete,
+.badge.deleted {
+	border-color: var(--input);
+	border-style: dashed;
+	background: transparent;
+	color: var(--faint);
+}
+
+.tone.edit,
+.badge.moved {
+	border-color: var(--amber-line);
+	background: var(--amber-fill);
+	color: var(--amber);
+}
+
+.badge.edited {
+	border-color: var(--violet-line);
+	background: var(--violet-fill);
+	color: var(--violet);
+}
+
+.tone.schedule {
+	border-color: var(--cyan-line);
+	background: var(--cyan-fill);
+	color: var(--cyan);
+}
+
+/* One line, always: the note gives way (ellipsis; the tooltip has it all) so the row keeps its height. */
+.badges {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	min-width: 0;
+	overflow: hidden;
+}
+
+.badge {
+	flex: none;
+}
+
+/* A note gives way at its end ("Year-end bo…"): a block, not ui-sdk's centred trigger, which
+   would clip both sides. */
+.badge.note {
+	display: block;
+	flex: 0 1 auto;
+	min-width: 0;
+	height: 20px;
+	overflow: hidden;
+	line-height: 18px;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+[data-slot="toggle"].badge {
+	min-width: calc(
+		7ch + 16px
+	); /* as wide as "Overdue", the longest state, so nothing beside it moves */
+	justify-content: center;
+	cursor: pointer;
+	transition:
+		border-color 150ms var(--ease),
+		color 150ms var(--ease);
+}
+
+[data-slot="toggle"].badge.unpaid:hover {
+	border-color: var(--dash);
+	color: var(--foreground);
+	background: transparent;
+}
+
+.badge.note {
+	font-family: var(--font-sans);
+	font-size: 12px;
+	letter-spacing: -0.011em;
+	color: var(--faint);
+}
+
+/*
+ * Story: a timeline. A hairline rail joins the steps; each has a dot in its tone's colour, then
+ * a mono kind and number, the title, and the detail. The selected step fills its dot in ink.
+ */
+.steps {
+	position: relative; /* the offset parent of its steps */
+	display: flex;
+	flex-direction: column;
+	margin: 0;
+	padding: 8px;
+	list-style: none;
+	scroll-padding-block: 8px;
+}
+
+.steps li {
+	position: relative;
+	display: flex;
+	align-items: flex-start;
+}
+
+/* the rail: from the first dot to the last */
+.steps li::before {
+	content: "";
+	position: absolute;
+	top: 0;
+	bottom: 0;
+	left: 15px; /* through the dots' centres: 8px step padding + 3px + half the 9px dot */
+	width: 1px;
+	background: var(--border);
+}
+
+.steps li:first-child::before {
+	top: 19px;
+}
+
+.steps li:last-child::before {
+	bottom: calc(100% - 19px);
+}
+
+.steps li:only-child::before {
+	display: none;
+}
+
+.step {
+	position: relative;
+	flex: 1;
+	min-width: 0;
+	display: grid;
+	grid-template-columns: 24px minmax(0, 1fr);
+	align-items: start;
+	padding: 8px 8px 9px 8px;
+	border: 0;
+	border-radius: 8px;
+	background: transparent;
+	text-align: left;
+	cursor: pointer;
+}
+
+/* The whole card, the × inside it included, lights up together. */
+.steps li:hover > .step {
+	background: #161616;
+}
+
+/* Room on the right for the × that sits in the card's corner. */
+.steps li:has(.step-remove) > .step {
+	padding-right: 34px;
+}
+
+/* The selected step: a step lighter and a hairline round it, like a picked row; not a block. */
+.steps li > .step.on {
+	background: #1a1a1a;
+	box-shadow: inset 0 0 0 1px var(--input);
+}
+
+/* The dot sits as far in from the card's left edge as from its top (≈ 11px). */
+.rail {
+	display: flex;
+	justify-content: flex-start;
+	padding: 4px 0 0 3px;
+}
+
+.dot {
+	position: relative;
+	width: 9px;
+	height: 9px;
+	border: 1.5px solid var(--tone, var(--faint));
+	border-radius: 50%;
+	background: var(--panel);
+}
+
+.step.on .dot {
+	border-color: var(--foreground);
+	background: var(--foreground);
+}
+
+/* The selected step's dot sends out a faint ring now and then: "you are here". */
+.step.on .dot::after {
+	content: "";
+	position: absolute;
+	inset: -1.5px;
+	border: 1px solid var(--foreground);
+	border-radius: 50%;
+	opacity: 0;
+	pointer-events: none;
+	animation: dot-pulse 2.4s cubic-bezier(0.2, 0.6, 0.3, 1) infinite;
+}
+
+@keyframes dot-pulse {
+	0% {
+		opacity: 0.35;
+		transform: scale(1);
+	}
+	70%,
+	100% {
+		opacity: 0;
+		transform: scale(2.6);
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.step.on .dot::after {
+		animation: none;
+	}
+}
+
+/* The timeline's open end, "Add a step": a hollow dashed dot with a plus, the line running down
+   to it, quiet until hovered. */
+/* Set off from the last step by 8px; the line runs through the gap and stops at the dot
+   (19px into the item, plus the gap). */
+.steps .step-add-item {
+	padding-top: 8px;
+}
+
+.steps .step-add-item:last-child::before {
+	bottom: calc(100% - 27px);
+}
+
+/* The trigger keeps the step's look, not ui-sdk's button. */
+.steps .step-add {
+	height: auto;
+	justify-content: start;
+	gap: 0;
+	align-items: center;
+	padding-block: 6px;
+	border: 0;
+	background: transparent;
+	color: var(--faint);
+	font-size: inherit;
+	font-weight: 400;
+	white-space: normal;
+}
+
+.steps li:hover > .step-add:not([data-disabled]) {
+	background: #161616;
+}
+
+.step-add[data-popup-open] .step-title,
+.step-add[aria-expanded="true"] .step-title {
+	color: var(--foreground);
+}
+
+.step-add .rail {
+	padding-top: 0;
+}
+
+.step-add .dot {
+	display: grid;
+	place-items: center;
+	width: 13px;
+	height: 13px;
+	margin-left: -2px;
+	border-style: dashed;
+	border-color: var(--fainter);
+	color: var(--faint);
+	background: var(--panel);
+}
+
+.step-add .step-title {
+	color: var(--faint);
+	font-weight: 400;
+	transition: color 150ms ease;
+}
+
+.steps li:hover > .step-add .step-title,
+.step-add:focus-visible .step-title {
+	color: var(--foreground);
+}
+
+.steps li:hover > .step-add .dot {
+	border-color: var(--faint);
+	color: var(--foreground);
+}
+
+.step-add:disabled {
+	opacity: 0.5;
+	cursor: not-allowed;
+}
+
+.step-body {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	min-width: 0;
+}
+
+.step-meta {
+	display: flex;
+	align-items: baseline;
+	justify-content: space-between;
+	gap: 8px;
+	font-family: var(--font-mono);
+	font-size: 11px;
+	letter-spacing: 0.02em;
+	line-height: 16px;
+	text-transform: lowercase;
+}
+
+.step-kind {
+	color: var(--tone, var(--faint));
+}
+
+.step-title {
+	color: var(--foreground);
+	font-weight: 500;
+	text-wrap: pretty;
+}
+
+.step-detail {
+	color: var(--faint);
+	font-size: 12.5px;
+	text-wrap: pretty;
+}
+
+/* Steps after the selected one: still there, but a new step would replace them. */
+.step.after > * {
+	opacity: 0.55;
+}
+
+.step.skipped .step-title {
+	color: var(--faint);
+	text-decoration: line-through;
+}
+
+.step-skipped {
+	color: var(--amber);
+	font-size: 12px;
+}
+
+.step-remove {
+	position: absolute;
+	top: 4px;
+	right: 4px;
+	z-index: 1;
+	display: grid;
+	place-items: center;
+	width: 24px;
+	height: 24px;
+	padding: 0;
+	border: 1px solid transparent;
+	border-radius: 6px;
+	background: transparent;
+	color: var(--faint);
+	font-size: 15px;
+	line-height: 1;
+	opacity: 0;
+	transition: opacity 150ms ease;
+	cursor: pointer;
+}
+
+/* Hidden until it's wanted: on the step under the pointer, the selected step, or keyboard
+   focus. Touch screens keep it shown (below). */
+.steps li:hover .step-remove,
+.steps li:has(> .step.on) .step-remove,
+.step-remove:focus-visible {
+	opacity: 1;
+}
+
+.step-remove:hover {
+	border-color: var(--red-line);
+	background: var(--red-fill);
+	color: var(--red);
+}
+
+@media (hover: none) {
+	.step-remove {
+		opacity: 1;
+	}
+}
+
+/* Composer: pinned under the story, in the pane's sunken foot */
+/* The composer opens from "Add a step" in a popover under it, as wide as the story pane. */
+.composer-popover {
+	width: min(320px, calc(100vw - 32px));
+	max-width: none;
+	padding: 16px;
+	border: 1px solid var(--input);
+	border-radius: 10px;
+	background: var(--popover);
+}
+
+.composer {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+}
+
+/* The popover's head: a band across its top, split from the form by a hairline. */
+.composer-popover .composer-head {
+	align-items: center;
+	margin: -16px -16px 4px;
+	padding: 12px 16px;
+	border-bottom: 1px solid var(--border);
+}
+
+/* Its title names the popover, so it's set as a title (Inter 500, ink), not a field label's
+   lowercase mono. */
+.composer-popover .composer-head .label {
+	color: var(--foreground);
+	font-family: var(--font-sans);
+	font-size: 14px;
+	font-weight: 500;
+	line-height: 1.5;
+	letter-spacing: -0.013em;
+	text-transform: none;
+}
+
+.composer-popover .composer-head .small {
+	font-size: 12.5px;
+}
+
+.composer-foot {
+	display: flex;
+	flex-direction: column;
+	align-items: stretch;
+	gap: 10px;
+	margin-top: 6px;
+}
+
+.composer-head {
+	display: flex;
+	align-items: baseline;
+	justify-content: space-between;
+	gap: 12px;
+	margin-bottom: 6px;
+}
+
+/* What the step will do, before adding it: "#1 onward: ₺18.000 → ₺20.000". */
+.composer-outcome {
+	color: var(--muted-foreground);
+	font-size: 13px;
+	line-height: 1.5;
+	text-wrap: pretty;
+}
+
+.composer-outcome b {
+	color: var(--foreground);
+	font-weight: 500;
+}
+
+.composer-outcome .was {
+	color: var(--faint);
+}
+
+.composer-outcome.noop {
+	color: var(--faint);
+}
+
+.composer-warning {
+	color: var(--amber);
+	font-size: 12.5px;
+}
+
+.composer .group {
+	gap: 10px;
+	padding: 0;
+}
+
+/* Entry header */
+.entry-head {
+	display: flex;
+	flex: none;
+	flex-wrap: wrap;
+	justify-content: space-between;
+	gap: 20px;
+	padding: 18px 16px 16px;
+	border-bottom: 1px solid var(--border);
+}
+
+.entry-head h2 {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	font-size: 26px;
+	line-height: 1.15;
+	letter-spacing: -0.028em;
+}
+
+.entry-head p {
+	max-width: 60ch;
+	margin: 6px 0 12px;
+}
+
+.meta {
+	display: flex;
+	gap: 6px;
+}
+
+/* Ledger */
+/* The pane scrolls the table both ways, so its head can stick to the pane's top. */
+:where(table.ledger-table) thead th {
+	position: sticky;
+	top: 0;
+	z-index: 1;
+	background: var(--background);
+	box-shadow: inset 0 -1px 0 var(--border);
+	text-align: left;
+}
+
+.ledger-pane .pane-scroll > :not(.table-wrap) {
+	margin: 16px;
+}
+
+/* Fixed columns: a note or a badge arriving in one row never re-lays out the table. */
+:where(table.ledger-table) {
+	width: 100%;
+	min-width: 640px;
+	table-layout: fixed;
+	border-collapse: collapse;
+	font-variant-numeric: tabular-nums;
+}
+
+.col-n {
+	width: 80px; /* the number and up to four row markers on one line */
+}
+.col-date {
+	width: 25%;
+}
+.col-due {
+	width: 20%;
+}
+.col-amount {
+	width: 132px;
+}
+
+:where(table.ledger-table) th {
+	padding: 12px;
+	text-align: left;
+	border-bottom: 1px solid var(--border);
+}
+
+:where(table.ledger-table) th:first-child,
+:where(table.ledger-table) td:first-child {
+	padding-left: 16px;
+}
+
+:where(table.ledger-table) th:last-child,
+:where(table.ledger-table) td:last-child {
+	padding-right: 16px;
+}
+
+:where(table.ledger-table) td {
+	padding: 10px 12px;
+	border-bottom: 1px solid var(--border);
+	vertical-align: top;
+}
+
+:where(table.ledger-table) tbody tr:not(.divider, .today-line) {
+	cursor: pointer;
+	transition: background-color 150ms var(--ease);
+}
+
+:where(table.ledger-table) tbody tr:not(.divider, .today-line):hover {
+	background: var(--accent);
+}
+
+/* A pencil at the row's end on hover or focus: the row opens its details to edit. */
+:where(table.ledger-table) td:last-child {
+	position: relative;
+}
+
+.row-edit {
+	position: absolute;
+	top: 50%;
+	right: 16px;
+	color: var(--faint);
+	opacity: 0;
+	translate: 0 -50%;
+	pointer-events: none;
+	transition: opacity 150ms ease;
+}
+
+:where(table.ledger-table) tbody tr:is(:hover, :focus-visible) .row-edit {
+	opacity: 1;
+}
+
+/* The badges give the pencil room. */
+:where(table.ledger-table) td:last-child .badges {
+	padding-right: 28px;
+}
+
+@media (hover: none) {
+	.row-edit {
+		display: none;
+	}
+	:where(table.ledger-table) td:last-child .badges {
+		padding-right: 0;
+	}
+}
+
+:where(table.ledger-table) tbody tr:not(.divider):focus-visible {
+	outline-offset: -2px;
+}
+
+td.n {
+	white-space: nowrap;
+	width: 44px;
+	color: var(--fainter);
+	font-family: var(--font-mono);
+	font-size: 12px;
+}
+
+/*
+ * The segment's bar, drawn over the row's hairline (top: -1px) so it runs unbroken from the
+ * "From #n" band down through its rows; an inset shadow would stop at each border.
+ */
+:is(tr.seg1, tr.seg2, tr.seg3) > td:first-child {
+	position: relative;
+}
+
+:is(tr.seg1, tr.seg2, tr.seg3) > td:first-child::after {
+	content: "";
+	position: absolute;
+	top: -1px;
+	bottom: 0;
+	left: 0;
+	width: 1.5px;
+	background: var(--seg);
+	pointer-events: none;
+}
+
+/* The band starts the segment: its bar starts with the band's top line, not above it. */
+tr.divider > td:first-child::after {
+	top: 0;
+}
+
+/* Segments: each schedule change gets the next tone on the ramp, not a new hue. */
+/*
+ * Segments: rows before any change have no bar; each change gets its own muted hue, kept clear
+ * of the status colours (green paid, red overdue, amber moved, blue today). The bar on the left
+ * and the "From #n" band that starts a segment share it.
+ */
+.seg1 {
+	--seg: oklch(62% 0.03 300);
+}
+.seg2 {
+	--seg: oklch(64% 0.028 185);
+}
+.seg3 {
+	--seg: oklch(62% 0.03 350);
+}
+
+/* A patch's source named in the details, in the edited mark like the keys it set. */
+.patch-source[data-mark] {
+	color: var(--tone);
+}
+
+.num {
+	text-align: right;
+}
+
+.date,
+.amount {
+	font-variant-numeric: tabular-nums;
+	font-family: var(--font-mono);
+	font-size: 13px;
+	letter-spacing: -0.014em;
+	white-space: nowrap;
+}
+
+.due-moved {
+	color: var(--amber);
+}
+
+.amount.changed {
+	color: var(--violet);
+}
+
+tr.is-past td {
+	color: var(--muted-foreground);
+}
+
+/* A deleted occurrence: the whole row recedes, its figures struck through. */
+tr.cancelled > td:not(:first-child) {
+	opacity: 0.6;
+}
+
+/* The number cell carries the segment's bar, which stays at full strength; only its text dims. */
+tr.cancelled > td:first-child {
+	color: color-mix(in srgb, var(--faint) 60%, transparent);
+}
+
+tr.cancelled .date,
+tr.cancelled .amount {
+	color: var(--faint);
+	text-decoration: line-through;
+	text-decoration-color: var(--muted-foreground); /* the Deleted badge's grey */
+}
+
+/* "From #n": a hatched band where a change starts. It carries the segment's bar, so it reads as
+   the head of the rows below it, and names what changes in the foreground tone. */
+tr.divider td {
+	padding: 0 16px 0 0; /* the "From #n" block sits flush left and fills the height */
+	border-bottom: 0;
+	/* No fill: the band is its hatch, in the segment's colour, fading out downward (::before). */
+	position: relative;
+	background: transparent;
+	/* Drawn inside the cell: a collapsed border would lose the tie to the row above's hairline. */
+	box-shadow: inset 0 1.5px 0 var(--seg, var(--input)); /* as thick as the bar on the left */
+	color: var(--foreground);
+	font-size: 12px; /* one size for "From #n" and what changes */
+}
+
+/* The chip and the summary on one centred line, whatever their fonts' metrics. */
+.divider-body {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	min-height: 30px;
+	padding-top: 2px; /* below the band's top line: the block doesn't cover it, both centre under it */
+	line-height: 20px;
+}
+
+/* "From #n" in the segment's colour, on the band's hatch, lined up with the row numbers. */
+/* The band's hatch in the segment's colour, strong at the top and gone by the bottom. */
+tr.divider td::before {
+	content: "";
+	position: absolute;
+	inset: 0;
+	/* Stripes run from top left to bottom right. */
+	background: repeating-linear-gradient(
+		45deg,
+		color-mix(in srgb, var(--seg, var(--input)) 10%, transparent) 0 1px,
+		transparent 1px 6px
+	);
+	mask-image: linear-gradient(to bottom, #000, transparent);
+	pointer-events: none;
+}
+
+.divider-body {
+	position: relative; /* over the hatch */
+}
+
+tr.divider .from {
+	display: flex;
+	flex: none;
+	align-self: stretch;
+	align-items: center;
+	padding: 0 0 0 16px;
+	color: var(--seg, var(--foreground));
+	font-family: var(--font-mono);
+	font-size: 12px;
+	letter-spacing: 0;
+}
+
+/* What changes: "Amount ₺50.000 → ₺55.000", the old value struck and dimmed. */
+.changes {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 2px 14px;
+	min-width: 0;
+}
+
+.change {
+	color: var(--muted-foreground);
+}
+
+.change b {
+	font-weight: 500;
+	color: var(--foreground);
+}
+
+.change .was {
+	color: var(--faint);
+	text-decoration-color: color-mix(in srgb, var(--faint) 70%, transparent);
+}
+
+.ended,
+.empty {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	color: var(--muted-foreground);
+}
+
+.more {
+	align-self: center;
+}
+
+/* Dialogs: the card ground in the top layer, over the void */
+.dialog {
+	width: min(520px, calc(100% - 32px));
+	padding: 20px;
+	gap: 18px;
+	border: 1px solid var(--input);
+	border-radius: 12px;
+	background: var(--card);
+	font-size: 14px;
+}
+
+.dialog.wide {
+	width: min(600px, calc(100% - 32px));
+}
+
+.dialog::backdrop {
+	background: var(--ui-overlay);
+}
+
+.dialog header {
+	display: flex;
+	align-items: flex-start;
+	justify-content: space-between;
+	gap: 12px;
+}
+
+.dialog h3 {
+	font-size: 20px;
+	line-height: 1.3;
+	letter-spacing: -0.02em;
+}
+
+.dialog header p {
+	margin-top: 4px;
+}
+
+.dialog .icon {
+	display: grid;
+	place-items: center;
+	width: 28px;
+	height: 28px;
+	padding: 0;
+	border: 1px solid transparent;
+	border-radius: 6px;
+	background: transparent;
+	color: var(--faint);
+	font-size: 20px;
+	line-height: 1;
+}
+
+.dialog .icon:hover {
+	border-color: var(--input);
+	color: var(--foreground);
+	background: transparent;
+}
+
+.dialog-text {
+	color: var(--muted-foreground);
+}
+
+.facts {
+	display: grid;
+	grid-template-columns: auto 1fr;
+	gap: 8px 20px;
+	margin: 0;
+}
+
+.facts dt {
+	color: var(--faint);
+}
+
+.facts dd {
+	margin: 0;
+	font-family: var(--font-mono);
+	font-size: 13px;
+	letter-spacing: 0;
+}
+
+.stored {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+/* "#01 ·· #03": a range of occurrences, its ends in mono, the rows between as faint dots. */
+.index-range {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	font-family: var(--font-mono);
+	font-size: 12.5px;
+	letter-spacing: -0.014em;
+}
+
+.index-range-dots {
+	color: var(--fainter);
+	letter-spacing: 0.1em;
+}
+
+/* The brackets hug the range: no gap inside them, the faint grey of the dots. */
+.index-range-paren {
+	margin-inline: -5px;
+	color: var(--fainter);
+}
+
+.choices {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+.choices [data-slot="button"] {
+	height: auto;
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: 2px;
+	padding: 12px 14px;
+	border-color: var(--border);
+	border-radius: 10px;
+	background: var(--background);
+	box-shadow: none;
+	font-weight: 400;
+	text-align: left;
+	white-space: normal;
+}
+
+.choices [data-slot="button"]:hover:not([data-disabled]) {
+	border-color: var(--dash);
+	background: var(--panel);
+}
+
+.choices strong {
+	font-weight: 500;
+}
+
+.choices [data-slot="button"] span {
+	color: var(--faint);
+	font-size: 13px;
+}
+
+.choices .danger strong {
+	color: var(--destructive);
+}
+
+.action-grid {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 8px;
+}
+
+@media (max-width: 560px) {
+	.grid2,
+	.action-grid {
+		grid-template-columns: minmax(0, 1fr);
+	}
+	/* The ledger drops Due on a phone (the details dialog has it), so the amount and status fit.
+	   A collapsed column keeps the cells in place, unlike hiding them. */
+	:where(table.ledger-table) {
+		min-width: 0;
+	}
+	.col-due {
+		width: 0;
+		visibility: collapse;
+	}
+	.col-n {
+		width: 48px;
+	}
+	/* Room for one marker on a phone; the row's details list them all. */
+	.row-marks .mark-dot:not(:first-child) {
+		display: none;
+	}
+	.col-date {
+		width: auto;
+	}
+	.col-amount {
+		width: 104px;
+	}
+	.col-status {
+		width: 92px;
+	}
+	:where(table.ledger-table) td:first-child,
+	:where(table.ledger-table) th:first-child {
+		padding-left: 12px;
+	}
+	:where(table.ledger-table) td,
+	:where(table.ledger-table) th {
+		padding-inline: 8px;
+	}
+	/* Only the paid state fits; the note and "moved" are in the row's details. */
+	.badges > :not(:first-child) {
+		display: none;
+	}
+	.wordmark span {
+		display: none;
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	*,
+	*::before,
+	*::after {
+		transition: none !important;
+		animation-duration: 1ms !important;
+	}
+}
+
+/* "What the app saves after …" names the step, one line or two: keep two, so the diff below holds still. */
+.saves {
+	min-height: 3em;
+}
+
+/*
+ * Form sheets (schedule, payment, calendar, the step composer): mono labels sit in one column
+ * and every control starts on the same line; groups are split by hairlines. A sheet's foot (the
+ * summary, a preview and the actions) sticks to the bottom of whatever scrolls the form.
+ */
+.sheet {
+	display: flex;
+	flex-direction: column;
+	container-type: inline-size;
+	gap: 0;
+}
+
+.sheet .group {
+	display: flex;
+	flex-direction: column;
+	gap: 14px;
+	padding-block: 16px;
+}
+
+.sheet .group:first-child {
+	padding-top: 0;
+}
+
+.sheet .group + .group {
+	border-top: 1px solid var(--border);
+}
+
+.sheet .row {
+	display: grid;
+	grid-template-columns: 64px minmax(0, 1fr);
+	align-items: start;
+	gap: 12px;
+}
+
+/* line the label up with the middle of a 32px control */
+/*
+ * A form's field labels ("Repeats", "Off days") are read before the controls beside them: Inter
+ * 13px in the light grey, as written, like the details' "Original date". Lowercase mono stays
+ * for data around them (table heads, a derivation's steps).
+ */
+:is(.sheet .row, .flow-view > .row) > .label,
+.today-control > .label {
+	color: var(--muted-foreground);
+	font-family: var(--font-sans);
+	font-size: 13px;
+	font-weight: 400;
+	line-height: 1.5;
+	letter-spacing: -0.013em;
+	text-transform: none;
+}
+
+/* centred on a 32px control: (32 - 19.5) / 2 */
+.sheet .row > .label {
+	padding-top: 6px;
+}
+
+/* A switch row is a line of text, not a 32px control: its label sits on that line. */
+.sheet .row:has(.check-text) > .label {
+	padding-top: 1px;
+}
+
+/* beside the 26px weekday and month chips */
+.sheet .row:has(> .row-control > .chips) > .label {
+	padding-top: 3px;
+}
+
+.row-control {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+	min-width: 0;
+}
+
+.sheet [data-slot="segmented-control-item"] {
+	padding-inline: 8px;
+}
+
+/* Too narrow for the label column: labels go above. The composer's single choices fit beside. */
+@container (max-width: 340px) {
+	.sheet:not(.composer) .row {
+		grid-template-columns: minmax(0, 1fr);
+		gap: 8px;
+	}
+	.sheet:not(.composer) .row > .label {
+		padding-top: 0;
+	}
+}
+
+.sheet > .hint {
+	padding-bottom: 16px;
+}
+
+.sheet-foot {
+	position: sticky;
+	bottom: -16px; /* sticky insets count from inside the panel's padding: reach its edge */
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	margin: 0 -16px -16px;
+	padding: 14px 16px 16px;
+	border-top: 1px solid var(--border);
+	background: var(--panel);
+}
+
+.dialog .sheet-foot {
+	bottom: -20px;
+	margin: 0 -20px -20px;
+	padding-inline: 20px;
+	background: var(--card);
+}
+
+/* What the form would save, in words, then the next dates it gives, then save or reset. */
+.summary {
+	color: var(--foreground);
+	font-size: 13.5px;
+	line-height: 1.5;
+	text-wrap: pretty;
+}
+
+.preview {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	margin: 0;
+	padding: 8px 10px;
+	border: 1px solid var(--border);
+	border-radius: 8px;
+	background: var(--background);
+	list-style: none;
+	font-family: var(--font-mono);
+	font-size: 12px;
+	letter-spacing: -0.015em;
+	font-variant-numeric: tabular-nums;
+}
+
+.preview li {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: 0 8px;
+}
+
+.preview-date {
+	color: var(--foreground);
+}
+
+.preview-arrow {
+	color: var(--faint);
+}
+
+.preview-due {
+	color: var(--muted-foreground);
+}
+
+.foot-row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 10px 12px;
+	padding-top: 2px;
+}
+
+.foot-row .actions {
+	margin-left: auto;
+}
+
+.foot-state {
+	display: inline-flex;
+	align-items: center;
+	gap: 7px;
+	color: var(--faint);
+	font-family: var(--font-mono);
+	font-size: 11px;
+	letter-spacing: 0.02em;
+	text-transform: lowercase;
+}
+
+.foot-state::before {
+	content: "";
+	width: 6px;
+	height: 6px;
+	border-radius: 50%;
+	background: var(--input);
+}
+
+.foot-state.dirty {
+	color: var(--amber);
+}
+
+.foot-state.dirty::before {
+	background: var(--amber);
+}
+
+/* A radio's line wraps under its own text, not under the radio. */
+.sheet .radio {
+	padding-left: 24px;
+}
+
+.sheet .radio > label {
+	margin-left: -24px;
+}
+
+.sheet > .hint:first-child {
+	padding-bottom: 0;
+}
+
+/* Text fields and the composer's choices fill their column; schedule choices stay as wide as their words. */
+.row-control > [data-slot="input"],
+.composer
+	.row-control
+	> :is([data-slot="select-trigger"], [data-slot="number-input"]) {
+	flex: 1;
+	min-width: 0;
+}
+
+/* The composer's amount: its stepper group stretches with the field, the number in the middle. */
+.composer [data-slot="number-input"] {
+	display: flex;
+}
+
+.composer [data-slot="number-input-group"] {
+	flex: 1;
+}
+
+.composer [data-slot="number-input-control"] {
+	flex: 1;
+	width: auto;
+}
+
+/* A switch's label and its note: one column beside the switch, the note under the label's text. */
+.check:has(.check-text) {
+	flex-wrap: nowrap;
+	align-items: flex-start;
+}
+
+.check:has(.check-text) [data-slot="switch"] {
+	flex: none;
+	margin-top: 1px;
+}
+
+.check-text {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	min-width: 0;
+}
+
+.check .count {
+	color: var(--faint);
+	font-family: var(--font-mono);
+	font-size: 11px;
+	letter-spacing: 0;
+}
+
+/* Seven weekday chips fit on one line beside the label column. */
+.sheet .chips {
+	gap: 4px;
+}
+
+.sheet .chips .chip {
+	padding-inline: 7px;
+}
+
+/* The twelve months of a yearly rule: two rows of six, columns lined up. */
+.sheet .chips.months {
+	display: grid;
+	grid-template-columns: repeat(6, minmax(0, 1fr));
+	max-width: 320px;
+}
+
+/* Undo and redo in the story's head */
+.history {
+	display: flex;
+	gap: 6px;
+}
+
+/* The keys in a tooltip: set apart from its text, in the machine face. */
+[data-slot="tooltip-shortcut"] {
+	margin-left: 10px;
+	color: var(--faint);
+	font-family: var(--font-mono);
+	font-size: 11px;
+	letter-spacing: 0;
+}
+
+/* Split button: one light block, the arrow set off by a darker seam. */
+.split {
+	display: inline-flex;
+}
+
+.split > [data-slot="button"] {
+	border-start-end-radius: 0;
+	border-end-end-radius: 0;
+}
+
+.split > .button {
+	width: 28px;
+	padding: 0;
+	justify-content: center;
+	border-start-start-radius: 0;
+	border-end-start-radius: 0;
+	box-shadow: inset 1px 0 0 rgb(10 10 10 / 0.14);
+}
+
+.split > .button[data-open] {
+	background-color: #c4c4c4;
+}
+
+/* Story menu: each item names the story and what it shows. */
+/*
+ * The stories menu: two panes. On the left the stories by group, one line each; on the right a
+ * preview of the one under the pointer or keyboard (group, name, point, schedule, steps).
+ */
+.scenarios {
+	display: grid;
+	grid-template-columns: 236px 320px;
+	width: auto;
+	max-height: min(520px, var(--available-height, 520px));
+	padding: 0;
+	overflow: hidden;
+	border: 1px solid var(--input);
+	border-radius: 10px;
+	background: var(--popover);
+}
+
+.scenario-list {
+	padding: 4px;
+	overflow-y: auto;
+	border-right: 1px solid var(--border);
+}
+
+.scenarios [data-slot="menu-item"] {
+	height: 28px;
+	padding: 0 10px;
+	border-radius: 6px;
+	color: var(--muted-foreground);
+	font-size: 13px;
+	white-space: nowrap;
+}
+
+.scenarios [data-slot="menu-item"].is-active {
+	background: var(--accent);
+	color: var(--foreground);
+}
+
+.scenarios .scenario-group {
+	display: block;
+	padding: 10px 10px 4px;
+	color: var(--faint);
+}
+
+.scenarios [data-slot="menu-separator"] {
+	height: 1px;
+	margin: 4px 0;
+	background: var(--border);
+}
+
+.scenario-preview {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	min-width: 0;
+	padding: 16px 18px;
+	overflow-y: auto;
+}
+
+.sp-name {
+	margin: 0;
+	color: var(--foreground);
+	font-size: 15px;
+	font-weight: 500;
+}
+
+.sp-shows {
+	color: var(--muted-foreground);
+	font-size: 13px;
+	line-height: 1.5;
+	text-wrap: pretty;
+}
+
+.sp-schedule {
+	padding: 8px 0;
+	border-block: 1px solid var(--border);
+	color: var(--faint);
+	font-family: var(--font-mono);
+	font-size: 11.5px;
+	letter-spacing: 0;
+	line-height: 1.55;
+}
+
+/* The steps, as the story panel shows them: a dot and the kind in its tone, then the text. */
+.sp-steps {
+	display: grid;
+	grid-template-columns: 7px auto minmax(0, 1fr);
+	align-items: baseline;
+	gap: 7px 9px;
+	margin: 0;
+	padding: 2px 0 0;
+	list-style: none;
+}
+
+.sp-steps li {
+	display: contents;
+}
+
+.sp-dot {
+	width: 7px;
+	height: 7px;
+	box-sizing: border-box;
+	border: 1.5px solid var(--tone, var(--faint));
+	border-radius: 50%;
+	align-self: center;
+}
+
+.sp-kind {
+	color: var(--tone, var(--faint));
+	font-family: var(--font-mono);
+	font-size: 10.5px;
+	letter-spacing: 0.02em;
+	text-transform: lowercase;
+}
+
+.sp-text {
+	color: var(--foreground);
+	font-size: 12.5px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.sp-hint {
+	margin-top: auto;
+	padding-top: 8px;
+	color: var(--faint);
+	font-family: var(--font-mono);
+	font-size: 10.5px;
+	letter-spacing: 0;
+}
+
+/* On a phone the list alone: the preview has no room. */
+@media (max-width: 640px) {
+	.scenarios {
+		grid-template-columns: minmax(0, 1fr);
+	}
+	.scenario-list {
+		border-right: 0;
+	}
+	.scenario-preview {
+		display: none;
+	}
+}
+
+.split > [data-slot="button"]:hover:not([data-disabled]),
+.split > .button:hover:not([aria-disabled="true"]) {
+	box-shadow: inset 1px 0 0 rgb(10 10 10 / 0.14);
+}
+
+.split > [data-slot="button"]:hover:not([data-disabled]) {
+	box-shadow: none;
+}
+
+/* Overdue: unpaid past its due date on the (simulated) today. */
+.badge.overdue {
+	border-color: var(--red-line);
+	background: var(--red-fill);
+	color: var(--red);
+}
+
+/* Today: a red rule where the ledger crosses the (simulated) today. */
+/*
+ * Today, in a muted blue: a line drawn above the first date on or after it, taking no height,
+ * with today's date on it set like the dates in that column and starting where they start.
+ */
+tr.today-line td {
+	position: relative;
+	height: 0;
+	padding: 0;
+	border: 0;
+}
+
+/* Drawn over the rows' hairline, which would win a collapsed-border tie. */
+tr.today-line td::before {
+	content: "";
+	position: absolute;
+	top: -1px;
+	left: 0;
+	right: 0;
+	height: 1px;
+	background: color-mix(in srgb, var(--blue) 45%, transparent);
+}
+
+/* A small label sitting on the line, not a box over the rows: it covers only the line. */
+.today-chip {
+	position: absolute;
+	top: -8px;
+	left: 8px; /* its text starts where the dates in this column start */
+	height: 14px;
+	margin: 0;
+	padding: 0 4px;
+	border: 0;
+	border-radius: 4px;
+	background: var(--background);
+	color: color-mix(in srgb, var(--blue) 85%, transparent);
+	font-family: var(--font-mono);
+	font-size: 11px;
+	font-weight: 400;
+	line-height: 14px;
+	letter-spacing: 0;
+	white-space: nowrap;
+	cursor: pointer;
+}
+
+.today-chip:hover {
+	color: var(--blue);
+	text-decoration: underline dotted;
+	text-underline-offset: 2px;
+}
+
+.today-chip:focus-visible {
+	outline-offset: 1px; /* it sits on a hairline; 2px would cover the rows */
+}
+
+/* Tooltips that explain rather than name: wrap at a readable measure. */
+.tooltip-wide {
+	max-width: 260px;
+	font-family: var(--font-sans);
+	font-size: 12.5px;
+	letter-spacing: 0;
+	white-space: normal;
+	text-wrap: pretty;
+}
+
+/* Ledger toolbar: the view on the left, today on the right. */
+.ledger-bar {
+	display: flex;
+	flex: none;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px 12px;
+	padding: 10px 16px;
+	border-bottom: 1px solid var(--border);
+}
+
+.today-control {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+
+/*
+ * Month view, drawn like a date-range picker on the hairline grid: a day number with what falls on
+ * it under it, and each occurrence as a range from its date to its due date. The ends are solid
+ * tiles, the days between a faint fill that runs on without a seam and rounds where the range
+ * starts, ends or wraps at a week's or month's edge. Overlapping ranges add up. Hovering any day
+ * of a range lights the whole range and opens a card on everything that covers the day.
+ */
+.month-list {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(min(100%, 420px), 1fr));
+	gap: 28px 32px;
+	padding: 20px 16px;
+}
+
+.month h3 {
+	margin-bottom: 12px;
+}
+
+.month-grid {
+	display: grid;
+	grid-template-columns: repeat(7, minmax(0, 1fr));
+	border-top: 1px solid var(--border);
+	border-left: 1px solid var(--border);
+}
+
+.weekday {
+	padding: 6px 10px;
+	border-right: 1px solid var(--border);
+	border-bottom: 1px solid var(--border);
+	color: var(--muted-foreground);
+	font-family: var(--font-mono);
+	font-size: 11px;
+	letter-spacing: 0.02em;
+	text-align: left;
+	text-transform: lowercase;
+	background: var(--background);
+}
+
+.weekday.closed {
+	color: var(--faint);
+}
+
+.day {
+	position: relative;
+	height: 64px;
+	border-right: 1px solid var(--border);
+	border-bottom: 1px solid var(--border);
+}
+
+/* The month's days sit a step above the ground; the days around stay on it, so months read apart. */
+.day:not(.pad) {
+	background-color: var(--panel);
+}
+
+/* Days of the months around: only a faint number on them. */
+.day.pad .day-n {
+	color: color-mix(in srgb, var(--faint) 70%, transparent);
+}
+
+.day.closed {
+	background: var(--hatch), var(--panel);
+}
+
+/* A day reads like a ledger cell: the number top left, a tag top right, the figure at the foot. */
+.day-body {
+	position: relative;
+	z-index: 1;
+	display: flex;
+	flex-direction: column;
+	justify-content: space-between;
+	width: 100%;
+	height: 100%;
+	min-width: 0;
+	padding: 8px 10px;
+	border: 0;
+	background: none;
+	color: inherit;
+	font: inherit;
+	text-align: left;
+}
+
+button.day-body {
+	cursor: pointer;
+}
+
+button.day-body:focus-visible {
+	outline-offset: -2px;
+	border-radius: 0;
+}
+
+.day-top,
+.day-foot {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	min-width: 0;
+	font-family: var(--font-mono);
+	letter-spacing: 0;
+	line-height: 16px;
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+}
+
+.day-top {
+	justify-content: space-between;
+}
+
+.day-n {
+	position: relative;
+	display: inline-grid;
+	place-items: center start;
+	height: 18px;
+	margin: -1px 0 0 -4px;
+	padding: 0 4px;
+	border-radius: 4px;
+	color: var(--muted-foreground);
+	font-size: 11px;
+}
+
+/* Weekends and holidays: the number recedes. */
+.day.closed .day-n {
+	color: var(--faint);
+}
+
+/* A holiday hatches in pink (the holiday mark), a weekend in the plain grey. */
+.day.holiday {
+	background:
+		repeating-linear-gradient(
+			-45deg,
+			color-mix(in srgb, var(--pink) 16%, transparent) 0 1px,
+			transparent 1px 6px
+		),
+		var(--panel);
+}
+
+.day:has(.band.start, .band.end) .day-n {
+	color: var(--foreground);
+}
+
+/* Today, in the ledger's muted blue: the number on a blue key, and a blue hairline round the day. */
+.day.today .day-n {
+	box-shadow: inset 0 0 0 1px var(--blue-line);
+	background: color-mix(in srgb, var(--blue) 16%, transparent);
+	color: var(--blue);
+}
+
+.day.today::after {
+	content: "";
+	position: absolute;
+	inset: 0;
+	z-index: 2;
+	box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--blue) 55%, transparent);
+	pointer-events: none;
+}
+
+.date-card-today {
+	color: var(--blue);
+}
+
+.date-card-hint {
+	color: var(--muted-foreground);
+	font-size: 12.5px;
+	line-height: 1.5;
+	text-wrap: pretty;
+}
+
+.cal-tag {
+	color: var(--muted-foreground);
+	font-size: 10.5px;
+	letter-spacing: 0.02em;
+	text-transform: lowercase;
+}
+
+.cal-amount,
+.cal-after {
+	overflow: hidden;
+	color: var(--muted-foreground);
+	font-size: 11px;
+	text-overflow: ellipsis;
+}
+
+.cal-after {
+	color: var(--faint);
+	font-size: 10px;
+}
+
+:is(.cal-amount, .cal-tag).paid {
+	color: var(--green);
+}
+
+:is(.cal-amount, .cal-tag).overdue {
+	color: var(--red);
+}
+
+.cal-amount.deleted {
+	color: var(--faint);
+	text-decoration: line-through;
+	text-decoration-color: var(--muted-foreground);
+}
+
+/*
+ * Range colours: one saturated hue per status, mixed in oklch so a dark red stays red instead of
+ * turning brown. The fill is a thin wash that keeps the hatch visible; the end tiles are opaque.
+ */
+.band {
+	--band: oklch(72% 0.03 240);
+	--wash: 13%;
+	--tile: 24%;
+	position: absolute;
+	z-index: 0;
+	/* Runs over this day's right hairline, so the next day's fill meets it with no seam. */
+	inset: 3px -1px 3px 0;
+	--fill: color-mix(in oklch, var(--band) var(--wash), transparent);
+	background: var(--fill);
+	pointer-events: none;
+	transition: background-color 120ms ease;
+}
+
+.band.open {
+	left: 3px;
+	border-top-left-radius: 4px;
+	border-bottom-left-radius: 4px;
+}
+
+.band.close {
+	right: 3px;
+	border-top-right-radius: 4px;
+	border-bottom-right-radius: 4px;
+}
+
+/* A tile at each end; the fill runs on under its outer half where the range continues. */
+.band:is(.start, .end) {
+	border-radius: 0;
+	background: none;
+}
+
+.band.start:not(.end):not(.close) {
+	background: linear-gradient(to right, transparent 50%, var(--fill) 50%);
+}
+
+.band.end:not(.start):not(.open) {
+	background: linear-gradient(to left, transparent 50%, var(--fill) 50%);
+}
+
+.band:is(.start, .end)::after {
+	content: "";
+	position: absolute;
+	inset: 0;
+	border-radius: 4px;
+	background: color-mix(in oklch, var(--band) var(--tile), var(--panel));
+	box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--band) 55%, transparent);
+}
+
+/* The tile keeps to its own day where the fill runs on into the next one. */
+.band:not(.open)::after {
+	left: 3px;
+}
+
+.band:not(.close)::after {
+	right: 4px;
+}
+
+.band.hot {
+	--wash: 22%;
+	--tile: 34%;
+}
+
+.band.paid {
+	--band: oklch(66% 0.15 148);
+}
+
+.band.overdue {
+	--band: oklch(62% 0.2 25);
+}
+
+.band.deleted {
+	--band: oklch(55% 0.01 240);
+	--wash: 7%;
+	--tile: 12%;
+}
+
+/* The occurrence a card is about, "#15", in ink: the title's subject. */
+.date-card-n {
+	color: var(--foreground);
+}
+
+/* A holiday's name wherever a sentence mentions it (derivations, card titles). */
+.holiday-name {
+	color: var(--tone);
+}
+
+.date-card-holiday {
+	color: var(--pink);
+}
+
+.date-card-item {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	padding-top: 10px;
+	border-top: 1px solid var(--border);
+}
+
+.date-card-head {
+	display: flex;
+	justify-content: space-between;
+	gap: 12px;
+	font-family: var(--font-mono);
+	font-size: 12px;
+	letter-spacing: 0;
+}
+
+/* The head of a calendar card: the status in its colour, the day's role in its step's colour. */
+.date-card-role {
+	color: var(--muted-foreground);
+}
+
+.date-card-role:is(.role-due, .role-date-due) {
+	color: var(--amber);
+}
+
+.date-card-role.role-until-due {
+	color: var(--faint);
+}
+
+.date-card-status.paid {
+	color: var(--green);
+}
+
+.date-card-status.overdue {
+	color: var(--red);
+}
+
+.date-card-status.deleted {
+	color: var(--faint);
+}
+
+/* Cash flow */
+.flow-view {
+	display: flex;
+	flex-direction: column;
+	gap: 16px;
+	padding: 16px 0 0;
+}
+
+.flow-view > .row {
+	display: grid;
+	grid-template-columns: 64px minmax(0, 1fr);
+	gap: 12px;
+	padding: 0 16px;
+}
+
+.flow-view > .row > .label {
+	padding-top: 6px;
+}
+
+/*
+ * Cash flow: totals for the twelve months, then one row a month. The bar diverges from a centre
+ * axis, out to the left and in to the right on one scale, so months compare at a glance; the
+ * sums follow in mono. Past months recede; today is the ledger's blue line above its month.
+ */
+.cashflow {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+.flow-totals {
+	display: grid;
+	grid-template-columns: repeat(3, minmax(0, 1fr));
+	margin: 0 16px;
+	border: 1px solid var(--border);
+	border-radius: 10px;
+}
+
+.flow-totals > div {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	padding: 10px 12px;
+}
+
+.flow-totals > div + div {
+	border-left: 1px solid var(--border);
+}
+
+.flow-totals dd {
+	margin: 0;
+	color: var(--foreground);
+	font-family: var(--font-mono);
+	font-size: 16px;
+	letter-spacing: 0;
+	font-variant-numeric: tabular-nums;
+}
+
+table.flow {
+	min-width: 0;
+}
+
+table.flow .col-month {
+	width: 96px;
+}
+
+table.flow .col-sum {
+	width: 104px;
+}
+
+table.flow td,
+table.flow th {
+	white-space: nowrap;
+}
+
+table.flow td {
+	vertical-align: middle;
+}
+
+table.flow tbody tr:not(.today-line) {
+	position: relative; /* the hover card's trigger covers the whole row */
+	cursor: default;
+}
+
+/* An empty trigger laid over the row, so hovering anywhere on the month opens its card. */
+.flow-hit {
+	position: absolute;
+	inset: 0;
+	z-index: 1;
+	display: block;
+	width: 100%;
+	padding: 0;
+	border: 0;
+	background: none;
+	cursor: default;
+}
+
+.flow-hit:focus-visible {
+	outline-offset: -2px;
+	border-radius: 0;
+}
+
+table.flow tbody tr:not(.today-line):hover {
+	background: var(--muted);
+}
+
+table.flow tr.is-past td {
+	color: var(--faint);
+}
+
+table.flow tr.is-past .flow-bar {
+	opacity: 0.55;
+}
+
+table.flow .flow-today {
+	left: 12px; /* text on the month names: cell padding less the label's padding */
+}
+
+.flow-bar {
+	display: grid;
+	grid-template-columns: 1fr 1fr;
+	height: 10px;
+}
+
+.flow-bar .half {
+	display: flex;
+	height: 100%;
+}
+
+.flow-bar .half.out {
+	justify-content: flex-end;
+	border-right: 1px solid var(--input);
+}
+
+.flow-bar .half > span {
+	min-width: 0;
+	height: 100%;
+}
+
+.flow-bar .out > span {
+	border-radius: 2px 0 0 2px;
+	background: color-mix(in oklch, oklch(62% 0.2 25) 70%, transparent);
+}
+
+.flow-bar .in > span {
+	border-radius: 0 2px 2px 0;
+	background: color-mix(in oklch, oklch(66% 0.15 148) 70%, transparent);
+}
+
+:is(.flow-totals dd).in {
+	color: var(--green);
+}
+
+:is(.flow-totals dd).out {
+	color: var(--red);
+}
+
+table.flow .amount.net {
+	color: var(--foreground);
+}
+
+table.flow .amount.net.in {
+	color: var(--green);
+}
+
+table.flow .amount.net.out {
+	color: var(--red);
+}
+
+table.flow tr.is-past .amount.net {
+	color: var(--faint);
+}
+
+table.flow .running {
+	color: var(--muted-foreground);
+}
+
+.flow-card {
+	width: min(320px, calc(100vw - 32px));
+}
+
+.flow-shares {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) auto auto;
+	gap: 6px 0;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+	font-size: 13px;
+}
+
+.flow-shares li {
+	display: contents;
+}
+
+.flow-shares li > span:last-child {
+	font-family: var(--font-mono);
+	letter-spacing: 0;
+	text-align: right;
+	font-variant-numeric: tabular-nums;
+}
+
+.flow-shares .muted {
+	padding-inline: 12px;
+	font-family: var(--font-mono);
+	font-size: 12px;
+}
+
+.flow-shares-net > span {
+	padding-top: 6px;
+	border-top: 1px solid var(--border);
+}
+
+/* On a phone the net and running sums are enough; In and Out collapse, keeping cells in place. */
+@media (max-width: 640px) {
+	table.flow col.col-io {
+		width: 0;
+		visibility: collapse;
+	}
+	table.flow .col-sum {
+		width: 96px;
+	}
+}
+
+/* Share menu */
+.share-menu {
+	min-width: 180px;
+	padding: 4px;
+	border: 1px solid var(--input);
+	border-radius: 10px;
+	background: var(--popover);
+}
+
+.share-menu [data-slot="menu-item"] {
+	gap: 10px;
+	border-radius: 6px;
+}
+
+/* Each action's icon in the grey, ink when the item is highlighted. */
+.share-menu [data-slot="menu-item"] svg {
+	flex: none;
+	color: var(--faint);
+	transition: color 150ms ease;
+}
+
+.share-menu [data-slot="menu-item"][data-highlighted] svg {
+	color: var(--foreground);
+}
+
+.share-menu [data-slot="menu-item"][data-highlighted] {
+	background: var(--accent);
+}
+
+.topbar .button svg {
+	margin-left: 2px;
+}
+
+/* An icon before a bar button's label, in the grey; it goes on a phone, where room is short. */
+.topbar .lead-icon {
+	margin: 0 -2px 0 0;
+	color: var(--faint);
+}
+
+.topbar [data-variant="solid"] .lead-icon {
+	color: inherit;
+}
+
+@media (max-width: 560px) {
+	.topbar .lead-icon {
+		display: none;
+	}
+}
+
+/* Toasts: the popover ground, a hairline, bottom right. */
+.toast {
+	border: 1px solid var(--input);
+	border-radius: 10px;
+	background: var(--popover);
+	color: var(--foreground);
+}
+
+/* How a date came about: a mono date per step, and why. */
+/*
+ * How a date came about, as a short timeline: a dot per step in that step's colour (the rule
+ * neutral, a shift or move and a roll in the amber of a moved date, the grace in blue), joined
+ * by a hairline, ending on the due date in amber like the ledger's.
+ */
+.derivation {
+	display: grid;
+	grid-template-columns: 7px auto auto minmax(0, 1fr);
+	gap: 8px 12px;
+	margin: 0;
+	padding: 10px 12px;
+	border: 1px solid var(--border);
+	border-radius: 8px;
+	background: var(--background);
+	list-style: none;
+}
+
+.derivation li {
+	display: contents;
+	--d: var(--muted-foreground);
+}
+
+.derivation .d-shifted,
+.derivation .d-moved,
+.derivation .d-rolled {
+	--d: var(--amber);
+}
+
+.derivation .d-grace {
+	--d: var(--muted-foreground); /* a policy's days, not a change: neutral */
+}
+
+.derivation .d-due {
+	--d: var(--amber);
+}
+
+.d-mark {
+	position: relative;
+}
+
+.d-mark::before {
+	content: "";
+	position: absolute;
+	top: 6.5px; /* centred on the figures' cap height, not the line box (which counts descenders) */
+	left: 0;
+	width: 7px;
+	height: 7px;
+	border-radius: 50%;
+	box-sizing: border-box;
+	border: 1.5px solid var(--d);
+}
+
+/* The hairline down to the next step, through the row gap. */
+.d-mark::after {
+	content: "";
+	position: absolute;
+	top: 15.5px;
+	bottom: -8.5px;
+	left: 3px;
+	width: 1px;
+	background: var(--border);
+}
+
+.derivation li:last-child .d-mark::after {
+	display: none;
+}
+
+.derivation .d-due .d-mark::before {
+	background: var(--d);
+}
+
+.derivation .label {
+	padding-top: 4px;
+	color: var(--d);
+}
+
+.derivation .date {
+	color: var(--foreground);
+}
+
+.derivation .d-due .date {
+	color: var(--amber);
+	font-weight: 500;
+}
+
+.derivation .why {
+	color: var(--muted-foreground);
+	font-size: 13px;
+}
+
+/* Optical alignment: lucide's calendar leaves 2px of air at its sides but only ~1.3px above
+   and below, so at the same 8px inset it looks a pixel further from the right edge than from
+   the top. Nudge it 1px right (and 0.5px up) so the gaps read equal. */
+[data-slot="date-picker-trigger"] svg {
+	translate: 1px -0.5px; /* and half a pixel up: measured 9.5 above, 8.5 below */
+}
+
+.today-control [data-slot="date-picker"] {
+	width: 10.5rem;
+}
+
+/* Short labels for the top bar on a phone; the long one stays as the accessible name. */
+.narrow-only {
+	display: none;
+}
+
+@media (max-width: 560px) {
+	.wide-only {
+		display: none;
+	}
+	.narrow-only {
+		display: inline;
+	}
+}
+
+/* Hover cards: how a date came about, on the popover ground. */
+.date-card {
+	/* Its own type, wherever it opens: a table cell in the docs is mono. */
+	font-family: var(--font-sans);
+	letter-spacing: -0.013em;
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	width: min(400px, calc(100vw - 32px));
+	padding: 12px 14px;
+	border: 1px solid var(--input);
+	border-radius: 10px;
+	background: var(--popover);
+	box-shadow: none;
+	color: var(--foreground);
+	font-size: 13px;
+}
+
+.date-card-title {
+	font-family: var(--font-mono);
+	font-size: 12px;
+	letter-spacing: 0;
+	color: var(--muted-foreground);
+}
+
+.date-card .derivation {
+	padding: 0;
+	border: 0;
+	background: none;
+}
+
+/* A date with a hover card says so with a dotted underline. */
+.has-card {
+	text-decoration: underline dotted;
+	text-decoration-color: color-mix(in srgb, currentColor 55%, transparent);
+	text-underline-offset: 3px;
+	cursor: help;
+}
+
+.sr-only {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	overflow: hidden;
+	clip-path: inset(50%);
+	white-space: nowrap;
+}
+
+/* A date on a public holiday: a pink dotted underline (the holiday mark); its tooltip or card names the day. */
+.date.holiday {
+	/* As a tooltip trigger it would get ui-sdk's button look; it stays plain text. */
+	display: inline;
+	height: auto;
+	padding: 0;
+	border: 0;
+	background: none;
+	color: inherit;
+	font-weight: 400;
+	text-decoration: underline dotted;
+	text-decoration-color: color-mix(in srgb, var(--pink) 75%, transparent);
+	text-underline-offset: 3px;
+	cursor: help;
+}

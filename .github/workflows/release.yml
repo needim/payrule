@@ -1,0 +1,86 @@
+name: Release
+
+# Publishes a version someone already decided on: the /release skill proposes the version and
+# the notes from scripts/release/facts.ts, a person approves, and this workflow re-derives the
+# facts, checks the proposal against them, publishes to npm and tags a GitHub Release. Nothing
+# here guesses: a version below what the API diff needs, a breaking change the notes skip or a
+# name no build declares stops it before npm.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to publish, like 0.2.0 or 0.3.0-beta.1"
+        required: true
+        type: string
+      notes:
+        description: "Release notes (Markdown)"
+        required: true
+        type: string
+      dry-run:
+        description: "Check everything, publish nothing"
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: release
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the tag and the GitHub Release
+      id-token: write # npm trusted publishing (OIDC) and provenance, no NPM_TOKEN
+    env:
+      VERSION: ${{ inputs.version }}
+      NOTES: ${{ inputs.notes }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # tags and history since the previous release
+          persist-credentials: false
+      - uses: voidzero-dev/setup-vp@cab1ab9eaff52d4857875f4f2c016e36af8f2c76 # v1.22.0
+        with:
+          node-version-file: .node-version
+          cache: true
+
+      - run: vp check
+      - run: vp test run
+      - run: vp pack # fails on publint and attw problems
+
+      - name: Facts and checks
+        run: |
+          VERSION="${VERSION#v}"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          printf '%s\n' "$NOTES" > "$RUNNER_TEMP/notes.md"
+          node scripts/release/facts.ts --out "$RUNNER_TEMP/facts.json"
+          node scripts/release/check.ts --facts "$RUNNER_TEMP/facts.json" --version "$VERSION" --notes "$RUNNER_TEMP/notes.md"
+          {
+            echo "## payrule $VERSION"
+            echo
+            cat "$RUNNER_TEMP/notes.md"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Publish to npm
+        if: ${{ !inputs.dry-run }}
+        run: |
+          npm pkg set version="$VERSION"
+          # A prerelease goes to "next", so `npm i payrule` never picks it up.
+          case "$VERSION" in
+            *-*) TAG=next ;;
+            *) TAG=latest ;;
+          esac
+          pnpm publish --provenance --no-git-checks --tag "$TAG"
+
+      - name: Tag and GitHub Release
+        if: ${{ !inputs.dry-run }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          PRERELEASE=""
+          case "$VERSION" in *-*) PRERELEASE="--prerelease" ;; esac
+          gh release create "v$VERSION" --target "$GITHUB_SHA" --title "v$VERSION" \
+            --notes-file "$RUNNER_TEMP/notes.md" $PRERELEASE

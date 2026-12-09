@@ -1,0 +1,28 @@
+version: 2
+
+# Actions are pinned to commit SHAs and tools to exact versions; Dependabot keeps them current.
+# A new version waits two weeks before it's proposed, so one that gets pulled for being bad or
+# compromised usually never reaches us.
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 14
+    groups:
+      actions:
+        patterns: ["*"]
+
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 14
+    groups:
+      # vite-plus pins its Vite core and Vitest; they move together.
+      toolchain:
+        patterns: ["vite-plus", "vite", "vitest", "@vitest/*"]
+      dev:
+        dependency-type: development

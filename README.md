@@ -1,0 +1,204 @@
+# PayRule
+
+Recurring payment schedules for any date library.
+
+PayRule turns "rent on the 1st", "salary on the last business day, paid the next business day" or "gym every other Monday and Thursday" into dated occurrences. It handles edits to one occurrence ("this month it was 1,250"), to this one and every later one ("from now on it's 1,100", "from now on on the 5th"), skipped and moved payments, and ending a series.
+
+- **Rules from iCalendar.** A subset of RFC 5545 `RRULE` (`freq`, `interval`, `byWeekday`, `byMonthDay`, `byMonth`, `bySetPos`, `count`, `until`), plus `skip` from RFC 7529 for month ends and a business-day filter.
+- **Edits keyed by date.** Exceptions name the date the rule gave an occurrence, like iCalendar's `RECURRENCE-ID`, so they stay attached to the right occurrence whatever the range, and "this and following" is a new segment of the series.
+- **Business days.** Named calendars with weekend days and holidays, and the standard conventions: following, preceding, modified following, modified preceding, with grace periods in calendar or business days.
+- **Fast range queries.** Queries jump straight to the range instead of walking from the first occurrence; `next`, `previous` and `isOriginal` answer reminders and validation.
+- **Any date type, no dependencies.** ISO strings by default; adapters for Temporal, `Date`, or your own. The same input always gives the same output.
+
+## Playground
+
+`pnpm docs:dev` starts the docs site (`docs/`) with an interactive playground at `/playground` running the real engine: a salary series you can edit occurrence by occurrence, change the schedule of from any occurrence, and watch the stored data change as a diff. `pnpm docs:build` builds both as a static site.
+
+## Installation
+
+```bash
+npm install payrule
+```
+
+PayRule is published as ESM only. It runs in browsers, Deno, Bun and Node.js 22.12 or later, where `require("payrule")` works too.
+
+## Quick start
+
+```ts
+import { createEngine, mergePatch } from "payrule";
+
+const engine = createEngine({
+	calendars: {
+		default: { weekendDays: [6, 7], holidays: ["2024-01-01", "2024-04-23"] },
+	},
+});
+
+const rent = engine.compile({
+	start: "2024-01-01",
+	rule: { freq: "monthly" },
+	payment: { roll: "following" },
+	changes: [{ from: "2024-03-01", patch: { amount: 1100 } }], // from March on
+	exceptions: [{ date: "2024-05-01", cancelled: true }], // May skipped
+});
+
+rent.between("2024-01-01", "2024-06-30");
+// [
+//   { originalDate: "2024-01-01", date: "2024-01-01", dueDate: "2024-01-02", patch: undefined, moved: false },
+//   { originalDate: "2024-02-01", date: "2024-02-01", dueDate: "2024-02-01", patch: undefined, moved: false },
+//   { originalDate: "2024-03-01", date: "2024-03-01", dueDate: "2024-03-01", patch: { amount: 1100 }, moved: false },
+//   …
+// ]
+
+rent.next("2024-04-15"); // { date: "2024-06-01", dueDate: "2024-06-03", … }
+
+const entry = { label: "Rent", amount: 1000 };
+const [first] = rent.between("2024-03-01", "2024-03-31");
+mergePatch(entry, first.patch); // { label: "Rent", amount: 1100 }
+```
+
+Several series at once, merged by date:
+
+```ts
+engine.between(
+	[
+		{ key: "rent", series: rent },
+		{
+			key: "salary",
+			series: {
+				start: "2024-01-01",
+				rule: { freq: "monthly", byDayType: "businessDay", bySetPos: [-1] },
+			},
+		},
+	],
+	"2024-01-01",
+	"2024-12-31",
+); // [{ key: "rent", date: "2024-01-01", … }, { key: "salary", date: "2024-01-31", … }, …]
+```
+
+## Rules
+
+| Schedule                               | Rule                                                                                              |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| Monthly on the start day               | `{ freq: "monthly" }`                                                                             |
+| 1st and 15th                           | `{ freq: "monthly", byMonthDay: [1, 15] }`                                                        |
+| Last day of the month                  | `{ freq: "monthly", byMonthDay: [-1] }`                                                           |
+| Last Friday                            | `{ freq: "monthly", byWeekday: ["-1FR"] }`                                                        |
+| Second and fourth Tuesday              | `{ freq: "monthly", byWeekday: ["2TU", "4TU"] }`                                                  |
+| Last business day                      | `{ freq: "monthly", byDayType: "businessDay", bySetPos: [-1] }`                                   |
+| First weekday (ignoring holidays)      | `{ freq: "monthly", byDayType: "weekday", bySetPos: [1] }`                                        |
+| Every other Monday and Thursday        | `{ freq: "weekly", interval: 2, byWeekday: ["MO", "TH"] }`                                        |
+| Quarterly                              | `{ freq: "monthly", interval: 3 }`                                                                |
+| March and September, on the start day  | `{ freq: "yearly", byMonth: [3, 9] }`                                                             |
+| Last weekday of March and of September | `{ freq: "yearly", byMonth: [3, 9], byDayType: "weekday", bySetPos: [-1], setPosScope: "month" }` |
+| Ten times                              | `{ freq: "weekly", count: 10 }`                                                                   |
+| Until the end of 2025                  | `{ freq: "monthly", until: "2025-12-31" }`                                                        |
+
+- `start` anchors the rule: it gives the phase of `interval` and the default day, weekday and month. No occurrence comes before it.
+- **Month ends:** `skip` decides what a missing day becomes: `"backward"` (the default: Jan 31 → Feb 29 → Mar 31), `"forward"` (→ Mar 1) or `"omit"` (RRULE's behavior).
+- Positioned weekdays (`"-1FR"`) count within the month in monthly rules and yearly rules with `byMonth`, otherwise within the year.
+- `byDayType` (`weekday`, `weekend`, `businessDay`) follows the series' calendar. `bySetPos` picks from the period's matching days; `setPosScope: "month"` applies it per month in yearly rules.
+- Differences from RRULE: the default `skip` is `"backward"`, `start` is not an occurrence unless the rule produces it, and `byDayType`/`setPosScope` are extensions.
+
+## Series
+
+```ts
+interface Series<D, P> {
+	start: D;
+	rule?: Rule | null; // no rule: one occurrence on `start`
+	payment?: PaymentPolicy; // how due dates are derived
+	calendar?: string; // business calendar name, default "default"
+	until?: D; // last original date: "end the series here"
+	changes?: Change<D, P>[]; // "this and following"
+	exceptions?: Exception<D, P>[]; // "only this one"
+}
+```
+
+| Edit                             | How                                                                                  |
+| -------------------------------- | ------------------------------------------------------------------------------------ |
+| Change one occurrence            | `exceptions: [{ date: "2024-04-01", patch: { amount: 1250 } }]`                      |
+| Skip one                         | `exceptions: [{ date: "2024-04-01", cancelled: true }]`                              |
+| Move one                         | `exceptions: [{ date: "2024-04-01", moveTo: "2024-04-03" }]`                         |
+| Set one due date exactly         | `exceptions: [{ date: "2024-04-01", dueDate: "2024-04-01" }]`                        |
+| Change data from here on         | `changes: [{ from: "2024-04-01", patch: { amount: 1100 } }]`                         |
+| Change the schedule from here on | `changes: [{ from: "2024-04-01", rule: { freq: "monthly", byMonthDay: [5] } }]`      |
+| Move everything later by N days  | `changes: [{ from: "2024-04-01", shift: 2 }]`                                        |
+| Pause, then resume               | `changes: [{ from: "2024-04-01", rule: null }, { from: "2024-08-01", rule, start }]` |
+| End after an occurrence          | `until: "2024-04-01"`                                                                |
+
+- Exceptions are keyed by the **original date**, the date the rule gave the occurrence. An exception for a date the rule doesn't produce is ignored, and handling those is up to your app ([see below](#when-the-schedule-changes-under-existing-edits)). Occurrences moved into a range from outside it are found.
+- A change applies to original dates from `from` on, until the next change. Fields it leaves out (`rule`, `start`, `shift`, `payment`) carry over; `patch`es accumulate. A new `rule` is anchored at `start`, which defaults to `from`.
+- Patches are shallow; fields set to `undefined` are ignored. Merge them into your data with `mergePatch(data, occurrence.patch)`.
+
+### When the schedule changes under existing edits
+
+Rewriting the rule over dates that already have exceptions can leave some of them pointing at dates the rule no longer gives. Move a monthly payment from the 15th to the 26th, and the "paid" mark on 15 March matches nothing: 26 March comes out unpaid.
+
+PayRule leaves these exceptions alone. It doesn't delete them, and it doesn't carry them over to a nearby date, because whether "paid on 15 March" should become "paid on 26 March" is a decision about money, not about dates. They stay in the series and have no effect. If the rule later gives that date again, they apply again.
+
+Your app decides what happens to them, when it saves the new schedule:
+
+```ts
+const compiled = engine.compile(updated);
+const stale = (updated.exceptions ?? []).filter(
+	(e) => !compiled.isOriginal(e.date),
+);
+
+for (const e of stale) {
+	const nearest = compiled.originals(e.date).next().value; // the date the rule gives now
+	// Ask the user, carry the edit over to `nearest`, or drop it.
+}
+```
+
+The usual choices are to carry the edits over (copy each one to `nearest` with `date` replaced), to drop them, or to show them and let the user decide. Payment states like "paid" usually deserve the question. The [playground](#playground) lists such exceptions, with the date the rule now gives in place of each, under the stored data.
+
+## Business days
+
+```ts
+createEngine({
+  calendars: {
+    default: { weekendDays: [6, 7], holidays: trHolidays },
+    ae: { weekendDays: [6, 7], holidays: aeHolidays },
+  },
+});
+
+payment: { grace: 3, graceUnit: "businessDays", roll: "modifiedFollowing" }
+```
+
+| `roll`              | A due date on a non-business day moves to…                                     |
+| ------------------- | ------------------------------------------------------------------------------ |
+| `following`         | the next business day                                                          |
+| `preceding`         | the previous business day                                                      |
+| `modifiedFollowing` | the next business day, unless that is in the next month: then the previous     |
+| `modifiedPreceding` | the previous business day, unless that is in the previous month: then the next |
+
+`grace` is added first, in calendar days (default) or business days.
+
+## Queries
+
+```ts
+const series = engine.compile(definition); // validate once, query many times
+
+series.between(from, to); // sorted by date
+series.between(from, to, { by: "dueDate" }); // select by due date instead
+series.next(date, { inclusive: true });
+series.previous(date);
+series.isOriginal(date); // does the rule produce this date?
+series.originals(from); // lazy iterator of original dates
+```
+
+Invalid series throw a `PayruleError` from `compile`; `validateRule(rule)` lists a rule's problems without throwing, for forms.
+
+## Date libraries
+
+```ts
+import { Temporal } from "temporal-polyfill";
+createEngine({ adapter: temporalAdapter(Temporal.PlainDate) });
+createEngine({ adapter: utcDateAdapter }); // Date at UTC midnight
+createEngine({ adapter: localDateAdapter }); // Date at local midnight (date-fns)
+```
+
+Any other type needs `toParts` and `fromParts` (see `DateAdapter`); set `immutable: true` for value types so the engine can reuse dates.
+
+## License
+
+MIT

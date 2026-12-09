@@ -1,0 +1,110 @@
+export const meta = {
+	title: "Introduction",
+	description:
+		"PayRule turns recurring payment schedules into dated occurrences: iCalendar-style rules, business-day due dates and edits keyed by date.",
+	section: "Start",
+	order: 0,
+	layout: "home",
+};
+
+<Hero
+	title="Recurring payments, on the right day."
+	tail="Every edit kept by the date it belongs to."
+>
+	"Rent on the 1st", "salary on the last business day" or "gym every other
+	Monday and Thursday" become dated occurrences, with due dates and every edit a
+	person makes along the way.
+</Hero>
+
+<HomeSection title="A card due ten days after the 15th" intro="Never on a weekend or a public holiday. The table is computed by PayRule as this page loads; hover a due date to see how it was derived.">
+
+```ts twoslash
+import { createEngine } from "payrule";
+const engine = createEngine();
+// ---cut---
+const card = engine.compile({
+	start: "2026-01-15",
+	rule: { freq: "monthly" },
+	payment: { grace: 10, roll: "following" }, // due 10 days later, never on a day off
+});
+```
+
+<Example
+	series={{
+		start: "2026-01-15",
+		rule: { freq: "monthly" },
+		payment: { grace: 10, roll: "following" },
+	}}
+/>
+
+</HomeSection>
+
+<HomeSection title="The calendar part of a budget app" intro="Rules, edits, due dates and queries: the part of a budget app that decides which day money moves." wide>
+<Grid>
+<Feature label="Rules" title="From iCalendar">
+
+A subset of RFC 5545 `RRULE`, plus `skip` from RFC 7529 for month ends and a business-day filter.
+
+</Feature>
+<Feature label="Edits" title="Keyed by date">
+
+Exceptions name the date the rule gave an occurrence, like `RECURRENCE-ID`, so they stay on the right occurrence; "this and following" is a new segment.
+
+</Feature>
+<Feature label="Due dates" title="Business days">
+
+Named calendars with weekends and holidays; following, preceding and the modified conventions, with grace in calendar or business days.
+
+</Feature>
+<Feature label="Queries" title="Fast ranges">
+
+Queries jump straight to the range instead of walking from the first occurrence; `next`, `previous` and `isOriginal` answer reminders and validation.
+
+</Feature>
+<Feature label="Dates" title="Any date type">
+
+ISO strings by default; adapters for Temporal, `Date`, or your own. No dependencies, and the same input always gives the same output.
+
+</Feature>
+<Feature label="Tested" title="Like money">
+
+It powers [wageso.com](https://wageso.com), where a wrong date is a wrong number in someone's budget. A snapshot of every sample schedule guards each release.
+
+</Feature>
+</Grid>
+</HomeSection>
+
+<HomeSection title="Where to go from here" wide>
+<Grid columns={3}>
+<Card href="/getting-started" title="Getting started">
+
+Install it and compile a first series.
+
+</Card>
+<Card href="/rules" title="Rules">
+
+Every schedule, from "the 1st" to "the last weekday of March and September".
+
+</Card>
+<Card href="/business-days" title="Business days">
+
+Due dates, grace periods and holidays.
+
+</Card>
+<Card href="/editing" title="Editing a series">
+
+One occurrence, this one and every later one, pauses and moves.
+
+</Card>
+<Card href="/api" title="API reference">
+
+Every export, generated from the source.
+
+</Card>
+<Card href="/playground" title="Playground">
+
+Edit a series every way and watch the dates and what PayRule stores.
+
+</Card>
+</Grid>
+</HomeSection>

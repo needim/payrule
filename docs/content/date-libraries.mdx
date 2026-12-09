@@ -1,0 +1,40 @@
+export const meta = {
+	title: "Date libraries",
+	description:
+		"Use ISO strings, Temporal, Date or your own date type through an adapter.",
+	section: "Guide",
+	order: 5,
+};
+
+# Date libraries
+
+PayRule never computes with your date type: it reads calendar fields at the edges and does its arithmetic on day numbers inside. An **adapter** tells it how to read and build your dates. ISO date strings (`"2024-01-31"`) are the default.
+
+```ts twoslash
+// @filename: temporal-polyfill.d.ts
+declare module "temporal-polyfill" {
+	export namespace Temporal {
+		class PlainDate {
+			constructor(year: number, month: number, day: number);
+			readonly year: number;
+			readonly month: number;
+			readonly day: number;
+		}
+	}
+}
+// @filename: example.ts
+// ---cut---
+import { Temporal } from "temporal-polyfill";
+import {
+	createEngine,
+	localDateAdapter,
+	temporalAdapter,
+	utcDateAdapter,
+} from "payrule";
+
+createEngine({ adapter: temporalAdapter(Temporal.PlainDate) });
+createEngine({ adapter: utcDateAdapter }); // Date at UTC midnight
+createEngine({ adapter: localDateAdapter }); // Date at local midnight (date-fns)
+```
+
+Any other type needs `toParts` and `fromParts` (see `DateAdapter` in the [API reference](/api#DateAdapter)); set `immutable: true` for value types so the engine can reuse the dates it builds.

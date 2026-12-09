@@ -1,0 +1,124 @@
+export const meta = {
+	title: "Business days",
+	description:
+		"Due dates: business calendars with weekends and holidays, grace periods and the following, preceding and modified roll conventions.",
+	section: "Guide",
+	order: 2,
+};
+
+# Business days
+
+<div className="lede">
+	An occurrence's date is when it happens; its due date is when it has to be
+	paid. A payment policy derives one from the other with a business calendar.
+</div>
+
+## Calendars
+
+An engine has named calendars, each with its weekend days (ISO weekdays, Monday is 1) and holidays. A series uses `"default"` unless it names another.
+
+```ts twoslash
+import { createEngine } from "payrule";
+declare const trHolidays: string[];
+declare const aeHolidays: string[];
+// ---cut---
+createEngine({
+	calendars: {
+		default: { weekendDays: [6, 7], holidays: trHolidays },
+		ae: { weekendDays: [6, 7], holidays: aeHolidays },
+	},
+});
+```
+
+## Payment policies
+
+```ts twoslash
+import type { Series } from "payrule";
+const series: Series = {
+	start: "2026-01-01",
+// ---cut---
+payment: { grace: 3, graceUnit: "businessDays", roll: "modifiedFollowing" }
+// ---cut-after---
+}
+```
+
+`grace` is added first, in calendar days (the default) or business days. Then `roll` moves a due date that lands on a day off:
+
+| `roll`              | A due date on a non-business day moves to…                                     |
+| ------------------- | ------------------------------------------------------------------------------ |
+| `following`         | the next business day                                                          |
+| `preceding`         | the previous business day                                                      |
+| `modifiedFollowing` | the next business day, unless that is in the next month: then the previous     |
+| `modifiedPreceding` | the previous business day, unless that is in the previous month: then the next |
+
+A credit card statement on the 15th, due ten days later, never on a weekend or a public holiday:
+
+```ts twoslash
+import type { Series } from "payrule";
+const series: Series =
+// ---cut---
+{
+	start: "2026-01-15",
+	rule: { freq: "monthly" },
+	payment: { grace: 10, roll: "following" },
+}
+```
+
+<Example
+	series={{
+		start: "2026-01-15",
+		rule: { freq: "monthly" },
+		payment: { grace: 10, roll: "following" },
+	}}
+/>
+
+## Grace in business days
+
+Counted in business days, a grace period stretches over holidays: ten business days from 15 May 2026 run past Youth and Sports Day and the Sacrifice Feast, into June.
+
+```ts twoslash
+import type { Series } from "payrule";
+const series: Series =
+// ---cut---
+{
+	start: "2026-04-15",
+	rule: { freq: "monthly" },
+	payment: { grace: 10, graceUnit: "businessDays" },
+}
+```
+
+<Example
+	series={{
+		start: "2026-04-15",
+		rule: { freq: "monthly" },
+		payment: { grace: 10, graceUnit: "businessDays" },
+	}}
+	count={4}
+/>
+
+## Modified following
+
+`modifiedFollowing` keeps a due date in its month: when the next business day is in the next month, it goes back to the previous one instead. Month-end payments use it so a payment never slips into the next month's books.
+
+```ts twoslash
+import type { Series } from "payrule";
+const series: Series =
+// ---cut---
+{
+	start: "2026-01-31",
+	rule: { freq: "monthly", byMonthDay: [-1] },
+	payment: { roll: "modifiedFollowing" },
+}
+```
+
+<Example
+	series={{
+		start: "2026-01-31",
+		rule: { freq: "monthly", byMonthDay: [-1] },
+		payment: { roll: "modifiedFollowing" },
+	}}
+/>
+
+<Callout>
+	A policy can change from a date on, like any other part of a series: `changes: [{ from, payment }]`. See [editing a series](/editing).
+</Callout>

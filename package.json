@@ -1,0 +1,72 @@
+{
+	"name": "payrule",
+	"version": "0.0.0",
+	"description": "Recurring payment schedules with iCalendar-style rules, business-day due dates and date-keyed edits. Works with any date library; no dependencies.",
+	"keywords": [
+		"business-days",
+		"calendar",
+		"date",
+		"icalendar",
+		"payments",
+		"recurring",
+		"rrule",
+		"schedule",
+		"temporal"
+	],
+	"homepage": "https://payrule.ned.im",
+	"bugs": {
+		"url": "https://github.com/needim/payrule/issues"
+	},
+	"license": "MIT",
+	"author": {
+		"name": "Nedim Arabacı",
+		"email": "nedimarabaci@gmail.com"
+	},
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/needim/payrule.git"
+	},
+	"files": [
+		"dist",
+		"src"
+	],
+	"type": "module",
+	"sideEffects": false,
+	"exports": {
+		".": {
+			"types": "./dist/index.d.ts",
+			"default": "./dist/index.js"
+		},
+		"./package.json": "./package.json"
+	},
+	"publishConfig": {
+		"access": "public",
+		"registry": "https://registry.npmjs.org/"
+	},
+	"scripts": {
+		"build": "vp pack",
+		"check": "vp check",
+		"fix": "vp check --fix",
+		"test": "vp test run",
+		"test:watch": "vp test",
+		"coverage": "vp test run --coverage",
+		"docs:dev": "pnpm --filter payrule-docs dev",
+		"docs:build": "pnpm --filter payrule-docs build",
+		"release:facts": "vp pack && node scripts/release/facts.ts",
+		"release:check": "node scripts/release/check.ts"
+	},
+	"devDependencies": {
+		"@arethetypeswrong/core": "0.18.5",
+		"@types/node": "26.6.9",
+		"@vitest/coverage-v8": "catalog:",
+		"fast-check": "4.11.0",
+		"publint": "0.3.25",
+		"temporal-polyfill": "1.0.8",
+		"typescript": "6.0.3",
+		"vite-plus": "catalog:"
+	},
+	"engines": {
+		"node": ">=22.12"
+	},
+	"packageManager": "pnpm@10.34.9"
+}
