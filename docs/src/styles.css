@@ -652,21 +652,24 @@ code {
 	}
 }
 
-/* One pane at a time (a phone, a narrow window): the settings pane scrolls as one page, the
-   form, its summary and the stored data in turn, instead of splitting a short screen between
-   two scrolling halves with the form's foot pinned over what's left. */
+/* One pane at a time (a phone, a narrow window): the settings pane scrolls as one page, and
+   so does the story with the stored data under it, instead of splitting a short screen
+   between two scrolling halves. */
 @media (max-width: 1023px) {
-	.inspector {
+	.inspector,
+	.story-pane {
 		overflow-y: auto;
 		overscroll-behavior: contain;
 	}
 	.inspector .settings,
-	.inspector .data {
+	.story-pane .steps,
+	.story-pane .data {
 		flex: none;
 		min-height: auto;
 	}
 	.inspector .settings [data-slot="tabs-panel"],
-	.inspector .data .pane-scroll {
+	.story-pane .steps,
+	.story-pane .data .pane-scroll {
 		flex: none;
 		overflow: visible;
 	}
@@ -675,10 +678,10 @@ code {
 	}
 }
 
-/* Inspector: settings on top, the stored data under them, each scrolling on its own. */
+/* Inspector: the settings, filling the pane. */
 .settings {
 	display: flex;
-	flex: 1 1 60%;
+	flex: 1;
 	flex-direction: column;
 	min-height: 0;
 }
@@ -709,9 +712,14 @@ code {
 	padding: 16px;
 }
 
+/* The story pane: the steps on top, what they stored under them, each scrolling on its own. */
+.story-pane .steps {
+	flex: 1 1 50%;
+}
+
 .data {
 	display: flex;
-	flex: 1 1 40%;
+	flex: 1 1 50%;
 	flex-direction: column;
 	min-height: 0;
 	border-top: 1px solid var(--border);

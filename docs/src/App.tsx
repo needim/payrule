@@ -824,83 +824,6 @@ export function App() {
 							</p>
 						</TabsPanel>
 					</Tabs>
-
-					<div className="data">
-						<div className="pane-head">
-							<h2>Stored data</h2>
-							<Segmented
-								label="Diff view"
-								value={onlyChanges ? "changes" : "full"}
-								options={[
-									{ value: "changes", label: "Changes" },
-									{ value: "full", label: "Full" },
-								]}
-								onChange={(v) => setOnlyChanges(v === "changes")}
-							/>
-						</div>
-						<div className="pane-scroll">
-							<p className="muted small saves">
-								What the app saves after <b>{titleOf(selected)}</b>, compared
-								with the step before.
-							</p>
-							<DataDiff
-								before={previous ? snapshot(previous) : ""}
-								after={snapshot(state)}
-								onlyChanges={onlyChanges}
-							/>
-							{orphans.length > 0 && (
-								<div className="warning orphans">
-									<p className="warning-text">
-										<b>
-											{orphans.length === 1
-												? "1 edit no longer matches an occurrence."
-												: `${orphans.length} edits no longer match an occurrence.`}
-										</b>{" "}
-										Edits are kept by the date the schedule gave an occurrence,
-										and the schedule no longer gives{" "}
-										{orphans.length === 1 ? "this date" : "these dates"}, so{" "}
-										{orphans.length === 1 ? "it is" : "they are"} ignored.
-									</p>
-									<ul className="orphan-list">
-										{orphans.map((e) => {
-											const now = compiled.series
-												?.originals(e.date)
-												.next().value;
-											return (
-												<li key={e.date}>
-													<span className="orphan-date">
-														{formatDate(e.date)}
-													</span>
-													<span className="orphan-what">
-														{describeException(e)}
-													</span>
-													{now && (
-														<span className="orphan-now">
-															now {formatDate(now)}
-														</span>
-													)}
-												</li>
-											);
-										})}
-									</ul>
-									<div className="actions">
-										<Button
-											disabled={viewingPast}
-											onClick={() =>
-												run(
-													{ type: "removeOrphans" },
-													"Removed unused exceptions",
-													"delete",
-												)
-											}
-										>
-											Remove them
-										</Button>
-									</div>
-								</div>
-							)}
-						</div>
-					</div>
 				</section>
 
 				<section className="pane ledger-pane" aria-label="Ledger">
@@ -1140,6 +1063,83 @@ export function App() {
 							</Popover>
 						</li>
 					</ol>
+
+					<div className="data">
+						<div className="pane-head">
+							<h2>Stored data</h2>
+							<Segmented
+								label="Diff view"
+								value={onlyChanges ? "changes" : "full"}
+								options={[
+									{ value: "changes", label: "Changes" },
+									{ value: "full", label: "Full" },
+								]}
+								onChange={(v) => setOnlyChanges(v === "changes")}
+							/>
+						</div>
+						<div className="pane-scroll">
+							<p className="muted small saves">
+								What the app saves after <b>{titleOf(selected)}</b>, compared
+								with the step before.
+							</p>
+							<DataDiff
+								before={previous ? snapshot(previous) : ""}
+								after={snapshot(state)}
+								onlyChanges={onlyChanges}
+							/>
+							{orphans.length > 0 && (
+								<div className="warning orphans">
+									<p className="warning-text">
+										<b>
+											{orphans.length === 1
+												? "1 edit no longer matches an occurrence."
+												: `${orphans.length} edits no longer match an occurrence.`}
+										</b>{" "}
+										Edits are kept by the date the schedule gave an occurrence,
+										and the schedule no longer gives{" "}
+										{orphans.length === 1 ? "this date" : "these dates"}, so{" "}
+										{orphans.length === 1 ? "it is" : "they are"} ignored.
+									</p>
+									<ul className="orphan-list">
+										{orphans.map((e) => {
+											const now = compiled.series
+												?.originals(e.date)
+												.next().value;
+											return (
+												<li key={e.date}>
+													<span className="orphan-date">
+														{formatDate(e.date)}
+													</span>
+													<span className="orphan-what">
+														{describeException(e)}
+													</span>
+													{now && (
+														<span className="orphan-now">
+															now {formatDate(now)}
+														</span>
+													)}
+												</li>
+											);
+										})}
+									</ul>
+									<div className="actions">
+										<Button
+											disabled={viewingPast}
+											onClick={() =>
+												run(
+													{ type: "removeOrphans" },
+													"Removed unused exceptions",
+													"delete",
+												)
+											}
+										>
+											Remove them
+										</Button>
+									</div>
+								</div>
+							)}
+						</div>
+					</div>
 				</section>
 			</main>
 
