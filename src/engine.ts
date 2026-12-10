@@ -205,9 +205,12 @@ export interface Engine<D> {
 	 *
 	 * - `changed`: the same occurrence in both, with another date, due date, patch or
 	 *   cancelled state. Occurrences are matched by original date; one whose original date is
-	 *   gone (a new schedule) is matched with the nearest new one within 15 days, so "the
-	 *   15th becomes the 5th" reads as moved payments, not as many removed and as many added.
-	 * - `removed` and `added`: occurrences with no match.
+	 *   gone (a new schedule) is matched with the new one nearest to it, when it is that
+	 *   one's nearest too and they are at most 15 days apart, so "the 15th becomes the 5th"
+	 *   reads as moved payments, not as many removed and as many added. A pair is listed
+	 *   when either of its dates is in the range.
+	 * - `removed` and `added`: occurrences with no match. A narrower range gives the same
+	 *   answer for its days as a wider one.
 	 * - `orphans`: exceptions the edit leaves without a date (those `after` has and `before`
 	 *   didn't).
 	 *
@@ -231,6 +234,9 @@ export interface Engine<D> {
 		options?: { onCollision?: "error" | "merge" },
 	): Series<D, P>;
 }
+
+/** How far apart an occurrence of an old schedule and its counterpart in the new one may be. */
+const PAIR_DAYS = 15;
 
 /** A value as text that is the same whatever order its fields were written in. */
 function canonical(value: unknown): string {
@@ -414,41 +420,63 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 				day(a.dueDate) === day(b.dueDate) &&
 				a.cancelled === b.cancelled &&
 				canonical(a.patch) === canonical(b.patch);
+			const first = day(from);
+			const last = day(to);
+			const inRange = (o: Any) => day(o.date) >= first && day(o.date) <= last;
 			// By original date: in the range on either side, the other looked up wherever it is.
-			const removed: Any[] = [];
 			for (const [original, o] of olds) {
 				const match = news.get(original) ?? now.occurrence(o.originalDate);
 				news.delete(original);
-				if (!match) removed.push(o);
-				else if (!same(o, match))
+				if (match && !same(o, match))
 					result.changed.push({ before: o, after: match });
 			}
-			const added: Any[] = [];
 			for (const o of news.values()) {
 				const match = old.occurrence(o.originalDate);
 				// In the range now and not before: it differs, or it would have been in both.
-				if (!match) added.push(o);
-				else result.changed.push({ before: match, after: o });
+				if (match) result.changed.push({ before: match, after: o });
 			}
-			// What is left on both sides: a new schedule gave the occurrences new original
-			// dates. Each old one is paired with the nearest new one within 15 days.
-			for (const o of removed) {
-				const gap = (candidate: Any) =>
-					Math.abs(day(candidate.date) - day(o.date));
-				let nearest = -1;
-				added.forEach((candidate, k) => {
-					const best = added[nearest];
-					if (gap(candidate) <= 15 && (!best || gap(candidate) < gap(best)))
-						nearest = k;
-				});
-				const [match] = nearest < 0 ? [] : added.splice(nearest, 1);
-				if (match) result.changed.push({ before: o, after: match });
-				else result.removed.push(o);
+			// What has no counterpart: a new schedule gave the occurrences new original dates.
+			// An old one and a new one are a pair when each is the other's nearest, at most
+			// PAIR_DAYS apart. Both sides are read that far past the range twice over, which is
+			// everything a pair with one end in the range depends on: a narrower range gives
+			// the same pairs.
+			const date = (d: EpochDay) => adapter.fromParts(fromEpochDay(d));
+			const lo = date(first - 2 * PAIR_DAYS);
+			const hi = date(last + 2 * PAIR_DAYS);
+			const lone = (side: typeof old, other: typeof old): Any[] =>
+				side
+					.between(lo, hi, all)
+					.filter((o) => !other.occurrence(o.originalDate));
+			const gone = lone(old, now);
+			const come = lone(now, old);
+			// The nearest of `among` to `o`; of two as near, the later one when `later`.
+			const nearest = (o: Any, among: Any[], later: boolean) => {
+				let best: Any | undefined;
+				for (const candidate of among) {
+					const gap = Math.abs(day(candidate.date) - day(o.date));
+					const bestGap = best
+						? Math.abs(day(best.date) - day(o.date))
+						: PAIR_DAYS + 1;
+					if (gap < bestGap || (later && best && gap === bestGap))
+						best = candidate;
+				}
+				return best;
+			};
+			const paired = new Set<Any>();
+			for (const o of gone) {
+				// A tie reads as a payment that moved later: the 15th becomes the 30th.
+				const match = nearest(o, come, true);
+				if (!match || nearest(match, gone, false) !== o) continue;
+				paired.add(o).add(match);
+				if (inRange(o) || inRange(match))
+					result.changed.push({ before: o, after: match });
 			}
+			result.removed = gone.filter((o) => inRange(o) && !paired.has(o));
+			result.added = come.filter((o) => inRange(o) && !paired.has(o));
 			const by = (o: Any) => day(o.date);
-			result.added = added.sort((a, b) => by(a) - by(b));
-			result.removed.sort((a, b) => by(a) - by(b));
-			result.changed.sort((a, b) => by(a.after) - by(b.after));
+			result.changed.sort(
+				(a, b) => by(a.after) - by(b.after) || by(a.before) - by(b.before),
+			);
 			const orphaned = new Set(old.orphans().map((o) => day(o.date)));
 			result.orphans = now.orphans().filter((o) => !orphaned.has(day(o.date)));
 			return result as never;
