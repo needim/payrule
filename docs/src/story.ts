@@ -16,7 +16,6 @@ import {
 	setSchedule,
 	shiftAt,
 	undoOccurrence,
-	updateException,
 } from "./model";
 
 /**
@@ -152,10 +151,7 @@ export function applyOp(
 			const compiled = engine.compile(state.series);
 			return (state.series.exceptions ?? [])
 				.filter((e) => !compiled.isOriginal(e.date))
-				.reduce(
-					(s, e) => updateException(s, e.date, (x) => ({ date: x.date })),
-					state,
-				);
+				.reduce((s, e) => undoOccurrence(s, e.date), state);
 		}
 	}
 }

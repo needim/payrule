@@ -1,4 +1,11 @@
-import type { Change, Exception, PaymentPolicy, Rule, Series } from "../../src";
+import {
+	type Change,
+	createEngine,
+	type OccurrenceEdit,
+	type PaymentPolicy,
+	type Rule,
+	type Series,
+} from "../../src";
 
 export type EntryType = "income" | "expense";
 
@@ -82,52 +89,24 @@ export const dayDiff = (from: string, to: string) =>
 			86_400_000,
 	);
 
-/** Updates (or creates) the exception for one original date; removes it when it ends up empty. */
-export function updateException(
+// The edits themselves are PayRule's: `editOccurrence` and `editFollowing` merge into the
+// exception or change a date already has and keep the lists sorted. What is here is what the
+// playground decides around them: which fields an action sets.
+const engine = createEngine();
+
+/** "Only this one": an edit merged into the exception of one original date. */
+const editException = (
 	state: PlaygroundState,
-	date: string,
-	update: (current: Exception<string, Patch>) => Exception<string, Patch>,
-): PlaygroundState {
-	const exceptions = [...(state.series.exceptions ?? [])];
-	const index = exceptions.findIndex((e) => e.date === date);
-	const next = clean(update(index >= 0 ? exceptions[index] : { date }));
-	const empty = Object.keys(next).length === 1;
-	if (index >= 0) {
-		if (empty) exceptions.splice(index, 1);
-		else exceptions[index] = next;
-	} else if (!empty) {
-		exceptions.push(next);
-	}
-	exceptions.sort((a, b) => (a.date < b.date ? -1 : 1));
-	return withSeries(state, { ...state.series, exceptions });
-}
+	original: string,
+	edit: OccurrenceEdit<string, Patch>,
+) => withSeries(state, engine.editOccurrence(state.series, original, edit));
 
 /** Adds a "this and following" change; merges into an existing change on the same date. */
 export function addChange(
 	state: PlaygroundState,
-	change: Change<string, Patch>,
+	{ from, ...change }: Change<string, Patch>,
 ): PlaygroundState {
-	const changes = [...(state.series.changes ?? [])];
-	const index = changes.findIndex((c) => c.from === change.from);
-	if (index >= 0) {
-		const existing = changes[index];
-		// Only what this change sets: a field it leaves out keeps the existing one (a shift
-		// stays when only the amount is edited).
-		const set = Object.fromEntries(
-			Object.entries(change).filter(([, value]) => value !== undefined),
-		) as Change<string, Patch>;
-		changes[index] = {
-			...existing,
-			...set,
-			patch: change.patch
-				? { ...existing.patch, ...change.patch }
-				: existing.patch,
-		};
-	} else {
-		changes.push(change);
-	}
-	changes.sort((a, b) => (a.from < b.from ? -1 : 1));
-	return withSeries(state, { ...state.series, changes });
+	return withSeries(state, engine.editFollowing(state.series, from, change));
 }
 
 export const editOnly = (
@@ -136,12 +115,11 @@ export const editOnly = (
 	patch: Patch,
 	moveTo?: string,
 ) =>
-	updateException(state, original, (e) => ({
-		...e,
-		patch: { ...e.patch, ...patch },
+	editException(state, original, {
+		...(Object.keys(patch).length ? { patch } : {}),
 		// A date given: the move, or none when it is the original date again.
-		moveTo: moveTo ? (moveTo !== original ? moveTo : undefined) : e.moveTo,
-	}));
+		...(moveTo ? { moveTo: moveTo !== original ? moveTo : null } : {}),
+	});
 
 /** "This and following": data goes into a change; a new date shifts every later occurrence. */
 export function editFollowing(
@@ -158,8 +136,8 @@ export function editFollowing(
 	const activeShift = shiftAt(state.series, original);
 	return addChange(state, {
 		from: original,
-		patch: Object.keys(patch).length ? patch : undefined,
-		shift: shift === undefined ? undefined : activeShift + shift,
+		...(Object.keys(patch).length ? { patch } : {}),
+		...(shift === undefined ? {} : { shift: activeShift + shift }),
 	});
 }
 
@@ -218,10 +196,10 @@ export function patchesTouching(
 }
 
 export const deleteOnly = (state: PlaygroundState, original: string) =>
-	updateException(state, original, (e) => ({ ...e, cancelled: true }));
+	editException(state, original, { cancelled: true });
 
 export const restore = (state: PlaygroundState, original: string) =>
-	updateException(state, original, (e) => ({ ...e, cancelled: undefined }));
+	editException(state, original, { cancelled: null });
 
 /** Ends the series right before this original date. */
 export const deleteFollowing = (state: PlaygroundState, original: string) =>
@@ -235,18 +213,29 @@ export const removeEntry = (state: PlaygroundState): PlaygroundState => ({
 	removed: true,
 });
 
-export const setPaid = (
+export function setPaid(
 	state: PlaygroundState,
 	original: string,
 	paid: boolean,
-) =>
-	updateException(state, original, (e) => ({
-		...e,
-		patch: { ...e.patch, paid: paid ? true : undefined },
-	}));
+): PlaygroundState {
+	if (paid) return editException(state, original, { patch: { paid: true } });
+	// A patch merges, so a key is taken out by writing the patch again without it.
+	const { paid: _, ...rest } =
+		state.series.exceptions?.find((e) => e.date === original)?.patch ?? {};
+	const cleared = editException(state, original, { patch: null });
+	return Object.keys(rest).length
+		? editException(cleared, original, { patch: rest })
+		: cleared;
+}
 
+/** Takes every edit off one occurrence. */
 export const undoOccurrence = (state: PlaygroundState, original: string) =>
-	updateException(state, original, (e) => ({ date: e.date }));
+	editException(state, original, {
+		cancelled: null,
+		moveTo: null,
+		dueDate: null,
+		patch: null,
+	});
 
 /** Changes the schedule of the whole series. */
 export function setSchedule(
@@ -276,7 +265,7 @@ export const scheduleFrom = (
 	addChange(state, {
 		from: original,
 		rule,
-		start: start !== original ? start : undefined,
+		...(start !== original ? { start } : {}),
 		payment: { grace: 0, ...payment },
 		shift: 0,
 	});
