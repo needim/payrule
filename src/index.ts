@@ -13,6 +13,7 @@ export {
 	type Engine,
 	type EngineOptions,
 	type KeyedSeries,
+	type OccurrenceEdit,
 } from "./engine";
 export { PayruleError } from "./errors";
 export {
@@ -28,5 +29,6 @@ export {
 	type Exception,
 	mergePatch,
 	type Occurrence,
+	type Orphan,
 	type Series,
 } from "./series";

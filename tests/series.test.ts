@@ -408,6 +408,7 @@ describe("engine.between with other implementations", () => {
 			dueDate: "2024-01-06",
 			patch: undefined,
 			moved: true,
+			cancelled: false,
 		};
 		const foreign = {
 			between: () => [occurrence],

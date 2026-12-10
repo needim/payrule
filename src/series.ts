@@ -91,26 +91,68 @@ export interface Occurrence<D = string, P = Record<string, unknown>> {
 	patch: P | undefined;
 	/** Whether an exception moved it. */
 	moved: boolean;
+	/**
+	 * Whether an exception cancelled it. Cancelled occurrences are left out unless asked for
+	 * (`includeCancelled`, `occurrence`), so this is `false` everywhere else.
+	 */
+	cancelled: boolean;
+}
+
+/** An exception whose date the rule doesn't give (any more), with the dates around it. */
+export interface Orphan<D = string> {
+	/** The exception's `date`. */
+	date: D;
+	/** The last original date before it, if any. */
+	before: D | null;
+	/** The first original date after it, if any. */
+	after: D | null;
 }
 
 export interface CompiledSeries<D = string, P = Record<string, unknown>> {
 	/**
 	 * Occurrences whose `date` falls in `[from, to]`, sorted by date. With `by: "dueDate"`,
-	 * those whose `dueDate` falls in it, sorted by due date.
+	 * those whose `dueDate` falls in it, sorted by due date. With `includeCancelled`, cancelled
+	 * occurrences come too, marked `cancelled`.
 	 */
 	between(
 		from: D,
 		to: D,
-		options?: { by?: "date" | "dueDate" },
+		options?: { by?: "date" | "dueDate"; includeCancelled?: boolean },
 	): Occurrence<D, P>[];
-	/** The first occurrence after `date` (or on it, with `inclusive`), within 1,000 years. */
-	next(date: D, options?: { inclusive?: boolean }): Occurrence<D, P> | null;
-	/** The last occurrence before `date` (or on it, with `inclusive`), within 1,000 years. */
-	previous(date: D, options?: { inclusive?: boolean }): Occurrence<D, P> | null;
+	/**
+	 * The first occurrence after `date` (or on it, with `inclusive`), within 1,000 years. By
+	 * its date, or by its due date with `by: "dueDate"` (the next payment due).
+	 */
+	next(
+		date: D,
+		options?: { inclusive?: boolean; by?: "date" | "dueDate" },
+	): Occurrence<D, P> | null;
+	/**
+	 * The last occurrence before `date` (or on it, with `inclusive`), within 1,000 years. By
+	 * its date, or by its due date with `by: "dueDate"`.
+	 */
+	previous(
+		date: D,
+		options?: { inclusive?: boolean; by?: "date" | "dueDate" },
+	): Occurrence<D, P> | null;
+	/**
+	 * The occurrence of one original date, cancelled or not; `null` when the rule doesn't give
+	 * that date.
+	 */
+	occurrence(originalDate: D): Occurrence<D, P> | null;
 	/** Whether the rule produces `date` as an original date (cancelled or not). */
 	isOriginal(date: D): boolean;
 	/** Original dates from `from` on (cancelled ones included), in order. Can be endless. */
 	originals(from?: D): IterableIterator<D>;
+	/** The first original date after `date` (or on it, with `inclusive`), cancelled or not. */
+	nextOriginal(date: D, options?: { inclusive?: boolean }): D | null;
+	/** The last original date before `date` (or on it, with `inclusive`), cancelled or not. */
+	previousOriginal(date: D, options?: { inclusive?: boolean }): D | null;
+	/**
+	 * The exceptions whose date the rule doesn't give, each with the original dates around it:
+	 * what a schedule change left behind, for the app to carry over, drop or ask about.
+	 */
+	orphans(): Orphan<D>[];
 }
 
 interface Segment<P> {
@@ -164,7 +206,12 @@ export type Collected<D, P> = {
 };
 
 export interface InternalSeries<D, P> extends CompiledSeries<D, P> {
-	[COLLECT](lo: EpochDay, hi: EpochDay, byDue: boolean): Collected<D, P>[];
+	[COLLECT](
+		lo: EpochDay,
+		hi: EpochDay,
+		byDue: boolean,
+		includeCancelled: boolean,
+	): Collected<D, P>[];
 }
 
 export function compileSeries<D, P>(
@@ -413,7 +460,7 @@ export function compileSeries<D, P>(
 	// The exceptions that place an occurrence somewhere its original date doesn't say: range
 	// queries visit these, not every exception, so marking payments paid doesn't slow them.
 	const placing = [...exceptions].filter(
-		([, e]) => !e.cancelled && (e.moveTo !== null || e.dueDate !== null),
+		([, e]) => e.moveTo !== null || e.dueDate !== null,
 	);
 
 	const segmentAt = (original: EpochDay): Segment<P> | null => {
@@ -435,7 +482,7 @@ export function compileSeries<D, P>(
 		return false;
 	};
 
-	/** The occurrence of an original day that isn't cancelled (callers skip those). */
+	/** The occurrence of an original day. */
 	const occurrenceOf = (
 		original: EpochDay,
 		segment: Segment<P>,
@@ -453,6 +500,7 @@ export function compileSeries<D, P>(
 				? (Object.freeze(mergePatch(segment.patch, exception.patch)) as P)
 				: segment.patch,
 			moved: exception?.moveTo != null,
+			cancelled: exception?.cancelled ?? false,
 		};
 	};
 
@@ -461,6 +509,7 @@ export function compileSeries<D, P>(
 		lo: EpochDay,
 		hi: EpochDay,
 		byDue: boolean,
+		includeCancelled = false,
 	): { day: EpochDay; original: EpochDay; occurrence: Occurrence<D, P> }[] => {
 		const found: {
 			day: EpochDay;
@@ -476,10 +525,10 @@ export function compileSeries<D, P>(
 				? (exception?.dueDate ?? dueDay(date, segment.policy, calendar))
 				: date;
 
+		const left = (exception: CompiledException<P>) =>
+			exception.cancelled && !includeCancelled;
 		const placedByException = (exception: CompiledException<P>) =>
-			exception.cancelled ||
-			exception.moveTo !== null ||
-			(byDue && exception.dueDate !== null);
+			exception.moveTo !== null || (byDue && exception.dueDate !== null);
 
 		for (const segment of segments) {
 			// The dates whose match day can be in the range: by due date, found from the policy
@@ -492,7 +541,8 @@ export function compileSeries<D, P>(
 			if (first > segment.to || last < segment.from) continue;
 			for (const original of segmentOriginals(segment, first, last)) {
 				const exception = exceptions.get(original);
-				if (exception && placedByException(exception)) continue;
+				if (exception && (left(exception) || placedByException(exception)))
+					continue;
 				const date = original + segment.shift;
 				const day = matchDay(date, segment, exception);
 				if (day < lo || day > hi) continue;
@@ -506,7 +556,7 @@ export function compileSeries<D, P>(
 		// Occurrences an exception places (a move, or a due date set exactly when matching by
 		// due date) are found by their exception: they can be any distance from their original.
 		for (const [original, exception] of placing) {
-			if (!placedByException(exception)) continue;
+			if (left(exception) || !placedByException(exception)) continue;
 			const segment = segmentAt(original);
 			if (!segment) continue;
 			const date = exception.moveTo ?? original + segment.shift;
@@ -522,26 +572,73 @@ export function compileSeries<D, P>(
 		return found.sort((a, b) => a.day - b.day || a.original - b.original);
 	};
 
-	const lastPossibleDay = (): EpochDay => {
+	/** The match day of a moved occurrence: where it went, or when it is due. */
+	const placedDay = (
+		original: EpochDay,
+		exception: CompiledException<P>,
+		byDue: boolean,
+	): EpochDay | null => {
+		const segment = segmentAt(original);
+		if (!segment) return null;
+		const date = exception.moveTo ?? original + segment.shift;
+		return byDue
+			? (exception.dueDate ?? dueDay(date, segment.policy, calendar))
+			: date;
+	};
+
+	// The span match days can be in. A due date is never earlier for a later date, so a
+	// segment's due dates lie between those of its first and last possible dates.
+	const lastPossibleDay = (byDue: boolean): EpochDay => {
 		let last = Number.NEGATIVE_INFINITY;
 		for (const segment of segments) {
-			if (segment.single !== null || segment.rule)
-				last = Math.max(last, segment.to + segment.shift);
+			if (segment.single === null && !segment.rule) continue;
+			const day = segment.to + segment.shift;
+			last = Math.max(
+				last,
+				byDue && Number.isFinite(day)
+					? dueDay(day, segment.policy, calendar)
+					: day,
+			);
 		}
-		for (const exception of exceptions.values()) {
-			if (exception.moveTo !== null) last = Math.max(last, exception.moveTo);
-		}
+		for (const [original, exception] of placing)
+			last = Math.max(last, placedDay(original, exception, byDue) ?? last);
 		return last;
 	};
 
-	const firstPossibleDay = (): EpochDay => {
+	const firstPossibleDay = (byDue: boolean): EpochDay => {
 		let first = Number.POSITIVE_INFINITY;
-		for (const segment of segments)
-			first = Math.min(first, segment.from + Math.min(segment.shift, 0));
-		for (const exception of exceptions.values()) {
-			if (exception.moveTo !== null) first = Math.min(first, exception.moveTo);
+		for (const segment of segments) {
+			const day = segment.from + Math.min(segment.shift, 0);
+			first = Math.min(
+				first,
+				byDue ? dueDay(day, segment.policy, calendar) : day,
+			);
 		}
+		for (const [original, exception] of placing)
+			first = Math.min(first, placedDay(original, exception, byDue) ?? first);
 		return first;
+	};
+
+	const nextOriginalDay = (from: EpochDay): EpochDay | null => {
+		for (const segment of segments) {
+			for (const original of segmentOriginals(segment, from)) return original;
+		}
+		return null;
+	};
+
+	/** Searched backwards in spans that double, down to the start. */
+	const previousOriginalDay = (upTo: EpochDay): EpochDay | null => {
+		for (let span = 64, hi = upTo; hi >= start; span *= 2) {
+			const lo = Math.max(hi - span + 1, start);
+			let last: EpochDay | null = null;
+			for (const segment of segments) {
+				for (const original of segmentOriginals(segment, lo, hi))
+					last = original;
+			}
+			if (last !== null) return last;
+			hi = lo - 1;
+		}
+		return null;
 	};
 
 	const compiled: InternalSeries<D, P> = {
@@ -549,16 +646,20 @@ export function compileSeries<D, P>(
 		between(from, to, options) {
 			const lo = read(from, "from");
 			const hi = read(to, "to");
-			return collect(lo, hi, options?.by === "dueDate").map(
-				(f) => f.occurrence,
-			);
+			return collect(
+				lo,
+				hi,
+				options?.by === "dueDate",
+				options?.includeCancelled,
+			).map((f) => f.occurrence);
 		},
 
 		next(date, options) {
+			const byDue = options?.by === "dueDate";
 			const after = read(date, "date") + (options?.inclusive ? 0 : 1);
-			const end = Math.min(lastPossibleDay(), after + MAX_SEARCH_DAYS);
+			const end = Math.min(lastPossibleDay(byDue), after + MAX_SEARCH_DAYS);
 			for (let span = 64, lo = after; lo <= end; lo += span, span *= 2) {
-				const found = collect(lo, Math.min(lo + span - 1, end), false);
+				const found = collect(lo, Math.min(lo + span - 1, end), byDue);
 				const hit = found[0];
 				if (hit) return hit.occurrence;
 			}
@@ -566,14 +667,23 @@ export function compileSeries<D, P>(
 		},
 
 		previous(date, options) {
+			const byDue = options?.by === "dueDate";
 			const before = read(date, "date") - (options?.inclusive ? 0 : 1);
-			const end = Math.max(firstPossibleDay(), before - MAX_SEARCH_DAYS);
+			const end = Math.max(firstPossibleDay(byDue), before - MAX_SEARCH_DAYS);
 			for (let span = 64, hi = before; hi >= end; hi -= span, span *= 2) {
-				const found = collect(Math.max(hi - span + 1, end), hi, false);
+				const found = collect(Math.max(hi - span + 1, end), hi, byDue);
 				const hit = found.at(-1);
 				if (hit) return hit.occurrence;
 			}
 			return null;
+		},
+
+		occurrence(originalDate) {
+			const original = read(originalDate, "originalDate");
+			const segment = segmentAt(original);
+			return segment && isOriginalDay(original)
+				? occurrenceOf(original, segment)
+				: null;
 		},
 
 		isOriginal: (date) => isOriginalDay(read(date, "date")),
@@ -584,6 +694,35 @@ export function compileSeries<D, P>(
 				for (const original of segmentOriginals(segment, lo))
 					yield write(original);
 			}
+		},
+
+		nextOriginal(date, options) {
+			const day = nextOriginalDay(
+				read(date, "date") + (options?.inclusive ? 0 : 1),
+			);
+			return day === null ? null : write(day);
+		},
+
+		previousOriginal(date, options) {
+			const day = previousOriginalDay(
+				read(date, "date") - (options?.inclusive ? 0 : 1),
+			);
+			return day === null ? null : write(day);
+		},
+
+		orphans() {
+			const result: Orphan<D>[] = [];
+			for (const day of [...exceptions.keys()].sort((a, b) => a - b)) {
+				if (isOriginalDay(day)) continue;
+				const before = previousOriginalDay(day - 1);
+				const after = nextOriginalDay(day + 1);
+				result.push({
+					date: write(day),
+					before: before === null ? null : write(before),
+					after: after === null ? null : write(after),
+				});
+			}
+			return result;
 		},
 	};
 	return compiled;
