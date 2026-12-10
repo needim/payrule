@@ -1778,10 +1778,14 @@ pre.code.small {
 /* The pane scrolls the table both ways, so its head can stick to the pane's top. */
 :where(table.ledger-table) thead th {
 	position: sticky;
-	top: 0;
+	/* A pixel above the pane's top, with a pixel of its own ground above it: Safari leaves a
+	   hairline gap over a stuck head, and the rows scrolling under showed through it. */
+	top: -1px;
 	z-index: 2; /* over the rows and the Today chip on its line */
 	background: var(--background);
-	box-shadow: inset 0 -1px 0 var(--border);
+	box-shadow:
+		inset 0 -1px 0 var(--border),
+		0 -1px 0 var(--background);
 	text-align: left;
 }
 
