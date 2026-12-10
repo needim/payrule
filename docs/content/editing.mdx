@@ -80,6 +80,19 @@ row = mergeException("2026-03-01", row, { unset: ["paid"] });
 // null: delete the row
 ```
 
+To show what an edit will do before saving it, compare the two versions. `engine.diff` pairs the occurrences of both and returns what was added, removed and changed in a range, and the edits the new version leaves without a date:
+
+```ts twoslash
+import { createEngine, type Series } from "payrule";
+const engine = createEngine();
+// ---cut---
+const before: Series = { start: "2026-01-15", rule: { freq: "monthly" } };
+const after = engine.rescheduleFrom(before, "2026-06-15", { freq: "monthly", byMonthDay: [5] });
+
+const { added, removed, changed, orphans } = engine.diff(before, after, "2026-01-01", "2026-12-31");
+// changed: seven, June to December, each { before: { date: "2026-06-15", … }, after: { date: "2026-06-05", … } }
+```
+
 ## Exceptions: only this one
 
 An exception names the **original date**, the date the rule gave the occurrence, before any shift or move. That key never changes, so the exception stays on its occurrence even after it's moved, and a range query finds an occurrence moved into it from outside.

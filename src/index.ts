@@ -8,11 +8,13 @@ export {
 } from "./adapters";
 export type { CalendarSpec, PaymentPolicy } from "./business";
 export type { CivilDate } from "./calendar";
+export { describeRule } from "./describe";
 export {
 	createEngine,
 	type Engine,
 	type EngineOptions,
 	type KeyedSeries,
+	type SeriesDiff,
 } from "./engine";
 export {
 	type ChangeEdit,
@@ -29,6 +31,7 @@ export {
 	type WeekdaySpec,
 } from "./rule";
 export { formatRRule, parseRRule } from "./rrule";
+export type { IssueCode, SeriesIssue } from "./validate";
 export {
 	type Change,
 	type CompiledSeries,

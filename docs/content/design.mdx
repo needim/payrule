@@ -174,18 +174,25 @@ A query costs what its range holds, not how old the series is. PayRule jumps str
 
 Say a user has 200 recurring entries and opens March. Three steps:
 
-**1. Load the user's entries.** For a few hundred, load them all: the query in step 3 takes microseconds per entry, and nothing can be missed. Only when an account has many thousands is it worth having the database skip entries that can't pay in March, those that start well after it or ended well before. Keep `start` and `until` in their own columns next to the series JSON for that:
+**1. Load the user's entries.** For a few hundred, load them all: the query in step 3 takes microseconds per entry, and nothing can be missed. Only when an account has many thousands is it worth having the database skip entries that can't have a payment in March. Ask each compiled series for its `bounds()` when you save it, and keep them in two columns next to the series JSON:
+
+```ts twoslash
+import { createEngine, type Series } from "payrule";
+const engine = createEngine();
+declare const series: Series;
+// ---cut---
+const { from, to } = engine.compile(series).bounds();
+// { from: "2026-01-30", to: null }: nothing before 30 January; no end
+```
 
 ```sql
 select * from entries
 where user_id = $1
-  and start <= '2026-04-07'                      -- begun by the end of March, a week's margin
-  and (until is null or until >= '2026-02-22');  -- not ended before March, a week's margin
+  and bounds_from <= '2026-03-31'
+  and (bounds_to is null or bounds_to >= '2026-03-01');
 ```
 
-The margins are for payments that end up on another day than the rule's: a due date rolled before or past a weekend or holiday, or a payment moved by a few days. If your app lets people move a payment further, or uses a long grace period, widen them. Loading a few entries too many costs nothing: the query in step 3 decides what is in March.
-
-This filter is an optimisation with a limit, and loading everything is the answer it has to match: a payment whose date or due date was set by hand to a day far from the rule's (January's payment moved to the end of February, then rolled into March) is outside any margin. Use it only if your app bounds how far a payment can be moved, and widen the margins to that bound plus the longest roll and grace.
+No date or due date of a series falls outside its bounds, moved and rolled payments and exact due dates included, so this filter can't drop a payment. The bounds are safe rather than tight (an entry may be loaded and turn out to have nothing in March; step 3 decides), and they depend on the holiday calendar as due dates do: compute them again when the series is edited, and for the entries whose due dates roll when the calendar changes.
 
 **2. Compile each entry once and keep it.** `engine.compile` checks the series and prepares it. The result never changes, so keep it in memory and reuse it until the entry is edited. Keying it by the entry's id and a version number that goes up on every edit means an edited entry is compiled again and an unchanged one never is.
 
@@ -195,7 +202,7 @@ This filter is an optimisation with a limit, and loading everything is the answe
 import { createEngine, type CompiledSeries, type Series } from "payrule";
 const engine = createEngine();
 type Entry = { id: string; version: number; series: Series };
-declare function loadEntries(from: string, to: string): Promise<Entry[]>; // step 1: the query above
+declare function loadEntries(from: string, to: string): Promise<Entry[]>; // step 1
 // ---cut---
 const compiled = new Map<string, CompiledSeries>(); // step 2: kept between requests
 

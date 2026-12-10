@@ -136,6 +136,31 @@ export interface CompiledSeries<D = string, P = Record<string, unknown>> {
 		options?: { inclusive?: boolean; by?: "date" | "dueDate" },
 	): Occurrence<D, P> | null;
 	/**
+	 * The next `count` occurrences on or after `from`, in order: "the next five payments".
+	 * By their date, or by their due date with `by: "dueDate"`. Fewer when the series ends
+	 * first; like `next`, it looks 1,000 years ahead.
+	 *
+	 * @example
+	 * ```ts
+	 * rent.upcoming("2026-03-10", 3).map((o) => o.date);
+	 * // ["2026-04-01", "2026-05-01", "2026-06-01"]
+	 * ```
+	 */
+	upcoming(
+		from: D,
+		count: number,
+		options?: { by?: "date" | "dueDate" },
+	): Occurrence<D, P>[];
+	/**
+	 * The dates this series can touch: no occurrence has a `date` or a `dueDate` before
+	 * `from` or after `to`, and `to` is `null` for a series without an end. For a database:
+	 * stored in two columns, they tell which entries can have a payment in a range without
+	 * compiling them (`from <= rangeEnd and (to is null or to >= rangeStart)`). The range is
+	 * safe, not tight, and depends on the calendar: compute it again when the series or the
+	 * holidays change.
+	 */
+	bounds(): { from: D; to: D | null };
+	/**
 	 * The occurrence of one original date, cancelled or not; `null` when the rule doesn't give
 	 * that date.
 	 */
@@ -597,7 +622,9 @@ export function compileSeries<D, P>(
 		let last = Number.NEGATIVE_INFINITY;
 		for (const segment of segments) {
 			if (segment.single === null && !segment.rule) continue;
-			const day = segment.to + segment.shift;
+			// A single occurrence is its segment's last, however long the segment runs.
+			const day =
+				Math.min(segment.to, segment.single ?? segment.to) + segment.shift;
 			last = Math.max(
 				last,
 				byDue && Number.isFinite(day)
@@ -681,6 +708,34 @@ export function compileSeries<D, P>(
 				if (hit) return hit.occurrence;
 			}
 			return null;
+		},
+
+		upcoming(from, count, options) {
+			const byDue = options?.by === "dueDate";
+			const first = read(from, "from");
+			if (!Number.isInteger(count) || count < 0)
+				fail(`count must be a non-negative integer, got ${String(count)}`);
+			const end = Math.min(lastPossibleDay(byDue), first + MAX_SEARCH_DAYS);
+			const found: Occurrence<D, P>[] = [];
+			for (
+				let span = 64, lo = first;
+				lo <= end && found.length < count;
+				lo += span, span *= 2
+			) {
+				for (const hit of collect(lo, Math.min(lo + span - 1, end), byDue))
+					found.push(hit.occurrence);
+			}
+			return found.slice(0, count);
+		},
+
+		bounds() {
+			const from = Math.min(firstPossibleDay(false), firstPossibleDay(true));
+			// A series that ends before it begins still gets a range, an empty-looking one.
+			const to = Math.max(from, lastPossibleDay(false), lastPossibleDay(true));
+			return {
+				from: write(from),
+				to: Number.isFinite(to) ? write(to) : null,
+			};
 		},
 
 		occurrence(originalDate) {

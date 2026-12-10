@@ -24,6 +24,7 @@ series.next(date); // the next occurrence after a date, by its date
 series.next(date, { inclusive: true }); // or on it
 series.previous(date);
 series.next(date, { by: "dueDate" }); // the next payment due
+series.upcoming(date, 5); // the next five from a date on
 series.occurrence(date); // the occurrence of one original date, cancelled or not
 series.between(from, to, { includeCancelled: true }); // cancelled ones too, marked
 
@@ -32,15 +33,18 @@ series.originals(from); // lazy iterator of original dates
 series.nextOriginal(date); // the rule's dates around a date,
 series.previousOriginal(date); // cancelled or not
 series.orphans(); // exceptions whose date the rule no longer gives
+series.bounds(); // the first and last day the series can touch
 ```
 
 - `between` returns occurrences whose date falls in the range, sorted by date. With `by: "dueDate"` it returns those whose due date falls in it, sorted by due date. Occurrences moved into the range from outside it are found. Cancelled ones are left out unless you pass `includeCancelled`; they then come with `cancelled: true`, for a list that shows them struck through.
 - `next` and `previous` go by an occurrence's date (after shifts and moves), or by its due date with `by: "dueDate"`, which is the one a reminder wants. They skip cancelled occurrences, and return `null` past the end of the series or 1,000 years on.
 - For a reminder, ask for the due day and then for everything due on it: `next(date, { by: "dueDate" })` gives one occurrence, and several can share a due date (Saturday's and Sunday's both rolled to Monday). `between(due, due, { by: "dueDate" })` gives them all.
+- `upcoming` gives the next `count` occurrences on or after a date ("the next five payments"), by date or by due date, without guessing a range.
+- `bounds` gives the range no date or due date of the series falls outside, with `to: null` for a series without an end: two columns to [select entries by in a database](/design#showing-one-month-of-a-user-s-entries).
 - `occurrence` looks one occurrence up by its original date, the key your exceptions use; `null` when the rule doesn't give that date.
 - `isOriginal`, `originals`, `nextOriginal` and `previousOriginal` answer about the rule's dates, cancelled ones included: they are what exceptions are keyed by. `orphans` lists the exceptions [a schedule change left without a date](/editing#when-the-schedule-changes-under-existing-edits). `originals` is lazy and can be endless: take what you need from it, don't spread it.
 - `engine.between` does the same over many series at once: see [Getting started](/getting-started#many-entries-at-once).
 
 ## Errors
 
-Invalid series throw a `PayruleError` from `compile`, with a message that names the field: `Invalid changes[0].payment: grace must be a non-negative integer, got -2`. That covers the shape too (a `changes` that isn't a list, a rule field PayRule doesn't have), so a series read from a database fails loudly instead of being half understood. For a form, or to check stored data without a try and catch, `engine.validate(series)` returns every problem as a list of those same messages (empty when `compile` would accept it; it also reports fields nothing reads, like a misspelt `canceled`, which `compile` lets through), and `validateRule(rule)` does the same for a rule alone.
+Invalid series throw a `PayruleError` from `compile`, with a message that names the field: `Invalid changes[0].payment: grace must be a non-negative integer, got -2`. That covers the shape too (a `changes` that isn't a list, a rule field PayRule doesn't have), so a series read from a database fails loudly instead of being half understood. For a form, or to check stored data without a try and catch, `engine.validate(series)` returns every problem as a list of those same messages (empty when `compile` would accept it; it also reports fields nothing reads, like a misspelt `canceled`, which `compile` lets through), and `validateRule(rule)` does the same for a rule alone. `engine.issues(series)` gives the same problems as records, `{ path: "changes[0].from", code: "before-start", message }`, for a form that shows each beside its field or words it in its own language.

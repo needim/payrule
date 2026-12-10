@@ -41,35 +41,103 @@ function distance(a: string, b: string): number {
 	return row[y.length] as number;
 }
 
+/** What kind of problem an issue is, for an app that words its own messages. */
+export type IssueCode =
+	/** Not the shape it has to be: an object, an array. */
+	| "shape"
+	/** A field nothing reads, usually a misspelling. */
+	| "unknown-field"
+	/** A calendar the engine doesn't have. */
+	| "unknown-calendar"
+	/** Not a date, or not one that exists. */
+	| "date"
+	/** A problem `validateRule` reports. */
+	| "rule"
+	/** A problem with a payment policy. */
+	| "payment"
+	/** A change that starts before the series does. */
+	| "before-start"
+	/** A shift that isn't a whole number of days. */
+	| "integer"
+	/** `cancelled` that isn't true or false. */
+	| "boolean"
+	/** Found only by compiling the whole series. */
+	| "compile";
+
+/** One problem of a series: where it is, what kind, and what to tell a person. */
+export interface SeriesIssue {
+	/** The field, as a path from the series: `"rule"`, `"changes[0].from"`; `""` is the series. */
+	path: string;
+	code: IssueCode;
+	/** The problem, without the path: `"interval must be a positive integer, got 0"`. */
+	message: string;
+}
+
+/** The message `compile` throws for an issue (several about one rule or policy are joined). */
+export function issueTexts(issues: readonly SeriesIssue[]): string[] {
+	const texts: string[] = [];
+	issues.forEach((issue, k) => {
+		const { path, code, message } = issue;
+		const before = issues[k - 1];
+		if (code === "rule" || code === "payment") {
+			// compile reports everything wrong with one rule, or one policy, in one message.
+			if (before?.path === path && before.code === code)
+				texts[texts.length - 1] += `; ${message}`;
+			else texts.push(`Invalid ${path}: ${message}`);
+		} else if (code === "unknown-calendar")
+			texts.push(message.replace(/^u/, "U"));
+		else if (code === "compile") texts.push(message);
+		else if (code === "before-start" || code === "integer")
+			texts.push(`${path} ${message}`);
+		else if (code === "unknown-field")
+			texts.push(
+				`Invalid ${path.replace(/\.?[^.]+$/, "") || "series"}: ${message}`,
+			);
+		else texts.push(`Invalid ${path || "series"}: ${message}`);
+	});
+	return texts;
+}
+
 /**
- * Every problem of a series, each as the message `compile` would throw for it, instead of
- * only the first. `compile` is tried last, for what only a full compile can find. It is
- * stricter than `compile` in one way: a field nothing reads is a problem here, since on
- * stored data it is usually a misspelling, while `compile` leaves such fields alone (an app's
- * own columns on a record pass through it).
+ * Every problem of a series, instead of only the first one `compile` throws on. `compile` is
+ * tried last, for what only a full compile can find. It is stricter than `compile` in one
+ * way: a field nothing reads is a problem here, since on stored data it is usually a
+ * misspelling, while `compile` leaves such fields alone (an app's own columns on a record
+ * pass through it).
  */
 export function seriesIssues<D, P>(
 	series: Series<D, P>,
 	adapter: DateAdapter<D>,
 	calendars: ReadonlyMap<string, BusinessCalendar>,
 	compile: () => unknown,
-): string[] {
-	if (series === null || typeof series !== "object")
-		return ["Invalid series: must be an object"];
-	const issues: string[] = [];
+): SeriesIssue[] {
+	const issues: SeriesIssue[] = [];
+	const add = (path: string, code: IssueCode, message: string) => {
+		issues.push({ path, code, message });
+	};
+	if (series === null || typeof series !== "object") {
+		add("", "shape", "must be an object");
+		return issues;
+	}
 	const calendar = series.calendar ?? "default";
 	if (!calendars.has(calendar))
-		issues.push(`Unknown calendar ${JSON.stringify(calendar)}`);
+		add(
+			"calendar",
+			"unknown-calendar",
+			`unknown calendar ${JSON.stringify(calendar)}`,
+		);
 
 	const date = (value: D, field: string): EpochDay | null => {
 		try {
 			const parts = adapter.toParts(value);
 			const { year, month, day } = parts ?? { year: 0, month: 0, day: 0 };
 			if (isValidCivil(year, month, day)) return toEpochDay(year, month, day);
-			issues.push(`Invalid ${field}: ${JSON.stringify(parts)}`);
+			add(field, "date", String(JSON.stringify(parts)));
 		} catch (error) {
-			issues.push(
-				`Invalid ${field}: ${error instanceof Error ? error.message : String(error)}`,
+			add(
+				field,
+				"date",
+				error instanceof Error ? error.message : String(error),
 			);
 		}
 		return null;
@@ -78,30 +146,30 @@ export function seriesIssues<D, P>(
 		value == null ? null : date(value, field);
 	const rule = (value: Rule<D> | null | undefined, field: string) => {
 		if (value == null) return;
-		const found = validateRule(value as Rule<unknown>);
-		if (found.length) issues.push(`Invalid ${field}: ${found.join("; ")}`);
+		for (const found of validateRule(value as Rule<unknown>))
+			add(field, "rule", found);
 		optional(value.until, `${field}.until`);
 	};
 	const policy = (value: unknown, field: string) => {
 		if (value == null) return;
-		const found = validatePolicy(value as never);
-		if (found.length) issues.push(`Invalid ${field}: ${found.join("; ")}`);
+		for (const found of validatePolicy(value as never))
+			add(field, "payment", found);
 	};
 	const patch = (value: unknown, field: string) => {
 		if (value != null && (typeof value !== "object" || Array.isArray(value)))
-			issues.push(`Invalid ${field}: must be an object`);
+			add(field, "shape", "must be an object");
 	};
 	/** The items of a list that are records, with their place in it. */
 	const records = <T>(value: unknown, field: string): [T, string][] => {
 		if (value == null) return [];
 		if (!Array.isArray(value)) {
-			issues.push(`Invalid ${field}: must be an array`);
+			add(field, "shape", "must be an array");
 			return [];
 		}
 		return (value as unknown[]).flatMap((item, k): [T, string][] => {
 			if (item !== null && typeof item === "object")
 				return [[item as T, `${field}[${k}]`]];
-			issues.push(`Invalid ${field}[${k}]: must be an object`);
+			add(`${field}[${k}]`, "shape", "must be an object");
 			return [];
 		});
 	};
@@ -111,8 +179,10 @@ export function seriesIssues<D, P>(
 		for (const key of Object.keys(record)) {
 			if (fields.includes(key)) continue;
 			const meant = fields.find((name) => distance(name, key) <= 2);
-			issues.push(
-				`Invalid ${field}: unknown field ${JSON.stringify(key)}${meant ? ` (did you mean ${meant}?)` : ""}`,
+			add(
+				field ? `${field}.${key}` : key,
+				"unknown-field",
+				`unknown field ${JSON.stringify(key)}${meant ? ` (did you mean ${meant}?)` : ""}`,
 			);
 		}
 	};
@@ -121,7 +191,7 @@ export function seriesIssues<D, P>(
 			known(value, POLICY_FIELDS, field);
 	};
 
-	known(series, SERIES_FIELDS, "series");
+	known(series, SERIES_FIELDS, "");
 	policyFields(series.payment, "payment");
 	const start = date(series.start, "start");
 	optional(series.until, "until");
@@ -134,11 +204,11 @@ export function seriesIssues<D, P>(
 		policyFields(change.payment, `${field}.payment`);
 		const from = date(change.from, `${field}.from`);
 		if (from !== null && start !== null && from < start)
-			issues.push(`${field}.from is before the series start`);
+			add(`${field}.from`, "before-start", "is before the series start");
 		rule(change.rule, `${field}.rule`);
 		optional(change.start, `${field}.start`);
 		if (change.shift != null && !Number.isInteger(change.shift))
-			issues.push(`${field}.shift must be an integer`);
+			add(`${field}.shift`, "integer", "must be an integer");
 		policy(change.payment, `${field}.payment`);
 		patch(change.patch, `${field}.patch`);
 	}
@@ -151,7 +221,7 @@ export function seriesIssues<D, P>(
 		known(exception, EXCEPTION_FIELDS, field);
 		patch(exception.patch, `${field}.patch`);
 		if (exception.cancelled != null && typeof exception.cancelled !== "boolean")
-			issues.push(`Invalid ${field}.cancelled: must be true or false`);
+			add(`${field}.cancelled`, "boolean", "must be true or false");
 		date(exception.date, `${field}.date`);
 		optional(exception.moveTo, `${field}.moveTo`);
 		optional(exception.dueDate, `${field}.dueDate`);
@@ -162,7 +232,7 @@ export function seriesIssues<D, P>(
 			compile();
 		} catch (error) {
 			// compile throws PayruleErrors only: it wraps what a date type throws.
-			issues.push((error as Error).message);
+			add("", "compile", (error as Error).message);
 		}
 	}
 	return issues;

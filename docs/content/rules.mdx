@@ -119,6 +119,23 @@ const series: Series =
 
 In yearly rules, `setPosScope: "month"` applies `bySetPos` to each month instead of the year.
 
+## In words
+
+`describeRule` puts a rule in plain English, for a default label or a confirmation ("Change to: monthly on the 5th?"). Give it the series' start to name the day a rule takes from it. An app with its own languages words its rules itself.
+
+```ts twoslash
+import { describeRule } from "payrule";
+// ---cut---
+describeRule({ freq: "monthly", byDayType: "businessDay", bySetPos: [-1] });
+// "Monthly on the last business day"
+
+describeRule({ freq: "monthly" }, { start: "2026-01-31" });
+// "Monthly on the 31st (the last day in shorter months)"
+
+describeRule({ freq: "weekly", interval: 2, byWeekday: ["MO", "TH"], count: 10 });
+// "Every 2 weeks on Monday and Thursday, 10 times"
+```
+
 ## RRULE text
 
 A rule can be read from and written as iCalendar text, for imports from a calendar or a bank and for export:
