@@ -37,8 +37,8 @@ Calendars solved this long ago. Your weekly meeting isn't stored as a row per Mo
 So PayRule stores what the person said, and nothing else:
 
 - the <Term mark="schedule">**rule**</Term> ("the last business day of each month", from a start date),
-- the <Term mark="schedule">**changes**</Term> ("from 30 April on, 220.000"), each one a segment of the timeline,
-- the <Term mark="edited">**exceptions**</Term> ("the payment due 27 February: 300.000", "the one due 30 June: <Term mark="moved">moved to 3 July</Term>"), keyed by the date the rule gave that payment,
+- the <Term mark="schedule">**changes**</Term> ("from 30 April on, 220,000"), each one a segment of the timeline,
+- the <Term mark="edited">**exceptions**</Term> ("the payment due 27 February: 300,000", "the one due 30 June: <Term mark="moved">moved to 3 July</Term>"), keyed by the date the rule gave that payment,
 - and an optional **`until`**.
 
 Occurrences are computed from that when they are asked for, for any range. An entry with no end is just a series without `until`.

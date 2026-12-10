@@ -10,7 +10,6 @@ import { MARK_LABEL, rowMarks } from "../marks";
 import {
 	buildRows,
 	formatIndex,
-	formatMoney,
 	indexWidth,
 	type Row,
 	TR_HOLIDAYS,
@@ -30,6 +29,54 @@ export function HoverOrTap({ capital = false }: { capital?: boolean }) {
 				{capital ? "Tap" : "tap"}
 			</span>
 		</>
+	);
+}
+
+/** Amounts as plain numbers with a comma per thousand, the way the docs' prose writes them. */
+const amountText = (amount: number) =>
+	new Intl.NumberFormat("en-US").format(amount);
+
+const WEEKDAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+
+/**
+ * The calendar an example was computed with, so its dates can be reproduced: the days off and
+ * the holidays near the dates shown, as the options to pass to `createEngine`.
+ */
+function CalendarUsed({
+	weekendDays,
+	holidays,
+	dates,
+}: {
+	weekendDays: number[];
+	holidays: boolean;
+	dates: string[];
+}) {
+	const sorted = [...dates].sort();
+	const shift = (iso: string, days: number) => {
+		const date = new Date(`${iso}T00:00:00Z`);
+		date.setUTCDate(date.getUTCDate() + days);
+		return date.toISOString().slice(0, 10);
+	};
+	const from = shift(sorted[0] ?? "", -10);
+	const to = shift(sorted.at(-1) ?? "", 10);
+	const near = holidays
+		? TR_HOLIDAYS.filter((h) => h.date >= from && h.date <= to)
+		: [];
+	const off = weekendDays.map((d) => WEEKDAY_NAMES[d - 1]).join(" and ");
+	return (
+		<details className="example-calendar">
+			<summary>
+				Calendar: {off} off
+				{holidays
+					? `, Turkish public holidays (${near.length} near these dates)`
+					: ""}
+			</summary>
+			<code>
+				{`{ weekendDays: [${weekendDays.join(", ")}], holidays: [${near
+					.map((h) => `"${h.date}"`)
+					.join(", ")}] }`}
+			</code>
+		</details>
 	);
 }
 
@@ -111,7 +158,7 @@ export function Example({
 				) : (
 					<span className={amountSetAt(row) ? "amount changed" : "amount"}>
 						{row.data.type === "expense" ? "−" : "+"}
-						{formatMoney(row.data.amount)}
+						{amountText(row.data.amount)}
 					</span>
 				)}
 			</td>
@@ -218,10 +265,15 @@ export function Example({
 			</table>
 			<figcaption>
 				{caption ?? "Computed by PayRule as this page loads."}{" "}
-				{holidays
-					? "Saturday and Sunday off, Turkish public holidays."
-					: "Saturday and Sunday off."}{" "}
 				<HoverOrTap capital /> a highlighted date for how it was derived.
+				<CalendarUsed
+					weekendDays={weekendDays}
+					holidays={holidays}
+					dates={result.rows.flatMap((row) => [
+						row.original,
+						row.occurrence?.dueDate ?? row.original,
+					])}
+				/>
 			</figcaption>
 		</figure>
 	);
@@ -343,7 +395,7 @@ export function Household({
 			<table className="example-table household">
 				<thead>
 					<tr>
-						<th scope="col">Paid on</th>
+						<th scope="col">Due on</th>
 						<th scope="col">Record</th>
 						<th scope="col" className="example-amount">
 							Amount
@@ -424,19 +476,19 @@ export function Household({
 									{amountSet ? (
 										<DateCard
 											avatar={record.avatar}
-											title={`${record.name} · ${formatMoney(row.data.amount)} on ${formatDate(paid)}`}
+											title={`${record.name} · ${amountText(row.data.amount)} on ${formatDate(paid)}`}
 											explain={() => amountSteps(record, row)}
 											trigger={
 												<span className="has-card amount changed" tabIndex={0}>
 													{row.data.type === "expense" ? "−" : "+"}
-													{formatMoney(row.data.amount)}
+													{amountText(row.data.amount)}
 												</span>
 											}
 										/>
 									) : (
 										<span className="amount">
 											{row.data.type === "expense" ? "−" : "+"}
-											{formatMoney(row.data.amount)}
+											{amountText(row.data.amount)}
 										</span>
 									)}
 								</td>
@@ -447,14 +499,19 @@ export function Household({
 				<tfoot>
 					<tr>
 						<td colSpan={2}>{who === "all" ? "Total" : `Total · ${who}`}</td>
-						<td className="example-amount">+{formatMoney(total)}</td>
+						<td className="example-amount">+{amountText(total)}</td>
 					</tr>
 				</tfoot>
 			</table>
 			<figcaption>
-				{caption ?? "Computed by PayRule as this page loads."} Saturday and
-				Sunday off, Turkish public holidays. <HoverOrTap capital /> a
-				highlighted date or amount for how it was derived.
+				{caption ?? "Computed by PayRule as this page loads."}{" "}
+				<HoverOrTap capital /> a highlighted date or amount for how it was
+				derived.
+				<CalendarUsed
+					weekendDays={weekendDays}
+					holidays
+					dates={lines.flatMap(({ row, paid }) => [row.original, paid])}
+				/>
 			</figcaption>
 		</figure>
 	);
@@ -471,7 +528,7 @@ function amountSteps(record: HouseholdRecord, row: Row): Derivation[] {
 		{
 			label: "Record",
 			date: record.series.start,
-			why: `${formatMoney(record.amount)}, the record's`,
+			why: `${amountText(record.amount)}, the record's`,
 		},
 	];
 	for (const change of record.series.changes ?? []) {
@@ -480,7 +537,7 @@ function amountSteps(record: HouseholdRecord, row: Row): Derivation[] {
 		steps.push({
 			label: "Changed",
 			date: change.from,
-			why: `${formatMoney(change.patch.amount)} from here on${because(change.patch)}`,
+			why: `${amountText(change.patch.amount)} from here on${because(change.patch)}`,
 		});
 	}
 	const own = record.series.exceptions?.find((e) => e.date === row.original);
@@ -488,7 +545,7 @@ function amountSteps(record: HouseholdRecord, row: Row): Derivation[] {
 		steps.push({
 			label: "Edited",
 			date: row.original,
-			why: `${formatMoney(own.patch.amount)}, this payment only${because(own.patch)}`,
+			why: `${amountText(own.patch.amount)}, this payment only${because(own.patch)}`,
 		});
 	return steps;
 }

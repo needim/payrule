@@ -22,7 +22,7 @@
 
 ---
 
-PayRule turns **"rent on the 1st"**, **"salary on the last business day, paid the next business day"** or **"gym every other Monday and Thursday"** into dated occurrences, with due dates and every edit a person makes along the way: one occurrence ("this month it was 1,250"), this one and every later one ("from now on it's 1,100", "from now on on the 5th"), skipped and moved payments, ending a series.
+PayRule turns **"rent on the 1st"**, **"salary on the last business day, paid the next business day"** or **"gym every other Monday and Thursday"** into dated occurrences, with due dates and every edit a person makes along the way: one occurrence ("this month it was 1,250"), this one and every later one ("from now on it's 1,100", "from now on on the 5th"), cancelled and moved payments, ending a series.
 
 It works like a repeating event in your calendar: one iCalendar-style rule and its edits are stored, **never the occurrences**. That's what makes entries with no end, and the edits people make to them, easy.
 
@@ -126,7 +126,7 @@ const rent = engine.compile({
 	rule: { freq: "monthly" },
 	payment: { roll: "following" },
 	changes: [{ from: "2024-03-01", patch: { amount: 1100 } }], // from March on
-	exceptions: [{ date: "2024-05-01", cancelled: true }], // May skipped
+	exceptions: [{ date: "2024-05-01", cancelled: true }], // May cancelled
 });
 
 rent.between("2024-01-01", "2024-06-30");
@@ -204,7 +204,7 @@ interface Series<D, P> {
 | Edit                             | How                                                                                  |
 | -------------------------------- | ------------------------------------------------------------------------------------ |
 | Change one occurrence            | `exceptions: [{ date: "2024-04-01", patch: { amount: 1250 } }]`                      |
-| Skip one                         | `exceptions: [{ date: "2024-04-01", cancelled: true }]`                              |
+| Cancel one                       | `exceptions: [{ date: "2024-04-01", cancelled: true }]`                              |
 | Move one                         | `exceptions: [{ date: "2024-04-01", moveTo: "2024-04-03" }]`                         |
 | Set one due date exactly         | `exceptions: [{ date: "2024-04-01", dueDate: "2024-04-01" }]`                        |
 | Change data from here on         | `changes: [{ from: "2024-04-01", patch: { amount: 1100 } }]`                         |
@@ -232,10 +232,14 @@ const stale = (updated.exceptions ?? []).filter(
 );
 
 for (const e of stale) {
-	const after = compiled.next(e.date, { inclusive: true })?.originalDate;
-	const before = compiled.previous(e.date)?.originalDate;
-	// The dates the rule gives now around the lost one: ask the user, carry the edit
-	// over to the one that replaces it, or drop it.
+	// The dates the rule gives now around the lost one, cancelled ones included.
+	const after = compiled.originals(e.date).next().value;
+	let before: string | undefined;
+	for (const original of compiled.originals()) {
+		if (original >= e.date) break;
+		before = original;
+	}
+	// Ask the user, carry the edit over to the one that replaces it, or drop it.
 }
 ```
 

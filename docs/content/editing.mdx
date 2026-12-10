@@ -33,7 +33,7 @@ interface Series<D, P> {
 | Edit                             | How                                                                                  |
 | -------------------------------- | ------------------------------------------------------------------------------------ |
 | <Term mark="edited">Change one occurrence</Term> | `exceptions: [{ date: "2024-04-01", patch: { amount: 1250 } }]`                      |
-| <Term mark="cancelled">Skip one</Term> | `exceptions: [{ date: "2024-04-01", cancelled: true }]`                              |
+| <Term mark="cancelled">Cancel one</Term>| `exceptions: [{ date: "2024-04-01", cancelled: true }]`                              |
 | <Term mark="moved">Move one</Term> | `exceptions: [{ date: "2024-04-01", moveTo: "2024-04-03" }]`                         |
 | <Term mark="moved">Set one due date exactly</Term> | `exceptions: [{ date: "2024-04-01", dueDate: "2024-04-01" }]`                        |
 | <Term mark="edited">Change data from here on</Term> | `changes: [{ from: "2024-04-01", patch: { amount: 1100 } }]`                         |
@@ -161,10 +161,14 @@ const stale = (updated.exceptions ?? []).filter(
 );
 
 for (const e of stale) {
-	const after = compiled.next(e.date, { inclusive: true })?.originalDate;
-	const before = compiled.previous(e.date)?.originalDate;
-	// The dates the rule gives now around the lost one: ask the user, carry the edit
-	// over to the one that replaces it, or drop it.
+	// The dates the rule gives now around the lost one, cancelled ones included.
+	const after = compiled.originals(e.date).next().value;
+	let before: string | undefined;
+	for (const original of compiled.originals()) {
+		if (original >= e.date) break;
+		before = original;
+	}
+	// Ask the user, carry the edit over to the one that replaces it, or drop it.
 }
 ```
 

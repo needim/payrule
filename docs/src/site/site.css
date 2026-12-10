@@ -1026,6 +1026,29 @@ button.code-copy {
 	letter-spacing: -0.014em;
 }
 
+/* The calendar an example used, folded under its caption: the options to reproduce it. */
+.example-calendar {
+	margin-top: 6px;
+}
+
+.example-calendar summary {
+	cursor: pointer;
+	color: var(--muted-foreground);
+}
+
+.example-calendar summary:hover {
+	color: var(--foreground);
+}
+
+.prose .example-calendar code {
+	display: block;
+	margin-top: 6px;
+	padding: 8px 10px;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	font-size: 12px;
+}
+
 .example-error {
 	padding: 12px 16px;
 	border: 1px dashed #5a2a2a;

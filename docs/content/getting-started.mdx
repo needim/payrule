@@ -28,7 +28,7 @@ An engine holds the date type (ISO strings unless you pass an [adapter](/date-li
 
 ```ts twoslash
 import { createEngine } from "payrule";
-// ---cut---
+
 const engine = createEngine({
 	calendars: {
 		default: { weekendDays: [6, 7], holidays: ["2026-01-01", "2026-05-01"] },
@@ -38,7 +38,7 @@ const engine = createEngine({
 
 ## Compile a series
 
-A series is one schedule and everything a person did to it. This one is rent on the 1st, due the next business day when the 1st isn't one, <Term mark="edited">1,100 from March on</Term>, and <Term mark="cancelled">May skipped</Term>.
+A series is one schedule and everything a person did to it. This one is rent on the 1st, due the next business day when the 1st isn't one, <Term mark="edited">1,100 from March on</Term>, and <Term mark="cancelled">May cancelled</Term>.
 
 ```ts twoslash
 import { createEngine } from "payrule";
@@ -49,7 +49,7 @@ const rent = engine.compile({
 	rule: { freq: "monthly" },
 	payment: { roll: "following" },
 	changes: [{ from: "2026-03-01", patch: { amount: 1100 } }], // from March on
-	exceptions: [{ date: "2026-05-01", cancelled: true }], // May skipped
+	exceptions: [{ date: "2026-05-01", cancelled: true }], // May cancelled
 });
 ```
 
@@ -87,9 +87,11 @@ Every occurrence carries three dates. Edits are keyed by the first, so they stay
 `patch` carries the data the changes and exceptions set. Merge it into your own record:
 
 ```ts twoslash
-import { type CompiledSeries, mergePatch } from "payrule";
+import type { CompiledSeries } from "payrule";
 declare const rent: CompiledSeries<string, { amount: number }>;
 // ---cut---
+import { mergePatch } from "payrule";
+
 const entry = { label: "Rent", amount: 1000 };
 const [march] = rent.between("2026-03-01", "2026-03-31");
 mergePatch(entry, march?.patch); // { label: "Rent", amount: 1100 }
