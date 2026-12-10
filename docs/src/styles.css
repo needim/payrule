@@ -1942,6 +1942,21 @@ tr.divider > td:first-child::after {
 	color: var(--amber);
 }
 
+/* A due date under its date, for the phone, where the Due column is hidden. */
+.due-under {
+	display: none;
+	margin-top: 2px;
+	color: var(--amber);
+	font-family: var(--font-mono);
+	font-size: 11.5px;
+	letter-spacing: -0.014em;
+	white-space: nowrap;
+}
+
+tr.cancelled .due-under {
+	display: none;
+}
+
 .amount.changed {
 	color: var(--violet);
 }
@@ -2222,6 +2237,9 @@ tr.divider .from {
 	}
 	.col-due {
 		width: 0;
+	}
+	.due-under {
+		display: block;
 	}
 	.cell-due {
 		max-width: 0;
@@ -2774,6 +2792,7 @@ tr.today-line td::before {
 	position: absolute;
 	top: -8px;
 	left: 8px; /* its text starts where the dates in this column start */
+	z-index: 1; /* over the band of a change that starts on the next row */
 	height: 14px;
 	margin: 0;
 	padding: 0 4px;

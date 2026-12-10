@@ -1637,6 +1637,13 @@ function OccurrenceTable({
 										) : (
 											<span className="date">{formatDate(date, true)}</span>
 										)}
+										{/* On a phone the Due column is hidden: a due date that isn't
+										    the date shows under it. */}
+										{occurrence && occurrence.dueDate !== occurrence.date && (
+											<span className="due-under">
+												due {formatDate(occurrence.dueDate)}
+											</span>
+										)}
 									</td>
 									<td className="cell-due">
 										{occurrence ? (
