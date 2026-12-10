@@ -206,9 +206,16 @@ export function describeRule(
 			  (rule.freq === "monthly" || rule.freq === "yearly")
 			? [startDay]
 			: [];
+	// The months the day is looked for in: the named ones, those a monthly rule reaches from
+	// its start (every 12 months from January is always January), or any; February is the
+	// shortest.
+	const reached = months.length
+		? months
+		: rule.freq === "monthly" && startMonth !== null
+			? MONTHS.map((_, k) => ((startMonth - 1 + k * every) % 12) + 1)
+			: [2];
 	const shortest = Math.min(
-		// Any month: February is the shortest.
-		...(months.length ? months : [2]).map((month) =>
+		...reached.map((month) =>
 			month === 2 ? 28 : [4, 6, 9, 11].includes(month) ? 30 : 31,
 		),
 	);

@@ -358,6 +358,87 @@ describe("diff", () => {
 		expect(moves(year(rent, into).changed)).toEqual(["2027-01-15>2026-12-30"]);
 	});
 
+	it("pairs across the edge of the range", () => {
+		const later = engine.rescheduleFrom(rent, "2026-06-15", {
+			freq: "monthly",
+			byMonthDay: [28],
+		});
+		// 15 June became 28 June, outside this range: changed, not removed.
+		const early = engine.diff(rent, later, "2026-06-01", "2026-06-20");
+		expect(moves(early.changed)).toEqual(["2026-06-15>2026-06-28"]);
+		expect([early.added, early.removed]).toEqual([[], []]);
+		// And 28 June came from 15 June, before this one: not added.
+		const late = engine.diff(rent, later, "2026-06-20", "2026-07-20");
+		expect(moves(late.changed)).toEqual([
+			"2026-06-15>2026-06-28",
+			"2026-07-15>2026-07-28",
+		]);
+		expect([late.added, late.removed]).toEqual([[], []]);
+	});
+
+	it("of two new dates as near, an old one takes the later", () => {
+		const end = engine.rescheduleFrom(rent, "2026-06-15", {
+			freq: "monthly",
+			byMonthDay: [30],
+		});
+		expect(moves(year(rent, end).changed).slice(0, 3)).toEqual([
+			"2026-06-15>2026-06-30",
+			"2026-07-15>2026-07-30",
+			"2026-08-15>2026-08-30",
+		]);
+	});
+
+	it("a range gives what a wider one gives for its days", () => {
+		const rule = fc.constantFrom<Rule>(
+			{ freq: "monthly" },
+			{ freq: "monthly", byMonthDay: [1] },
+			{ freq: "monthly", byMonthDay: [30] },
+			{ freq: "monthly", byMonthDay: [-1], interval: 2 },
+			{ freq: "weekly" },
+			{ freq: "weekly", interval: 2, byWeekday: ["MO", "FR"] },
+			{ freq: "daily", interval: 10 },
+			{ freq: "yearly", byMonth: [3, 9] },
+		);
+		const day = fc.integer({ min: 0, max: 400 });
+		const iso = (n: number) =>
+			new Date(Date.UTC(2026, 0, 1) + n * 86_400_000)
+				.toISOString()
+				.slice(0, 10);
+		fc.assert(
+			fc.property(
+				rule,
+				rule,
+				day,
+				day,
+				day,
+				fc.option(day),
+				(one, two, changeAt, a, b, movedTo) => {
+					const before: Series = { start: "2026-01-15", rule: one };
+					let after: Series = {
+						...before,
+						changes: [{ from: iso(20 + changeAt), rule: two }],
+					};
+					const second = engine.compile(after).next(iso(a));
+					if (second && movedTo !== null)
+						after = engine.editOccurrence(after, second.originalDate, {
+							moveTo: iso(movedTo),
+						});
+					const [from, to] = [iso(Math.min(a, b)), iso(Math.max(a, b))];
+					const within = (o: { date: string }) =>
+						o.date >= from && o.date <= to;
+					const wide = engine.diff(before, after, "2025-06-01", "2028-06-01");
+					const narrow = engine.diff(before, after, from, to);
+					expect(narrow.added).toEqual(wide.added.filter(within));
+					expect(narrow.removed).toEqual(wide.removed.filter(within));
+					expect(narrow.changed).toEqual(
+						wide.changed.filter((c) => within(c.before) || within(c.after)),
+					);
+				},
+			),
+			{ numRuns: 200 },
+		);
+	});
+
 	it("a schedule too different to pair is removed and added", () => {
 		const yearly: Series<string, Bill> = {
 			...rent,
@@ -627,6 +708,13 @@ describe("describeRule", () => {
 		expect(describeRule({ freq: "daily" }, { start: "2026-01-31" })).toBe(
 			"Daily",
 		);
+		// Every 12 months from January is always January.
+		expect(
+			describeRule({ freq: "monthly", interval: 12 }, { start: "2026-01-31" }),
+		).toBe("Every 12 months on the 31st");
+		expect(
+			describeRule({ freq: "monthly", interval: 6 }, { start: "2026-08-31" }),
+		).toBe("Every 6 months on the 31st (or the month's last day)");
 	});
 
 	it("refuses a rule that isn't one", () => {
