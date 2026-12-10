@@ -1517,8 +1517,8 @@ function OccurrenceTable({
 							<Fragment key={row.original}>
 								{row === firstUpcoming && (
 									<tr className="today-line">
-										<td className="n" />
-										<td colSpan={4}>
+										{/* On the line, where the row numbers start. */}
+										<td className="n">
 											<Tooltip>
 												<TooltipTrigger
 													className="today-chip"
@@ -1542,6 +1542,7 @@ function OccurrenceTable({
 												</TooltipContent>
 											</Tooltip>
 										</td>
+										<td colSpan={4} />
 									</tr>
 								)}
 								{row.changeStarts.map(({ change, index, empty }) => (

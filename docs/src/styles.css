@@ -2799,7 +2799,7 @@ tr.today-line td::before {
 .today-chip {
 	position: absolute;
 	top: -8px;
-	left: 8px; /* its text starts where the dates in this column start */
+	left: 12px; /* its text starts where the row numbers start (the cell's 16px padding) */
 	z-index: 1; /* over the band of a change that starts on the next row */
 	height: 14px;
 	margin: 0;
