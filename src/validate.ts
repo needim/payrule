@@ -4,9 +4,49 @@ import { type EpochDay, isValidCivil, toEpochDay } from "./calendar";
 import { type Rule, validateRule } from "./rule";
 import type { Series } from "./series";
 
+const SERIES_FIELDS = [
+	"start",
+	"rule",
+	"payment",
+	"calendar",
+	"until",
+	"changes",
+	"exceptions",
+];
+const CHANGE_FIELDS = ["from", "rule", "start", "shift", "payment", "patch"];
+const EXCEPTION_FIELDS = ["date", "cancelled", "moveTo", "dueDate", "patch"];
+const POLICY_FIELDS = ["grace", "graceUnit", "roll"];
+
+/** How many single-letter edits apart two names are, case aside. */
+function distance(a: string, b: string): number {
+	const x = a.toLowerCase();
+	const y = b.toLowerCase();
+	// One row of the edit-distance table at a time.
+	let row = Array.from({ length: y.length + 1 }, (_, k) => k);
+	for (let i = 1; i <= x.length; i++) {
+		const next = [i];
+		for (let j = 1; j <= y.length; j++) {
+			const substitute =
+				(row[j - 1] as number) + (x[i - 1] === y[j - 1] ? 0 : 1);
+			next.push(
+				Math.min(
+					(row[j] as number) + 1,
+					(next[j - 1] as number) + 1,
+					substitute,
+				),
+			);
+		}
+		row = next;
+	}
+	return row[y.length] as number;
+}
+
 /**
  * Every problem of a series, each as the message `compile` would throw for it, instead of
- * only the first. `compile` is tried last, for what only a full compile can find.
+ * only the first. `compile` is tried last, for what only a full compile can find. It is
+ * stricter than `compile` in one way: a field nothing reads is a problem here, since on
+ * stored data it is usually a misspelling, while `compile` leaves such fields alone (an app's
+ * own columns on a record pass through it).
  */
 export function seriesIssues<D, P>(
 	series: Series<D, P>,
@@ -40,7 +80,7 @@ export function seriesIssues<D, P>(
 		if (value == null) return;
 		const found = validateRule(value as Rule<unknown>);
 		if (found.length) issues.push(`Invalid ${field}: ${found.join("; ")}`);
-		else optional(value.until, `${field}.until`);
+		optional(value.until, `${field}.until`);
 	};
 	const policy = (value: unknown, field: string) => {
 		if (value == null) return;
@@ -66,6 +106,23 @@ export function seriesIssues<D, P>(
 		});
 	};
 
+	/** Fields nothing reads: a misspelt one (`canceled`) would be ignored without a word. */
+	const known = (record: object, fields: readonly string[], field: string) => {
+		for (const key of Object.keys(record)) {
+			if (fields.includes(key)) continue;
+			const meant = fields.find((name) => distance(name, key) <= 2);
+			issues.push(
+				`Invalid ${field}: unknown field ${JSON.stringify(key)}${meant ? ` (did you mean ${meant}?)` : ""}`,
+			);
+		}
+	};
+	const policyFields = (value: unknown, field: string) => {
+		if (value !== null && typeof value === "object" && !Array.isArray(value))
+			known(value, POLICY_FIELDS, field);
+	};
+
+	known(series, SERIES_FIELDS, "series");
+	policyFields(series.payment, "payment");
 	const start = date(series.start, "start");
 	optional(series.until, "until");
 	rule(series.rule, "rule");
@@ -73,6 +130,8 @@ export function seriesIssues<D, P>(
 
 	type AnyChange = NonNullable<Series<D, P>["changes"]>[number];
 	for (const [change, field] of records<AnyChange>(series.changes, "changes")) {
+		known(change, CHANGE_FIELDS, field);
+		policyFields(change.payment, `${field}.payment`);
 		const from = date(change.from, `${field}.from`);
 		if (from !== null && start !== null && from < start)
 			issues.push(`${field}.from is before the series start`);
@@ -89,6 +148,7 @@ export function seriesIssues<D, P>(
 		series.exceptions,
 		"exceptions",
 	)) {
+		known(exception, EXCEPTION_FIELDS, field);
 		patch(exception.patch, `${field}.patch`);
 		if (exception.cancelled != null && typeof exception.cancelled !== "boolean")
 			issues.push(`Invalid ${field}.cancelled: must be true or false`);

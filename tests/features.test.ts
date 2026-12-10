@@ -232,6 +232,39 @@ describe("validate", () => {
 		expect(() => engine.compile(bad as never)).toThrow(PayruleError);
 	});
 
+	it("reports fields nothing reads, which compile lets through", () => {
+		const typos = {
+			start: "2026-01-01",
+			rule: { freq: "monthly" },
+			unitl: "2026-02-01",
+			id: 7,
+			payment: { rol: "following" },
+			exceptions: [{ date: "2026-02-01", canceled: true, moveto: "x" }],
+			changes: [
+				{ from: "2026-03-01", rules: null, payment: { grace: 1, days: 2 } },
+			],
+		};
+		expect(issues(typos)).toEqual([
+			'Invalid series: unknown field "unitl" (did you mean until?)',
+			'Invalid series: unknown field "id"',
+			'Invalid payment: unknown field "rol" (did you mean roll?)',
+			'Invalid changes[0]: unknown field "rules" (did you mean rule?)',
+			'Invalid changes[0].payment: unknown field "days"',
+			'Invalid exceptions[0]: unknown field "canceled" (did you mean cancelled?)',
+			'Invalid exceptions[0]: unknown field "moveto" (did you mean moveTo?)',
+		]);
+		expect(() => engine.compile(typos as never)).not.toThrow();
+	});
+
+	it("checks a rule's end even when the rule has other problems", () => {
+		expect(
+			issues({
+				start: "2026-01-01",
+				rule: { freq: "monthly", interval: 0, until: "2026-02-30" },
+			}),
+		).toHaveLength(2);
+	});
+
 	it("names lists that aren't lists, and a change before the start", () => {
 		expect(
 			issues({ start: "2026-01-01", changes: {}, exceptions: "x" }),
@@ -399,6 +432,9 @@ describe("RRULE", () => {
 			],
 			["FREQ=MONTHLY;SKIP=SIDEWAYS", "Invalid SKIP in RRULE: SIDEWAYS"],
 			["FREQ=MONTHLY;UNTIL=tomorrow", "Invalid UNTIL in RRULE: TOMORROW"],
+			["FREQ=MONTHLY;UNTIL=20261340", "Invalid UNTIL in RRULE: 20261340"],
+			["FREQ=MONTHLY;COUNT=2,12", "Invalid COUNT in RRULE: 2,12"],
+			["FREQ=MONTHLY;INTERVAL=2,3", "Invalid INTERVAL in RRULE: 2,3"],
 			["FREQ=MONTHLY;BYMONTHDAY=1,x", "Invalid BYMONTHDAY in RRULE: X"],
 			["FREQ=MONTHLY;INTERVAL", "Invalid RRULE part: INTERVAL"],
 			["FREQ=MONTHLY;COUNT=", "Invalid RRULE part: COUNT="],
@@ -440,9 +476,26 @@ describe("RRULE", () => {
 				until: "2030-12-31",
 				skip: "forward",
 			}),
-		).toBe(
-			"RSCALE=GREGORIAN;FREQ=YEARLY;BYMONTH=3;BYDAY=FR;BYSETPOS=-1;UNTIL=20301231;SKIP=FORWARD",
-		);
+		).toBe("FREQ=YEARLY;BYMONTH=3;BYDAY=FR;BYSETPOS=-1;UNTIL=20301231");
+	});
+
+	it("writes skip only where a day can be missing", () => {
+		const plain: Rule[] = [
+			{ freq: "weekly", byWeekday: ["FR"] },
+			{ freq: "daily" },
+			{ freq: "monthly", byMonthDay: [1, -28] },
+			{ freq: "monthly", byWeekday: ["1MO"] },
+		];
+		for (const rule of plain) expect(formatRRule(rule)).not.toContain("SKIP");
+		const needed: Rule[] = [
+			{ freq: "monthly" }, // the start's day: it can be the 31st
+			{ freq: "yearly" }, // or 29 February
+			{ freq: "daily", byMonthDay: [30] },
+			{ freq: "monthly", byMonthDay: [-29] },
+		];
+		for (const rule of needed)
+			expect(formatRRule(rule)).toMatch(/^RSCALE=GREGORIAN;.*;SKIP=BACKWARD$/);
+		expect(formatRRule({ freq: "monthly", skip: "omit" })).toBe("FREQ=MONTHLY");
 	});
 
 	it("refuses rules RRULE can't say", () => {
@@ -457,6 +510,9 @@ describe("RRULE", () => {
 		);
 		expect(() => formatRRule({ freq: "monthly", until: "soon" })).toThrow(
 			"Invalid until: soon",
+		);
+		expect(() => formatRRule({ freq: "monthly", until: "2026-02-30" })).toThrow(
+			"Invalid until: 2026-02-30",
 		);
 	});
 
@@ -484,5 +540,170 @@ describe("RRULE", () => {
 					.map((o) => o.date);
 			expect(dates(back)).toEqual(dates(rule));
 		}
+	});
+});
+
+describe("found in a fourth review", () => {
+	const dates = (series: Series<string, Bill>, from: string, to: string) =>
+		engine
+			.compile(series)
+			.between(from, to)
+			.map((o) => `${o.date}${o.patch?.amount ? `=${o.patch.amount}` : ""}`);
+	const on = (day: number): Rule => ({ freq: "monthly", byMonthDay: [day] });
+
+	it("rescheduling the same occurrence twice leaves one schedule and the count", () => {
+		const plan: Series<string, Bill> = {
+			start: "2026-01-15",
+			rule: { freq: "monthly", count: 6 },
+		};
+		const first = engine.rescheduleFrom(plan, "2026-04-15", on(10));
+		const second = engine.rescheduleFrom(first, "2026-04-10", on(5));
+		expect(second.changes).toEqual([
+			{ from: "2026-04-05", rule: { ...on(5), count: 3 }, start: "2026-04-10" },
+		]);
+		expect(dates(second, "2026-01-01", "2026-12-31")).toEqual([
+			"2026-01-15",
+			"2026-02-15",
+			"2026-03-15",
+			"2026-04-05",
+			"2026-05-05",
+			"2026-06-05",
+		]);
+	});
+
+	it("changes made for the occurrence start with it on its new day", () => {
+		let series: Series<string, Bill> = {
+			start: "2026-01-15",
+			rule: { freq: "monthly" },
+		};
+		series = engine.editFollowing(series, "2026-06-15", {
+			patch: { amount: 1100 },
+			payment: { grace: 3 },
+			shift: 0,
+		});
+		series = engine.rescheduleFrom(series, "2026-06-15", on(5));
+		expect(series.changes).toEqual([
+			{
+				from: "2026-06-05",
+				patch: { amount: 1100 },
+				payment: { grace: 3 },
+				shift: 0,
+				rule: on(5),
+				start: "2026-06-15",
+			},
+		]);
+		expect(dates(series, "2026-05-01", "2026-07-31")).toEqual([
+			"2026-05-15",
+			"2026-06-05=1100",
+			"2026-07-05=1100",
+		]);
+	});
+
+	it("a rule with an end keeps its end", () => {
+		const loan: Series<string, Bill> = {
+			start: "2026-01-15",
+			rule: { freq: "monthly", until: "2026-12-31" },
+		};
+		const moved = engine.rescheduleFrom(loan, "2026-07-15", on(5));
+		expect(moved.changes?.[0]?.rule).toEqual({ ...on(5), until: "2026-12-31" });
+		expect(dates(moved, "2026-11-01", "2027-03-31")).toEqual([
+			"2026-11-05",
+			"2026-12-05",
+		]);
+		const own = engine.rescheduleFrom(loan, "2026-07-15", {
+			...on(5),
+			count: 2,
+		});
+		expect(own.changes?.[0]?.rule).toEqual({ ...on(5), count: 2 });
+	});
+
+	it("reads changes by date, whatever order they are stored in", () => {
+		const series: Series<string, Bill> = {
+			start: "2026-01-01",
+			rule: { freq: "monthly" },
+			changes: [
+				{ from: "2026-04-01", rule: { freq: "monthly", count: 3 } },
+				{ from: "2026-02-01", rule: { freq: "monthly" } },
+			],
+		};
+		const moved = engine.rescheduleFrom(series, "2026-05-01", on(2));
+		expect(dates(moved, "2026-04-01", "2026-12-31")).toEqual([
+			"2026-04-01",
+			"2026-05-02",
+			"2026-06-02",
+		]);
+	});
+
+	it("a database's empty columns in a later record clear nothing", () => {
+		const date = "2026-04-01";
+		const rows = [
+			{ date, cancelled: true, moveTo: "2026-04-03", patch: { amount: 1250 } },
+			{ date, cancelled: null, moveTo: null, dueDate: null, patch: null },
+		];
+		expect(mergeException<string, Bill>(date, rows, {})).toEqual(rows[0]);
+		const changes = [
+			{
+				from: date,
+				shift: 5,
+				patch: { amount: 5 },
+				rule: { freq: "monthly" as const },
+			},
+			{ from: date, shift: null, patch: null, start: null },
+			{ from: date, rule: null },
+		];
+		expect(mergeChange<string, Bill>(date, changes, {})).toEqual({
+			from: date,
+			shift: 5,
+			patch: { amount: 5 },
+			rule: null,
+		});
+		// The edit itself still clears with null.
+		expect(
+			mergeException<string, Bill>(date, rows, { cancelled: null }),
+		).toEqual({
+			date,
+			moveTo: "2026-04-03",
+			patch: { amount: 1250 },
+		});
+	});
+
+	it("a row with columns of its own is still deleted when it says nothing", () => {
+		const row = { id: 7, date: "2026-03-01", patch: { paid: true } };
+		expect(
+			mergeException<string, Bill>("2026-03-01", row, { unset: ["paid"] }),
+		).toBeNull();
+		expect(
+			mergeChange<string, Bill>(
+				"2026-03-01",
+				{ id: 7, from: "2026-03-01", shift: 1 } as never,
+				{
+					shift: null,
+				},
+			),
+		).toBeNull();
+		expect(
+			mergeException<string, Bill>("2026-03-01", row, { cancelled: true }),
+		).toEqual({
+			...row,
+			cancelled: true,
+		});
+	});
+
+	it("a change can't start on the day an occurrence was moved to", () => {
+		let series: Series<string, Bill> = {
+			start: "2026-01-01",
+			rule: { freq: "monthly" },
+		};
+		series = engine.editOccurrence(series, "2026-06-01", {
+			moveTo: "2026-06-03",
+		});
+		expect(() =>
+			engine.editFollowing(series, "2026-06-03", { patch: { amount: 1100 } }),
+		).toThrow("pass its originalDate");
+		// Any other day is fine: a change needn't start on an occurrence.
+		expect(
+			engine.editFollowing(series, "2026-06-10", { patch: { amount: 1100 } })
+				.changes,
+		).toEqual([{ from: "2026-06-10", patch: { amount: 1100 } }]);
 	});
 });

@@ -1,3 +1,4 @@
+import { isValidCivil } from "./calendar";
 import { PayruleError } from "./errors";
 import {
 	type Frequency,
@@ -31,6 +32,14 @@ const integers = (value: string, part: string): number[] =>
 			: fail(`Invalid ${part} in RRULE: ${item}`);
 	});
 
+/** One integer, for the parts that take one. */
+const one = (value: string, part: string): number => {
+	const values = integers(value, part);
+	return values.length === 1
+		? (values[0] as number)
+		: fail(`Invalid ${part} in RRULE: ${value}`);
+};
+
 /**
  * Reads an iCalendar recurrence rule (RFC 5545 `RRULE`, with `SKIP` from RFC 7529) into a
  * `Rule` with ISO date strings. A leading `RRULE:` is allowed.
@@ -39,6 +48,10 @@ const integers = (value: string, part: string): number[] =>
  * out, so the rule gets `skip: "omit"` (PayRule's own default is `"backward"`). Parts PayRule
  * has no equivalent for (`BYYEARDAY`, `BYWEEKNO`, `BYHOUR`…, a week start other than Monday,
  * a frequency under a day) throw a `PayruleError` rather than being dropped.
+ *
+ * PayRule's rules are in days: an `UNTIL` with a time is read as its date. When the event's
+ * own time of day is later than that time, the last day is one too many; pass the date the
+ * last occurrence falls on if you know it.
  *
  * @example
  * ```ts
@@ -66,15 +79,19 @@ export function parseRRule(text: string): Rule<string> {
 					);
 				break;
 			case "INTERVAL":
-				rule.interval = integers(value, name)[0] as number;
+				rule.interval = one(value, name);
 				break;
 			case "COUNT":
-				rule.count = integers(value, name)[0] as number;
+				rule.count = one(value, name);
 				break;
 			case "UNTIL": {
 				const date = /^(\d{4})(\d{2})(\d{2})(T\d{6}Z?)?$/.exec(value);
-				if (!date) fail(`Invalid UNTIL in RRULE: ${value}`);
-				rule.until = `${date?.[1]}-${date?.[2]}-${date?.[3]}`;
+				if (
+					!date ||
+					!isValidCivil(Number(date[1]), Number(date[2]), Number(date[3]))
+				)
+					fail(`Invalid UNTIL in RRULE: ${value}`);
+				else rule.until = `${date[1]}-${date[2]}-${date[3]}`;
 				break;
 			}
 			case "BYDAY":
@@ -120,8 +137,10 @@ export function parseRRule(text: string): Rule<string> {
 
 /**
  * Writes a rule as an iCalendar `RRULE` value (without the `RRULE:` name), for a rule with
- * ISO date strings. `skip` other than `"omit"` is written with `RSCALE=GREGORIAN;SKIP=…`
- * (RFC 7529), PayRule's default `"backward"` included, so the text means what the rule does.
+ * ISO date strings. Where a day of the month can be missing (a day past the 28th, or no day
+ * given, which means the start's), `skip` other than `"omit"` is written with
+ * `RSCALE=GREGORIAN;SKIP=…` (RFC 7529), PayRule's default `"backward"` included, so the text
+ * means what the rule does. Elsewhere it is left out, and the text is plain RFC 5545.
  * `byDayType` and `setPosScope` have no RRULE form and throw a `PayruleError`.
  *
  * @example
@@ -139,12 +158,25 @@ export function formatRRule(rule: Rule<string>): string {
 		fail("byDayType has no RRULE form: it follows a business calendar");
 	if (rule.setPosScope === "month")
 		fail('setPosScope "month" has no RRULE form');
-	const skip = rule.skip ?? "backward";
+	// `skip` only says something when a day of the month can be missing: a day past the 28th,
+	// or the start's own day (no day given). Otherwise it is left out, and with it RSCALE,
+	// which a reader that doesn't know RFC 7529 has to refuse.
+	const canMiss =
+		rule.freq !== "weekly" &&
+		(rule.byMonthDay?.length
+			? rule.byMonthDay.some((day) => Math.abs(day) > 28)
+			: rule.freq !== "daily" && !rule.byWeekday?.length);
+	const skip = canMiss ? (rule.skip ?? "backward") : "omit";
 	const until =
-		rule.until == null
-			? null
-			: (/^(\d{4})-(\d{2})-(\d{2})/.exec(rule.until) ??
-				fail(`Invalid until: ${rule.until}`));
+		rule.until == null ? null : /^(\d{4})-(\d{2})-(\d{2})/.exec(rule.until);
+	if (
+		rule.until != null &&
+		!(
+			until &&
+			isValidCivil(Number(until[1]), Number(until[2]), Number(until[3]))
+		)
+	)
+		fail(`Invalid until: ${rule.until}`);
 	const list = (values: readonly (string | number)[] | null | undefined) =>
 		values?.length ? values.join(",") : null;
 	const parts: [string, string | number | null | undefined][] = [

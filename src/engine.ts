@@ -304,13 +304,15 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 		},
 
 		editFollowing(series, from, change) {
-			const day = toDay(from, "from");
-			if (day < toDay(series.start, "start"))
-				throw new PayruleError("from is before the series start");
-			const { same, others } = split(series.changes, (c) => c.from, day);
-			const next = mergeChange(copy(from), same, change);
-			if (next) others.push(next);
-			return { ...series, changes: byDay(others, (c) => c.from) };
+			// A change can start on any day, but not on the day an occurrence was moved or
+			// shifted to: that is an occurrence's `date` passed for its `originalDate`.
+			const compiled = compile(series);
+			if (
+				!compiled.isOriginal(from) &&
+				compiled.between(from, from, { includeCancelled: true }).length > 0
+			)
+				requireOriginal(compiled, from);
+			return writeChange(series, from, change);
 		},
 
 		endBefore(series, originalDate) {
@@ -359,9 +361,10 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 			requireOriginal(compiled, originalDate);
 
 			// The rule in effect, and where the next change of rule starts.
+			const changes = byDay([...(series.changes ?? [])], (c) => c.from);
 			let current = series.rule ?? null;
 			let nextRule = Number.POSITIVE_INFINITY;
-			for (const change of series.changes ?? []) {
+			for (const change of changes) {
 				if (change.rule === undefined) continue;
 				const from = toDay(change.from, "from");
 				if (from <= day) current = change.rule;
@@ -377,6 +380,9 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 				}
 				next = { ...rule, count: left };
 			}
+			// And a rule with an end keeps its end.
+			if (current?.until != null && rule.count == null && rule.until == null)
+				next = { ...rule, until: current.until };
 
 			// Where the new rule puts this occurrence: its first date in the occurrence's own
 			// period (anchored on the occurrence, so the phase of an interval holds), after
@@ -410,7 +416,17 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 			});
 			const from =
 				first !== null && toDay(first, "date") < day ? first : originalDate;
-			return engine.editFollowing(series, from, {
+			// Changes the new one steps over (after its start, up to the occurrence) were made
+			// for this occurrence on: they start with it now, their data, shift and payment
+			// policy kept and their rule replaced.
+			const fromDay = toDay(from, "from");
+			const stepped = changes.map((change) => {
+				const at = toDay(change.from, "from");
+				if (at <= fromDay || at > day) return change;
+				const { rule: _, start: __, ...kept } = change;
+				return { ...kept, from: copy(from) };
+			});
+			return writeChange({ ...series, changes: stepped }, from, {
 				rule: next,
 				...(from === originalDate ? {} : { start: copy(originalDate) }),
 			});
@@ -420,6 +436,21 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 
 	function iso(date: D): string {
 		return isoDateAdapter.fromParts(adapter.toParts(date));
+	}
+
+	/** A copy of `series` with a change merged into what is stored for `from`. */
+	function writeChange<P>(
+		series: Series<D, P>,
+		from: D,
+		change: ChangeEdit<D, P>,
+	): Series<D, P> {
+		const day = toDay(from, "from");
+		if (day < toDay(series.start, "start"))
+			throw new PayruleError("from is before the series start");
+		const { same, others } = split(series.changes, (c) => c.from, day);
+		const next = mergeChange(copy(from), same, change);
+		if (next) others.push(next);
+		return { ...series, changes: byDay(others, (c) => c.from) };
 	}
 
 	/** A date of the caller's as one of the engine's own, so a mutable one isn't shared. */

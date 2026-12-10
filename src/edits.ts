@@ -48,6 +48,28 @@ function merge<T extends { patch?: unknown }>(
 	return result as T;
 }
 
+/**
+ * `current` with one stored record read over it, the way `compile` reads several records for
+ * one date: a field that is `null` or missing in the later record leaves the earlier one's
+ * (a database's empty column isn't an instruction to clear), except where `null` is a value.
+ */
+function fold<T extends { patch?: unknown }>(
+	current: T,
+	record: object,
+	nullIsValue: readonly string[] = [],
+): T {
+	const set = Object.entries(record).filter(
+		([key, value]) => value != null || nullIsValue.includes(key),
+	);
+	return merge(current, Object.fromEntries(set), nullIsValue);
+}
+
+const EXCEPTION_FIELDS = ["cancelled", "moveTo", "dueDate", "patch"];
+const CHANGE_FIELDS = ["rule", "start", "shift", "payment", "patch"];
+/** Whether a record still says anything: columns of the app's own (an id) don't count. */
+const says = (record: object, fields: readonly string[]) =>
+	Object.keys(record).some((key) => fields.includes(key));
+
 /** Takes the `unset` fields out of the patch, and the patch out when nothing is left in it. */
 function tidy<T extends { patch?: unknown }>(
 	record: T,
@@ -79,13 +101,13 @@ export function mergeException<D = string, P = Record<string, unknown>>(
 	edit: OccurrenceEdit<D, P>,
 ): Exception<D, P> | null {
 	const folded = list(stored).reduce(
-		(current, record) => merge(current, record),
+		(current, record) => fold(current, record),
 		{ date } as Exception<D, P>,
 	);
 	const next = tidy(merge(folded, edit), edit.unset);
 	next.date = date;
 	if (!next.cancelled) delete next.cancelled;
-	return Object.keys(next).length > 1 ? next : null;
+	return says(next, EXCEPTION_FIELDS) ? next : null;
 }
 
 /**
@@ -104,18 +126,20 @@ export function mergeChange<D = string, P = Record<string, unknown>>(
 	stored: Change<D, P> | readonly Change<D, P>[] | null | undefined,
 	change: ChangeEdit<D, P>,
 ): Change<D, P> | null {
-	const folded = [...list(stored), change as Change<D, P>].reduce(
-		(current, record) => {
-			// A new rule without a start of its own is anchored on `from` again.
-			const base =
-				record.rule !== undefined && record.start == null
-					? merge(current, { start: null })
-					: current;
-			return merge(base, record, ["rule", "payment"]);
-		},
+	const VALUES = ["rule", "payment"]; // null is a pause, and no policy
+	// A new rule without a start of its own is anchored on `from` again.
+	const anchored = <T extends object>(current: Change<D, P>, record: T) =>
+		"rule" in record &&
+		record.rule !== undefined &&
+		(record as { start?: unknown }).start == null
+			? merge(current, { start: null })
+			: current;
+	const before = list(stored).reduce(
+		(current, record) => fold(anchored(current, record), record, VALUES),
 		{ from } as Change<D, P>,
 	);
+	const folded = merge(anchored(before, change), change, VALUES);
 	const next = tidy(folded, change.unset);
 	next.from = from;
-	return Object.keys(next).length > 1 ? next : null;
+	return says(next, CHANGE_FIELDS) ? next : null;
 }
