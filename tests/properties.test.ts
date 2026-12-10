@@ -56,7 +56,10 @@ const rule: fc.Arbitrary<Rule> = fc
 		const cleaned: Rule = { ...r };
 		if (r.freq === "weekly") delete cleaned.byMonthDay;
 		// Keep daily rules from being too sparse to test quickly.
-		if (r.freq === "daily") delete cleaned.byMonthDay;
+		if (r.freq === "daily") {
+			delete cleaned.byMonthDay;
+			delete cleaned.bySetPos; // positions need a period longer than a day
+		}
 		return cleaned;
 	});
 
@@ -117,6 +120,8 @@ describe("properties", () => {
 			fc.property(series, (s) => {
 				const originals: string[] = [];
 				for (const original of engine.compile(s).originals()) {
+					// Years past 9999 are written "+010000-…", which doesn't sort as text.
+					if (original.startsWith("+")) break;
 					originals.push(original);
 					if (originals.length > 60) break;
 				}
@@ -128,6 +133,63 @@ describe("properties", () => {
 					s.rule?.count == null || originals.length <= s.rule.count;
 				return ascending && afterStart && counted;
 			}),
+			{ numRuns: 400 },
+		);
+	});
+
+	it("a query by due date equals the whole series filtered and sorted by due date", () => {
+		fc.assert(
+			fc.property(
+				series,
+				isoDate(),
+				isoDate(),
+				fc.array(
+					fc.record({
+						nth: fc.integer({ min: 0, max: 30 }),
+						dueDate: fc.option(isoDate("2019-06-01", "2031-06-30"), {
+							nil: undefined,
+						}),
+						moveTo: fc.option(isoDate("2019-06-01", "2031-06-30"), {
+							nil: undefined,
+						}),
+					}),
+					{ maxLength: 4 },
+				),
+				(s, a, b, edits) => {
+					const [from, to] = a <= b ? [a, b] : [b, a];
+					const originals: string[] = [];
+					for (const original of engine.compile(s).originals()) {
+						if (original > "2031-12-31" || originals.length > 30) break;
+						originals.push(original);
+					}
+					const exceptions = new Map<string, object>();
+					for (const { nth, dueDate, moveTo } of edits) {
+						const date = originals[nth];
+						if (date)
+							exceptions.set(date, {
+								date,
+								...(dueDate ? { dueDate } : {}),
+								...(moveTo ? { moveTo } : {}),
+							});
+					}
+					const compiled = engine.compile({
+						...s,
+						exceptions: [...exceptions.values()],
+					} as Series);
+					// Everything there can be: dates and due dates stay within a few years.
+					const expected = compiled
+						.between("2015-01-01", "2040-12-31")
+						.filter((o) => o.dueDate >= from && o.dueDate <= to)
+						.sort(
+							(x, y) =>
+								x.dueDate.localeCompare(y.dueDate) ||
+								x.originalDate.localeCompare(y.originalDate),
+						);
+					expect(compiled.between(from, to, { by: "dueDate" })).toEqual(
+						expected,
+					);
+				},
+			),
 			{ numRuns: 400 },
 		);
 	});

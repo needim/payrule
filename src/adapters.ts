@@ -9,7 +9,7 @@ import { PayruleError } from "./errors";
  * ```ts
  * const adapter: DateAdapter<Date> = {
  *   toParts: (d) => ({ year: d.getFullYear(), month: d.getMonth() + 1, day: d.getDate() }),
- *   fromParts: ({ year, month, day }) => new Date(year, month - 1, day),
+ *   fromParts: ({ year, month, day }) => new Date(year, month - 1, day), // years from 100 on
  * };
  * ```
  */
@@ -36,8 +36,8 @@ function pad(value: number, length: number): string {
  * ISO 8601 calendar date strings: `"2024-01-31"`. This is the default adapter.
  *
  * Parsing also accepts a trailing time (`"2024-01-31T10:00:00Z"`), whose time
- * part is ignored, and extended years (`"+012024-01-31"`). Output is always
- * `YYYY-MM-DD`.
+ * part is ignored, and extended years (`"+012024-01-31"`). Output is
+ * `YYYY-MM-DD`, with ISO's six-digit form for years outside 0000–9999.
  */
 export const isoDateAdapter: DateAdapter<string> = {
 	toParts(date) {
@@ -139,8 +139,11 @@ export const localDateAdapter: DateAdapter<Date> = {
 		};
 	},
 	fromParts({ year, month, day }) {
-		const date = new Date(2000, month - 1, day);
+		// Built at noon and then set to midnight: midnight itself can be missing on a day the
+		// clocks go forward, in 2000 or in `year`.
+		const date = new Date(2000, month - 1, day, 12);
 		date.setFullYear(year);
+		date.setHours(0, 0, 0, 0);
 		return date;
 	},
 };

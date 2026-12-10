@@ -268,3 +268,98 @@ describe("positions from the end", () => {
 		).toEqual(["2024-03-01", "2024-05-03", "2024-08-02", "2024-11-01"]);
 	});
 });
+
+describe("found in review", () => {
+	it("daily rules push a missing month day forward, like monthly ones", () => {
+		const rule: Rule = { freq: "daily", byMonthDay: [31], skip: "forward" };
+		expect(dates("2024-04-01", rule, "2024-06-30")).toEqual(
+			dates("2024-04-01", { ...rule, freq: "monthly" }, "2024-06-30"),
+		);
+		expect(dates("2024-04-01", rule, "2024-06-30")).toEqual([
+			"2024-05-01",
+			"2024-05-31",
+		]);
+	});
+
+	it("a daily rule's months are the months the days belong to", () => {
+		// April's 31st lands on 1 May and still counts as April's.
+		expect(
+			dates(
+				"2024-01-01",
+				{ freq: "daily", byMonth: [4], byMonthDay: [31], skip: "forward" },
+				"2024-12-31",
+			),
+		).toEqual(["2024-05-01"]);
+		expect(
+			dates(
+				"2024-01-01",
+				{ freq: "daily", byMonth: [5], byMonthDay: [1, 31], skip: "forward" },
+				"2024-12-31",
+			),
+		).toEqual(["2024-05-01", "2024-05-31"]);
+	});
+
+	it("a day pushed forward is kept by its weekday", () => {
+		// April has no 31st: forward gives Friday 1 May 2026.
+		expect(
+			dates(
+				"2026-01-31",
+				{
+					freq: "monthly",
+					byMonthDay: [31],
+					skip: "forward",
+					byWeekday: ["FR"],
+				},
+				"2026-06-30",
+			),
+		).toEqual(["2026-05-01"]);
+		// Positioned weekdays stay in their own month.
+		expect(
+			dates(
+				"2026-01-31",
+				{
+					freq: "monthly",
+					byMonthDay: [31],
+					skip: "forward",
+					byWeekday: ["1FR"],
+				},
+				"2026-06-30",
+			),
+		).toEqual([]);
+	});
+
+	it("positions count distinct days", () => {
+		expect(
+			dates(
+				"2026-01-05",
+				{ freq: "weekly", byWeekday: ["MO", "MO", "TU"], bySetPos: [2] },
+				"2026-01-11",
+			),
+		).toEqual(["2026-01-06"]);
+		// February's 31st and March's 1st are the same day.
+		expect(
+			dates(
+				"2026-01-01",
+				{
+					freq: "yearly",
+					byMonth: [2, 3],
+					byMonthDay: [1, 31],
+					skip: "forward",
+					bySetPos: [3],
+				},
+				"2026-12-31",
+			),
+		).toEqual(["2026-03-31"]);
+	});
+
+	it("daily rules have no positions to pick", () => {
+		expect(validateRule({ freq: "daily", bySetPos: [2] })).toEqual([
+			"bySetPos needs a weekly, monthly or yearly rule",
+		]);
+	});
+
+	it("a list that isn't one is reported, not thrown", () => {
+		const bad = { freq: "weekly", byWeekday: "MO" } as unknown as Rule;
+		expect(validateRule(bad)).toEqual(["byWeekday must be an array"]);
+	});
+});

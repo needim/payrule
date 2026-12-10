@@ -106,6 +106,13 @@ describe("Date adapters", () => {
 		).toBe(50);
 	});
 
+	it("localDateAdapter writes midnight whatever the hour it starts from", () => {
+		for (const month of [1, 3, 10, 11]) {
+			const date = localDateAdapter.fromParts({ year: 2024, month, day: 8 });
+			expect(date.getTime()).toBe(new Date(2024, month - 1, 8).getTime());
+		}
+	});
+
 	it("localDateAdapter reads and writes local midnight", () => {
 		const date = localDateAdapter.fromParts({ year: 2024, month: 3, day: 31 });
 		expect([date.getFullYear(), date.getMonth(), date.getDate()]).toEqual([

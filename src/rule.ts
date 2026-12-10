@@ -57,7 +57,7 @@ export interface Rule<D = string> {
 	skip?: "omit" | "backward" | "forward" | null;
 	/** Stop after this many occurrences. */
 	count?: number | null;
-	/** Last day an occurrence can fall on (inclusive). */
+	/** Last original date the rule gives (inclusive); a shift or a move can put that occurrence later. */
 	until?: D | null;
 }
 
@@ -131,12 +131,16 @@ export function validateRule(rule: Rule<unknown>): string[] {
 	);
 	if (
 		(freq === "daily" || freq === "weekly") &&
-		rule.byWeekday?.some((v) => parseWeekday(v)?.n)
+		Array.isArray(rule.byWeekday) &&
+		rule.byWeekday.some((v) => parseWeekday(v)?.n)
 	) {
 		issues.push("positioned weekdays (like 1MO) need a monthly or yearly rule");
 	}
 	if (freq === "weekly" && rule.byMonthDay?.length) {
 		issues.push("byMonthDay is not supported in weekly rules");
+	}
+	if (freq === "daily" && rule.bySetPos?.length) {
+		issues.push("bySetPos needs a weekly, monthly or yearly rule");
 	}
 	if (
 		rule.byDayType != null &&
@@ -202,9 +206,9 @@ export function compileRule(
 	const weekdays = rule.byWeekday?.length
 		? rule.byWeekday.map((s) => parseWeekday(s) as ParsedWeekday)
 		: null;
-	const monthDays = rule.byMonthDay?.length ? rule.byMonthDay : null;
+	const monthDays = rule.byMonthDay?.length ? [...rule.byMonthDay] : null;
 	const months = rule.byMonth?.length ? new Set(rule.byMonth) : null;
-	const setPos = rule.bySetPos?.length ? rule.bySetPos : null;
+	const setPos = rule.bySetPos?.length ? [...rule.bySetPos] : null;
 	const dayType = rule.byDayType ?? null;
 	const monthScopedSetPos = rule.setPosScope === "month";
 	const hasDaySelector =
@@ -284,8 +288,15 @@ export function compileRule(
 			}
 		}
 		let result: EpochDay[];
-		if (byDay && byWeekday) result = [...byDay].filter((d) => byWeekday.has(d));
-		else if (byDay) result = [...byDay];
+		if (byDay && byWeekday && weekdays) {
+			// A day `skip: "forward"` pushed into the next month is kept by its weekday alone.
+			result = [...byDay].filter(
+				(d) =>
+					byWeekday.has(d) ||
+					(d > last &&
+						weekdays.some((w) => w.n === 0 && w.weekday === dayOfWeek(d))),
+			);
+		} else if (byDay) result = [...byDay];
 		else if (byWeekday) result = [...byWeekday];
 		else if (dayType) {
 			result = [];
@@ -297,8 +308,10 @@ export function compileRule(
 		return result.filter(keepDayType).sort((a, b) => a - b);
 	};
 
-	const pick = (sorted: EpochDay[]): EpochDay[] => {
-		if (!setPos) return sorted;
+	const pick = (candidates: EpochDay[]): EpochDay[] => {
+		if (!setPos) return candidates;
+		// Positions count distinct days: a day listed twice is one candidate.
+		const sorted = candidates.filter((d, k) => d !== candidates[k - 1]);
 		const picked = new Set<EpochDay>();
 		for (const pos of setPos) {
 			const d = pos > 0 ? sorted[pos - 1] : sorted[sorted.length + pos];
@@ -324,15 +337,20 @@ export function compileRule(
 				periodStart: (i) => anchorDay + i,
 				days(i, out) {
 					const day = anchorDay + i;
-					const { month } = fromEpochDay(day);
-					if (months && !months.has(month)) return 0;
+					const { year, month, day: dayOfMonth } = fromEpochDay(day);
 					if (weekdays && !weekdays.some((w) => w.weekday === dayOfWeek(day)))
 						return 0;
-					if (monthDays) {
-						const { year } = fromEpochDay(day);
-						if (!monthDays.some((v) => monthDay(year, month, v) === day))
-							return 0;
+					// The month a day belongs to, as in a monthly rule: its own, or the month
+					// before for the 1st when `skip: "forward"` pushed a missing day onto it.
+					const inMonth = (y: number, m: number) =>
+						(!months || months.has(m)) &&
+						(!monthDays || monthDays.some((v) => monthDay(y, m, v) === day));
+					let matches = inMonth(year, month);
+					if (!matches && monthDays && skip === "forward" && dayOfMonth === 1) {
+						const before = addMonthsToYearMonth(year, month, -1);
+						matches = inMonth(before.year, before.month);
 					}
+					if (!matches) return 0;
 					if (!keepDayType(day)) return 0;
 					out[0] = day;
 					return 1;

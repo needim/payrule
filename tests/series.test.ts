@@ -627,3 +627,200 @@ describe("queries, edges", () => {
 		expect(once.between("2024-04-01", "2024-05-31")).toHaveLength(1);
 	});
 });
+
+describe("due dates set by an exception", () => {
+	const late: Series<string, Bill> = {
+		start: "2024-01-01",
+		rule: { freq: "monthly" },
+		exceptions: [
+			{ date: "2024-01-01", dueDate: "2024-03-15" },
+			{ date: "2024-06-01", dueDate: "2024-04-20" },
+			{ date: "2024-08-01", moveTo: "2024-08-10", dueDate: "2024-12-24" },
+			{ date: "2024-09-01", dueDate: "2024-12-25", cancelled: true },
+			{ date: "2024-10-15", dueDate: "2024-12-26" }, // not a date the rule gives
+		],
+	};
+	const due = (from: string, to: string) =>
+		engine
+			.compile(late)
+			.between(from, to, { by: "dueDate" })
+			.map((o) => `${o.originalDate}>${o.dueDate}`);
+
+	it("are found by due date however far from the date", () => {
+		expect(due("2024-03-10", "2024-03-20")).toEqual(["2024-01-01>2024-03-15"]);
+		expect(due("2024-04-20", "2024-04-20")).toEqual(["2024-06-01>2024-04-20"]);
+		expect(due("2024-12-20", "2024-12-31")).toEqual(["2024-08-01>2024-12-24"]);
+	});
+
+	it("leave the month they left", () => {
+		expect(due("2024-01-01", "2024-01-31")).toEqual([]);
+	});
+
+	it("a query by due date is sorted by due date", () => {
+		expect(due("2024-02-01", "2024-05-31")).toEqual([
+			"2024-02-01>2024-02-01",
+			"2024-03-01>2024-03-01",
+			"2024-01-01>2024-03-15",
+			"2024-04-01>2024-04-01",
+			"2024-06-01>2024-04-20",
+			"2024-05-01>2024-05-01",
+		]);
+	});
+
+	it("many series merge by due date, compiled by PayRule or not", () => {
+		const plain = createEngine().compile({ start: "2024-03-14" });
+		// Any object with the same methods works, without PayRule's internal shortcut.
+		const foreign = {
+			between: (...args: Parameters<typeof plain.between>) =>
+				plain.between(...args),
+			next: (...args: Parameters<typeof plain.next>) => plain.next(...args),
+			previous: (...args: Parameters<typeof plain.previous>) =>
+				plain.previous(...args),
+			isOriginal: (date: string) => plain.isOriginal(date),
+			originals: (from?: string) => plain.originals(from),
+		};
+		const merged = engine.between(
+			[
+				{ key: "late", series: late },
+				{ key: "other", series: foreign },
+			],
+			"2024-03-01",
+			"2024-03-31",
+			{ by: "dueDate" },
+		);
+		expect(merged.map((o) => `${o.key}:${o.dueDate}`)).toEqual([
+			"late:2024-03-01",
+			"other:2024-03-14",
+			"late:2024-03-15",
+		]);
+	});
+});
+
+describe("count across changes", () => {
+	const originals = (series: Series<string, Bill>) => [
+		...engine.compile(series).originals(),
+	];
+
+	it("runs on through a change of start, counted with each anchor", () => {
+		expect(
+			originals({
+				start: "2024-01-01",
+				rule: { freq: "monthly", count: 5 },
+				changes: [{ from: "2024-03-10", start: "2024-03-15" }],
+			}),
+		).toEqual([
+			"2024-01-01",
+			"2024-02-01",
+			"2024-03-01",
+			"2024-03-15",
+			"2024-04-15",
+		]);
+	});
+
+	it("is used up before a later segment starts", () => {
+		expect(
+			originals({
+				start: "2024-01-01",
+				rule: { freq: "monthly", count: 2 },
+				changes: [{ from: "2024-06-01", patch: { amount: 5 } }],
+			}),
+		).toEqual(["2024-01-01", "2024-02-01"]);
+	});
+
+	it("starts again where a change sets the rule, the same after a JSON round trip", () => {
+		const rule = { freq: "monthly" as const, count: 2 };
+		const series: Series<string, Bill> = {
+			start: "2024-01-01",
+			rule,
+			changes: [{ from: "2024-02-01", rule }],
+		};
+		const expected = ["2024-01-01", "2024-02-01", "2024-03-01"];
+		expect(originals(series)).toEqual(expected);
+		expect(
+			originals(JSON.parse(JSON.stringify(series)) as Series<string, Bill>),
+		).toEqual(expected);
+	});
+
+	it("ends with a change to a rule without one", () => {
+		expect(
+			originals({
+				start: "2024-01-01",
+				rule: { freq: "monthly", count: 2 },
+				changes: [
+					{ from: "2024-02-01", rule: null },
+					{
+						from: "2024-05-01",
+						rule: { freq: "monthly", until: "2024-06-30" },
+					},
+				],
+			}),
+		).toEqual(["2024-01-01", "2024-05-01", "2024-06-01"]);
+	});
+});
+
+describe("a compiled series keeps what it was compiled from", () => {
+	it("whatever happens to the input or to a returned patch", () => {
+		const input = {
+			start: "2024-01-01",
+			rule: { freq: "monthly" as const, byMonthDay: [1], bySetPos: [1] },
+			payment: { grace: 1 },
+			changes: [{ from: "2024-01-01", patch: { amount: 120 } }],
+			exceptions: [{ date: "2024-02-01", patch: { note: "late" } }],
+		};
+		const compiled = engine.compile<Bill>(input);
+		const read = () =>
+			compiled
+				.between("2024-01-01", "2024-02-29")
+				.map(
+					(o) => `${o.date}>${o.dueDate}:${o.patch?.amount}:${o.patch?.note}`,
+				);
+		const before = read();
+		expect(before).toEqual([
+			"2024-01-01>2024-01-02:120:undefined",
+			"2024-02-01>2024-02-02:120:late",
+		]);
+
+		input.rule.byMonthDay[0] = 3;
+		input.rule.bySetPos[0] = 2;
+		input.payment.grace = 5;
+		input.changes[0]!.patch.amount = 1;
+		input.exceptions[0]!.patch.note = "changed";
+		const [first] = compiled.between("2024-01-01", "2024-01-31");
+		expect(() => {
+			(first!.patch as Bill).amount = 999;
+		}).toThrow(TypeError);
+		expect(read()).toEqual(before);
+	});
+
+	it("an exception's own patch comes as a copy each time", () => {
+		const compiled = engine.compile<Bill>({
+			start: "2024-01-01",
+			exceptions: [{ date: "2024-01-01", patch: { amount: 7 } }],
+		});
+		const [first] = compiled.between("2024-01-01", "2024-01-01");
+		expect(first?.patch).toEqual({ amount: 7 });
+		Object.assign(first?.patch ?? {}, { amount: 999 });
+		expect(compiled.between("2024-01-01", "2024-01-01")[0]?.patch).toEqual({
+			amount: 7,
+		});
+	});
+});
+
+describe("far dates", () => {
+	it("next and previous reach across centuries", () => {
+		const rare = engine.compile({
+			start: "2000-01-01",
+			rule: { freq: "yearly", interval: 201, count: 2 },
+		});
+		expect(rare.next("2000-01-01")?.date).toBe("2201-01-01");
+		expect(rare.previous("2201-01-01")?.date).toBe("2000-01-01");
+	});
+});
+
+describe("mergePatch with nothing to merge", () => {
+	it("returns the base itself", () => {
+		const base = { amount: 1 };
+		expect(mergePatch(base, null)).toBe(base);
+		expect(mergePatch(base, undefined)).toBe(base);
+	});
+});

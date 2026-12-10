@@ -44,7 +44,7 @@ export interface Engine<D> {
 	compile<P = Record<string, unknown>>(
 		series: Series<D, P>,
 	): CompiledSeries<D, P>;
-	/** Occurrences of many series in `[from, to]`, merged and sorted by date. */
+	/** Occurrences of many series in `[from, to]`, merged and sorted by date (by due date with `by: "dueDate"`). */
 	between<K, P = Record<string, unknown>>(
 		items: Iterable<KeyedSeries<K, D, P>>,
 		from: D,
@@ -143,7 +143,9 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 				}
 				for (const occurrence of compiled.between(from, to, betweenOptions)) {
 					result.push({
-						day: toDay(occurrence.date, "date"),
+						day: byDue
+							? toDay(occurrence.dueDate, "dueDate")
+							: toDay(occurrence.date, "date"),
 						occurrence: { ...occurrence, key } as never,
 					});
 				}

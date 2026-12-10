@@ -60,7 +60,10 @@ export interface Exception<D = string, P = Record<string, unknown>> {
 
 /** A recurring series: a rule, the changes made to it over time, and per-occurrence exceptions. */
 export interface Series<D = string, P = Record<string, unknown>> {
-	/** First day of the series; no occurrence comes before it. Also anchors the rule. */
+	/**
+	 * First day of the series: the rule gives no date before it (a negative shift or a move can
+	 * still put an occurrence earlier). Also anchors the rule.
+	 */
 	start: D;
 	/** The rule; without one the series has a single occurrence on `start`. */
 	rule?: Rule<D> | null;
@@ -80,22 +83,28 @@ export interface Occurrence<D = string, P = Record<string, unknown>> {
 	date: D;
 	/** When it is due, after the payment policy. */
 	dueDate: D;
-	/** Merged patches of the changes and the exception that apply, if any. */
+	/**
+	 * Merged patches of the changes and the exception that apply, if any. Read it, don't write
+	 * to it: it can be shared between occurrences, and is frozen.
+	 */
 	patch: P | undefined;
 	/** Whether an exception moved it. */
 	moved: boolean;
 }
 
 export interface CompiledSeries<D = string, P = Record<string, unknown>> {
-	/** Occurrences whose `date` (or `dueDate`) falls in `[from, to]`, sorted by date. */
+	/**
+	 * Occurrences whose `date` falls in `[from, to]`, sorted by date. With `by: "dueDate"`,
+	 * those whose `dueDate` falls in it, sorted by due date.
+	 */
 	between(
 		from: D,
 		to: D,
 		options?: { by?: "date" | "dueDate" },
 	): Occurrence<D, P>[];
-	/** The first occurrence after `date` (or on it, with `inclusive`). */
+	/** The first occurrence after `date` (or on it, with `inclusive`), within 1,000 years. */
 	next(date: D, options?: { inclusive?: boolean }): Occurrence<D, P> | null;
-	/** The last occurrence before `date` (or on it, with `inclusive`). */
+	/** The last occurrence before `date` (or on it, with `inclusive`), within 1,000 years. */
 	previous(date: D, options?: { inclusive?: boolean }): Occurrence<D, P> | null;
 	/** Whether the rule produces `date` as an original date (cancelled or not). */
 	isOriginal(date: D): boolean;
@@ -138,7 +147,7 @@ export function mergePatch<P>(
 /** Periods in a row without an occurrence before a rule is treated as exhausted. */
 const MAX_EMPTY_PERIODS = 5000;
 /** How far `next`/`previous` look, in days. */
-const MAX_SEARCH_DAYS = 366 * 200;
+const MAX_SEARCH_DAYS = 366 * 1000;
 
 /** Internal query by epoch days, used by the engine to merge series without re-reading dates. */
 export const COLLECT: unique symbol = Symbol("payrule.collect");
@@ -224,7 +233,9 @@ export function compileSeries<D, P>(
 	let rule = series.rule ?? null;
 	let anchor = start;
 	let shift = 0;
-	let policy: PaymentPolicy = series.payment ?? {};
+	// Copies of everything kept: editing the input, or a patch an occurrence returned, can't
+	// change what a compiled series gives.
+	let policy: PaymentPolicy = { ...series.payment };
 	let patch: P | undefined;
 	let single: EpochDay | null = series.rule ? null : start;
 
@@ -263,9 +274,10 @@ export function compileSeries<D, P>(
 		}
 		if (change.payment !== undefined) {
 			checkPolicy(change.payment, `${field}.payment`);
-			policy = change.payment ?? {};
+			policy = { ...change.payment };
 		}
-		patch = mergePatch(patch, change.patch);
+		if (change.patch != null)
+			patch = Object.freeze(mergePatch(patch, change.patch)) as P;
 		push(from, `${field}.rule`);
 	}
 
@@ -315,31 +327,19 @@ export function compileSeries<D, P>(
 		}
 	}
 
-	// Apply `count`: a rule ends on its count-th original date.
+	// Apply `count`: a rule ends on its count-th original date. The count runs on through
+	// changes that keep the rule (data, a new `start`, a shift, a payment policy), each segment
+	// counted with its own anchor, and starts again where a change sets `rule`.
 	{
-		let current: Rule<D> | null = series.rule ?? null;
-		const rulesBySegment: (Rule<D> | null)[] = [current];
-		for (const { change } of changes) {
-			if (change.rule !== undefined) current = change.rule;
-			rulesBySegment.push(current);
-		}
-		// A segment that only changes data continues the count of the segment it came from:
-		// `first` is where the run of segments sharing this rule began.
-		let first = start;
+		let count: number | null | undefined = series.rule?.count;
+		let remaining = count ?? 0;
 		segments.forEach((segment, k) => {
-			if (k > 0 && rulesBySegment[k] !== rulesBySegment[k - 1])
-				first = segment.from;
-			const count = rulesBySegment[k]?.count;
-			if (count == null || !segment.rule) return;
-			let remaining = count;
-			if (first !== segment.from) {
-				// Only the count matters here, not the days.
-				const earlier = segmentOriginals(
-					{ ...segment, from: first, to: segment.from - 1 },
-					first,
-				);
-				while (!earlier.next().done) remaining--;
+			const change = changes[k - 1]?.change;
+			if (change && change.rule !== undefined) {
+				count = change.rule?.count;
+				remaining = count ?? 0;
 			}
+			if (count == null || !segment.rule) return;
 			if (remaining <= 0) {
 				segment.to = segment.from - 1;
 				return;
@@ -366,9 +366,18 @@ export function compileSeries<D, P>(
 				exception.dueDate != null
 					? read(exception.dueDate, `${field}.dueDate`)
 					: null,
-			patch: exception.patch ?? undefined,
+			patch:
+				exception.patch != null
+					? (Object.freeze({ ...exception.patch }) as P)
+					: undefined,
 		});
 	});
+
+	// The exceptions that place an occurrence somewhere its original date doesn't say: range
+	// queries visit these, not every exception, so marking payments paid doesn't slow them.
+	const placing = [...exceptions].filter(
+		([, e]) => !e.cancelled && (e.moveTo !== null || e.dueDate !== null),
+	);
 
 	const segmentAt = (original: EpochDay): Segment<P> | null => {
 		for (let k = segments.length - 1; k >= 0; k--) {
@@ -410,7 +419,7 @@ export function compileSeries<D, P>(
 		};
 	};
 
-	/** Occurrences with the match day (date or due date) in `[lo, hi]`, unsorted, with their match days. */
+	/** Occurrences with the match day (date or due date) in `[lo, hi]`, sorted by it, with their match days. */
 	const collect = (
 		lo: EpochDay,
 		hi: EpochDay,
@@ -430,6 +439,11 @@ export function compileSeries<D, P>(
 				? (exception?.dueDate ?? dueDay(date, segment.policy, calendar))
 				: date;
 
+		const placedByException = (exception: CompiledException<P>) =>
+			exception.cancelled ||
+			exception.moveTo !== null ||
+			(byDue && exception.dueDate !== null);
+
 		for (const segment of segments) {
 			const reach = byDue
 				? policyReach(segment.policy)
@@ -439,30 +453,33 @@ export function compileSeries<D, P>(
 			if (first > segment.to || last < segment.from) continue;
 			for (const original of segmentOriginals(segment, first, last)) {
 				const exception = exceptions.get(original);
-				if (exception?.cancelled || exception?.moveTo != null) continue;
+				if (exception && placedByException(exception)) continue;
 				const date = original + segment.shift;
 				const day = matchDay(date, segment, exception);
 				if (day < lo || day > hi) continue;
 				found.push({
-					day: date,
+					day,
 					original,
 					occurrence: occurrenceOf(original, segment),
 				});
 			}
 		}
-		// Moved occurrences are found by their exception, wherever they came from.
-		for (const [original, exception] of exceptions) {
-			if (exception.cancelled || exception.moveTo === null) continue;
+		// Occurrences an exception places (a move, or a due date set exactly when matching by
+		// due date) are found by their exception: they can be any distance from their original.
+		for (const [original, exception] of placing) {
+			if (!placedByException(exception)) continue;
 			const segment = segmentAt(original);
 			if (!segment) continue;
-			const day = matchDay(exception.moveTo, segment, exception);
+			const date = exception.moveTo ?? original + segment.shift;
+			const day = matchDay(date, segment, exception);
 			if (day < lo || day > hi || !isOriginalDay(original)) continue;
 			found.push({
-				day: exception.moveTo,
+				day,
 				original,
 				occurrence: occurrenceOf(original, segment),
 			});
 		}
+		// By the match day: the date, or the due date when selecting by it.
 		return found.sort((a, b) => a.day - b.day || a.original - b.original);
 	};
 
