@@ -537,7 +537,7 @@ function amountSteps(record: HouseholdRecord, row: Row): Derivation[] {
 		steps.push({
 			label: "Changed",
 			date: change.from,
-			why: `${amountText(change.patch.amount)} from here on${because(change.patch)}`,
+			why: `${amountText(change.patch.amount)} for this and following${because(change.patch)}`,
 		});
 	}
 	const own = record.series.exceptions?.find((e) => e.date === row.original);

@@ -30,7 +30,7 @@ export const meta = {
 | Ten times                              | `{ freq: "weekly", count: 10 }`                                                                   |
 | Until the end of 2026                  | `{ freq: "monthly", until: "2026-12-31" }`                                                        |
 
-A rule's `count` and `until` end that rule; a series also has an `until` of its own, which ends the whole series whatever rule is in effect, and is what "cancel from here on" sets. When a [change](/editing#changes-this-one-and-every-later-one) sets a new `rule`, its `count` starts again there.
+A rule's `count` and `until` end that rule; a series also has an `until` of its own, which ends the whole series whatever rule is in effect, and is what "cancel this and following" sets. When a [change](/editing#changes-this-and-following) sets a new `rule`, its `count` starts again there.
 
 `start` anchors the rule: it gives the phase of `interval` and the default day, weekday and month. The rule gives no date before it (a negative `shift` or a `moveTo` can still put an occurrence earlier), and `start` itself is not an occurrence unless the rule produces it.
 

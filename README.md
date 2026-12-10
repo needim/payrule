@@ -22,7 +22,7 @@
 
 ---
 
-PayRule turns **"rent on the 1st"**, **"salary on the last business day, paid the next business day"** or **"gym every other Monday and Thursday"** into dated occurrences, with due dates and every edit a person makes along the way: one occurrence ("this month it was 1,250"), this one and every later one ("from now on it's 1,100", "from now on on the 5th"), cancelled and moved payments, ending a series.
+PayRule turns **"rent on the 1st"**, **"salary on the last business day, paid the next business day"** or **"gym every other Monday and Thursday"** into dated occurrences, with due dates and every edit a person makes along the way: one occurrence ("this month it was 1,250"), this and following ("from now on it's 1,100", "from now on on the 5th"), cancelled and moved payments, ending a series.
 
 It works like a repeating event in your calendar: one iCalendar-style rule and its edits are stored, **never the occurrences**. That's what makes entries with no end, and the edits people make to them, easy.
 
@@ -95,7 +95,7 @@ const payments = engine.between(
 - **Rules from iCalendar.** A subset of RFC 5545 `RRULE` (`freq`, `interval`, `byWeekday`, `byMonthDay`, `byMonth`, `bySetPos`, `count`, `until`), plus `skip` from RFC 7529 for month ends and a business-day filter.
 - **Edits keyed by date.** Exceptions name the date the rule gave an occurrence, like iCalendar's `RECURRENCE-ID`, so they stay attached to the right occurrence whatever the range, and "this and following" is a new segment of the series.
 - **Business days.** Named calendars with weekend days and holidays, and the standard conventions: following, preceding, modified following, modified preceding, with grace periods in calendar or business days.
-- **Edits as functions.** `engine.editOccurrence`, `editFollowing`, `rescheduleFrom` and `endBefore` return a new series with "only this one", "this and following" or "cancel from here on" merged in; `orphans()` lists the edits a schedule change left without a date.
+- **Edits as functions.** `engine.editOccurrence`, `editFollowing`, `rescheduleFrom` and `endBefore` return a new series with "only this one", "this and following" or "cancel this and following" merged in; `orphans()` lists the edits a schedule change left without a date.
 - **Fast range queries.** Queries jump straight to the range instead of walking from the first occurrence; `next`, `previous` and `isOriginal` answer reminders and validation.
 - **Any date type, no dependencies.** ISO strings by default; adapters for Temporal, `Date`, or your own. The same input always gives the same output.
 
@@ -202,17 +202,17 @@ interface Series<D, P> {
 }
 ```
 
-| Edit                             | How                                                                                  |
-| -------------------------------- | ------------------------------------------------------------------------------------ |
-| Change one occurrence            | `exceptions: [{ date: "2024-04-01", patch: { amount: 1250 } }]`                      |
-| Cancel one                       | `exceptions: [{ date: "2024-04-01", cancelled: true }]`                              |
-| Move one                         | `exceptions: [{ date: "2024-04-01", moveTo: "2024-04-03" }]`                         |
-| Set one due date exactly         | `exceptions: [{ date: "2024-04-01", dueDate: "2024-04-01" }]`                        |
-| Change data from here on         | `changes: [{ from: "2024-04-01", patch: { amount: 1100 } }]`                         |
-| Change the schedule from here on | `changes: [{ from: "2024-04-01", rule: { freq: "monthly", byMonthDay: [5] } }]`      |
-| Move everything later by N days  | `changes: [{ from: "2024-04-01", shift: 2 }]`                                        |
-| Pause, then resume               | `changes: [{ from: "2024-04-01", rule: null }, { from: "2024-08-01", rule, start }]` |
-| End after an occurrence          | `until: "2024-04-01"`                                                                |
+| Edit                                       | How                                                                                  |
+| ------------------------------------------ | ------------------------------------------------------------------------------------ |
+| Change one occurrence                      | `exceptions: [{ date: "2024-04-01", patch: { amount: 1250 } }]`                      |
+| Cancel one                                 | `exceptions: [{ date: "2024-04-01", cancelled: true }]`                              |
+| Move one                                   | `exceptions: [{ date: "2024-04-01", moveTo: "2024-04-03" }]`                         |
+| Set one due date exactly                   | `exceptions: [{ date: "2024-04-01", dueDate: "2024-04-01" }]`                        |
+| Change data for this and following         | `changes: [{ from: "2024-04-01", patch: { amount: 1100 } }]`                         |
+| Change the schedule for this and following | `changes: [{ from: "2024-04-01", rule: { freq: "monthly", byMonthDay: [5] } }]`      |
+| Move everything later by N days            | `changes: [{ from: "2024-04-01", shift: 2 }]`                                        |
+| Pause, then resume                         | `changes: [{ from: "2024-04-01", rule: null }, { from: "2024-08-01", rule, start }]` |
+| End after an occurrence                    | `until: "2024-04-01"`                                                                |
 
 - Exceptions are keyed by the **original date**, the date the rule gave the occurrence. An exception for a date the rule doesn't produce is ignored, and handling those is up to your app ([see below](#when-the-schedule-changes-under-existing-edits)). Occurrences moved into a range from outside it are found.
 - A change applies to original dates from `from` on, until the next change. Fields it leaves out (`rule`, `start`, `shift`, `payment`) carry over; `patch`es accumulate. A new `rule` is anchored at `start`, which defaults to `from`.
