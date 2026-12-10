@@ -55,6 +55,7 @@ let series: Series = { start: "2026-01-01", rule: { freq: "monthly" } };
 series = engine.editOccurrence(series, "2026-03-01", { patch: { amount: 1250 } });
 series = engine.editOccurrence(series, "2026-04-01", { moveTo: "2026-04-03" });
 series = engine.editOccurrence(series, "2026-04-01", { moveTo: null }); // back to its date
+series = engine.editOccurrence(series, "2026-03-01", { unset: ["amount"] }); // one field out of its patch
 
 // This and following
 series = engine.editFollowing(series, "2026-06-01", { patch: { amount: 1100 } });
@@ -65,6 +66,19 @@ series = engine.endBefore(series, "2026-10-01"); // September's is the last
 ```
 
 Every date here is an **original date**: the one the rule gave the occurrence, `occurrence.originalDate`, not the `date` it was moved or shifted to. Pass the wrong one and the function throws, naming the one you meant. The sections below are what these functions write.
+
+If your app keeps each exception as its own row (the shape that [syncs best](/design#sync-across-devices)), edit the row instead of the series. `mergeException` and `mergeChange` take what is stored and an edit, and give back the record to store, or `null` when nothing is left and the row should go:
+
+```ts twoslash
+import { mergeException } from "payrule";
+type Bill = { amount?: number; paid?: boolean };
+// ---cut---
+let row = mergeException<string, Bill>("2026-03-01", null, { patch: { paid: true } });
+// { date: "2026-03-01", patch: { paid: true } }: insert it
+
+row = mergeException("2026-03-01", row, { unset: ["paid"] });
+// null: delete the row
+```
 
 ## Exceptions: only this one
 
@@ -183,11 +197,13 @@ import { createEngine, type Series } from "payrule";
 const engine = createEngine();
 declare const updated: Series;
 // ---cut---
+let series = updated;
 for (const orphan of engine.compile(updated).orphans()) {
 	// orphan.date: the exception's date, which the rule no longer gives.
 	// orphan.before, orphan.after: the dates the rule gives now around it.
-	// Ask the user, carry the edit over to the one that replaces it, or drop it.
+	// Carry it to the one that took its place (here: the one after), or drop it, or ask.
+	if (orphan.after) series = engine.moveException(series, orphan.date, orphan.after);
 }
 ```
 
-The usual choices are to carry the edits over (copy each one with `date` replaced by the date that took its place: `before` when the day moved earlier in the month, `after` when it moved later), to drop them, or to show them and let the user decide. Payment states like "paid" usually deserve the question. The [playground](/playground) lists such exceptions, with the date the rule now gives in place of each, under the stored data.
+The usual choices are to carry the edits over with `moveException` (to `before` when the day moved earlier in the month, to `after` when it moved later; it refuses an occurrence that already has an edit of its own unless you ask it to merge them), to drop them, or to show them and let the user decide. Payment states like "paid" usually deserve the question. The [playground](/playground) lists such exceptions, with the date the rule now gives in place of each, under the stored data.

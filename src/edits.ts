@@ -26,8 +26,7 @@ export type ChangeEdit<D = string, P = Record<string, unknown>> = Omit<
 	unset?: readonly (keyof P & string)[] | null;
 };
 
-type Stored<T> = T | readonly T[] | null | undefined;
-const list = <T>(stored: Stored<T>): readonly T[] =>
+const list = <T>(stored: T | readonly T[] | null | undefined): readonly T[] =>
 	stored == null ? [] : Array.isArray(stored) ? stored : [stored as T];
 
 /**
@@ -76,7 +75,7 @@ function tidy<T extends { patch?: unknown }>(
  */
 export function mergeException<D = string, P = Record<string, unknown>>(
 	date: D,
-	stored: Stored<Exception<D, P>>,
+	stored: Exception<D, P> | readonly Exception<D, P>[] | null | undefined,
 	edit: OccurrenceEdit<D, P>,
 ): Exception<D, P> | null {
 	const folded = list(stored).reduce(
@@ -102,7 +101,7 @@ export function mergeException<D = string, P = Record<string, unknown>>(
  */
 export function mergeChange<D = string, P = Record<string, unknown>>(
 	from: D,
-	stored: Stored<Change<D, P>>,
+	stored: Change<D, P> | readonly Change<D, P>[] | null | undefined,
 	change: ChangeEdit<D, P>,
 ): Change<D, P> | null {
 	const folded = [...list(stored), change as Change<D, P>].reduce(

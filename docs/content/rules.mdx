@@ -119,6 +119,22 @@ const series: Series =
 
 In yearly rules, `setPosScope: "month"` applies `bySetPos` to each month instead of the year.
 
+## RRULE text
+
+A rule can be read from and written as iCalendar text, for imports from a calendar or a bank and for export:
+
+```ts twoslash
+import { formatRRule, parseRRule } from "payrule";
+// ---cut---
+parseRRule("FREQ=MONTHLY;INTERVAL=3;BYDAY=-1FR;UNTIL=20261231T235959Z");
+// { freq: "monthly", interval: 3, byWeekday: ["-1FR"], until: "2026-12-31", skip: "omit" }
+
+formatRRule({ freq: "monthly", byMonthDay: [31] });
+// "RSCALE=GREGORIAN;FREQ=MONTHLY;BYMONTHDAY=31;SKIP=BACKWARD"
+```
+
+Both keep the meaning, not just the fields. An RRULE without `SKIP` leaves out a day a month doesn't have, so `parseRRule` sets `skip: "omit"`; PayRule's own default, `"backward"`, is written out as `SKIP=BACKWARD` (RFC 7529). What the other side can't say is an error, not a silent loss: `BYYEARDAY`, `BYWEEKNO`, times and week starts other than Monday when reading; `byDayType` and `setPosScope` when writing. Dates are ISO strings.
+
 ## Differences from RRULE
 
 - The default `skip` is `"backward"`, not RRULE's omission.

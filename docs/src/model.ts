@@ -225,14 +225,11 @@ export function setPaid(
 	original: string,
 	paid: boolean,
 ): PlaygroundState {
-	if (paid) return editException(state, original, { patch: { paid: true } });
-	// A patch merges, so a key is taken out by writing the patch again without it.
-	const { paid: _, ...rest } =
-		state.series.exceptions?.find((e) => e.date === original)?.patch ?? {};
-	const cleared = editException(state, original, { patch: null });
-	return Object.keys(rest).length
-		? editException(cleared, original, { patch: rest })
-		: cleared;
+	return editException(
+		state,
+		original,
+		paid ? { patch: { paid: true } } : { unset: ["paid"] },
+	);
 }
 
 /** Takes every edit off one occurrence. */
