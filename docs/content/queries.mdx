@@ -23,13 +23,21 @@ series.between(from, to, { by: "dueDate" }); // by due date, sorted by due date
 series.next(date); // the next occurrence after a date, by its date
 series.next(date, { inclusive: true }); // or on it
 series.previous(date);
+series.next(date, { by: "dueDate" }); // the next payment due
+series.occurrence(date); // the occurrence of one original date, cancelled or not
+series.between(from, to, { includeCancelled: true }); // cancelled ones too, marked
+
 series.isOriginal(date); // does the rule produce this date?
 series.originals(from); // lazy iterator of original dates
+series.nextOriginal(date); // the rule's dates around a date,
+series.previousOriginal(date); // cancelled or not
+series.orphans(); // exceptions whose date the rule no longer gives
 ```
 
-- `between` returns occurrences whose date falls in the range, sorted by date. With `by: "dueDate"` it returns those whose due date falls in it, sorted by due date. Occurrences moved into the range from outside it are found. Cancelled ones are left out.
-- `next` and `previous` go by an occurrence's date (after shifts and moves, not its due date), skip cancelled occurrences, and return `null` past the end of the series or 1,000 years on.
-- `isOriginal` and `originals` answer about the rule's dates, cancelled ones included: they are what exceptions are keyed by. `originals` is lazy and can be endless: take what you need from it, don't spread it.
+- `between` returns occurrences whose date falls in the range, sorted by date. With `by: "dueDate"` it returns those whose due date falls in it, sorted by due date. Occurrences moved into the range from outside it are found. Cancelled ones are left out unless you pass `includeCancelled`; they then come with `cancelled: true`, for a list that shows them struck through.
+- `next` and `previous` go by an occurrence's date (after shifts and moves), or by its due date with `by: "dueDate"`, which is the one a reminder wants. They skip cancelled occurrences, and return `null` past the end of the series or 1,000 years on.
+- `occurrence` looks one occurrence up by its original date, the key your exceptions use; `null` when the rule doesn't give that date.
+- `isOriginal`, `originals`, `nextOriginal` and `previousOriginal` answer about the rule's dates, cancelled ones included: they are what exceptions are keyed by. `orphans` lists the exceptions [a schedule change left without a date](/editing#when-the-schedule-changes-under-existing-edits). `originals` is lazy and can be endless: take what you need from it, don't spread it.
 - `engine.between` does the same over many series at once: see [Getting started](/getting-started#many-entries-at-once).
 
 ## Errors

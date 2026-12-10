@@ -126,15 +126,15 @@ The one to plan for. Edits before a schedule change are safe: the old rule still
 
 PayRule keeps such an exception and gives it **no effect**. It doesn't delete it, and it doesn't carry it to a nearby date, because whether "1,250 on 15 June" means "1,250 on 26 June" is a decision about money, not about dates. If the rule gives that date again later, the edit applies again.
 
-Find them when you save the new schedule, with `isOriginal`:
+Find them when you save the new schedule:
 
 ```ts twoslash
 import { createEngine, type Series } from "payrule";
 const engine = createEngine();
 declare const updated: Series;
 // ---cut---
-const compiled = engine.compile(updated);
-const orphans = (updated.exceptions ?? []).filter((e) => !compiled.isOriginal(e.date));
+const orphans = engine.compile(updated).orphans();
+// [{ date: "2026-06-15", before: "2026-05-26", after: "2026-06-26" }]
 ```
 
 Then carry each over to the date the rule gives now, drop it, or ask. Rewriting the rule of the whole series, rather than from a date on, can orphan past edits too; a "paid" there usually deserves the question. [Editing a series](/editing#when-the-schedule-changes-under-existing-edits) has the full recipe.

@@ -95,6 +95,7 @@ const payments = engine.between(
 - **Rules from iCalendar.** A subset of RFC 5545 `RRULE` (`freq`, `interval`, `byWeekday`, `byMonthDay`, `byMonth`, `bySetPos`, `count`, `until`), plus `skip` from RFC 7529 for month ends and a business-day filter.
 - **Edits keyed by date.** Exceptions name the date the rule gave an occurrence, like iCalendar's `RECURRENCE-ID`, so they stay attached to the right occurrence whatever the range, and "this and following" is a new segment of the series.
 - **Business days.** Named calendars with weekend days and holidays, and the standard conventions: following, preceding, modified following, modified preceding, with grace periods in calendar or business days.
+- **Edits as functions.** `engine.editOccurrence`, `editFollowing` and `endBefore` return a new series with "only this one", "this and following" or "cancel from here on" merged in; `orphans()` lists the edits a schedule change left without a date.
 - **Fast range queries.** Queries jump straight to the range instead of walking from the first occurrence; `next`, `previous` and `isOriginal` answer reminders and validation.
 - **Any date type, no dependencies.** ISO strings by default; adapters for Temporal, `Date`, or your own. The same input always gives the same output.
 
@@ -226,19 +227,9 @@ PayRule leaves these exceptions alone. It doesn't delete them, and it doesn't ca
 Your app decides what happens to them, when it saves the new schedule:
 
 ```ts
-const compiled = engine.compile(updated);
-const stale = (updated.exceptions ?? []).filter(
-	(e) => !compiled.isOriginal(e.date),
-);
-
-for (const e of stale) {
-	// The dates the rule gives now around the lost one, cancelled ones included.
-	const after = compiled.originals(e.date).next().value;
-	let before: string | undefined;
-	for (const original of compiled.originals()) {
-		if (original >= e.date) break;
-		before = original;
-	}
+for (const orphan of engine.compile(updated).orphans()) {
+	// orphan.date: the exception's date, which the rule no longer gives.
+	// orphan.before, orphan.after: the dates the rule gives now around it.
 	// Ask the user, carry the edit over to the one that replaces it, or drop it.
 }
 ```

@@ -42,6 +42,29 @@ interface Series<D, P> {
 | <Term mark="schedule">Pause, then resume</Term> | `changes: [{ from: "2026-04-01", rule: null }, { from: "2026-08-01", rule, start }]` |
 | <Term mark="cancelled">End after an occurrence</Term> | `until: "2026-04-01"`                                                                |
 
+## Making an edit
+
+A series is plain data, so an edit is a new series. The engine has the three edits an app offers as functions that return a copy with the edit merged in: an exception or a change is added, or merged into the one that date already has, and the list stays sorted.
+
+```ts twoslash
+import { createEngine, type Series } from "payrule";
+const engine = createEngine();
+let series: Series = { start: "2026-01-01", rule: { freq: "monthly" } };
+// ---cut---
+// Only this one
+series = engine.editOccurrence(series, "2026-03-01", { patch: { amount: 1250 } });
+series = engine.editOccurrence(series, "2026-04-01", { moveTo: "2026-04-03" });
+series = engine.editOccurrence(series, "2026-04-01", { moveTo: null }); // back to its date
+
+// This one and every later one
+series = engine.editFollowing(series, "2026-06-01", { patch: { amount: 1100 } });
+
+// Cancel this one and every later one
+series = engine.endBefore(series, "2026-10-01"); // September's is the last
+```
+
+Every date here is an **original date**: the one the rule gave the occurrence. The sections below are what these functions write.
+
 ## Exceptions: only this one
 
 An exception names the **original date**, the date the rule gave the occurrence, before any shift or move. That key never changes, so the exception stays on its occurrence even after it's moved, and a range query finds an occurrence moved into it from outside.
@@ -155,19 +178,9 @@ import { createEngine, type Series } from "payrule";
 const engine = createEngine();
 declare const updated: Series;
 // ---cut---
-const compiled = engine.compile(updated);
-const stale = (updated.exceptions ?? []).filter(
-	(e) => !compiled.isOriginal(e.date),
-);
-
-for (const e of stale) {
-	// The dates the rule gives now around the lost one, cancelled ones included.
-	const after = compiled.originals(e.date).next().value;
-	let before: string | undefined;
-	for (const original of compiled.originals()) {
-		if (original >= e.date) break;
-		before = original;
-	}
+for (const orphan of engine.compile(updated).orphans()) {
+	// orphan.date: the exception's date, which the rule no longer gives.
+	// orphan.before, orphan.after: the dates the rule gives now around it.
 	// Ask the user, carry the edit over to the one that replaces it, or drop it.
 }
 ```

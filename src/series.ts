@@ -44,7 +44,7 @@ export interface Change<D = string, P = Record<string, unknown>> {
 export interface Exception<D = string, P = Record<string, unknown>> {
 	/**
 	 * The occurrence's original date. When the rule no longer gives this date (after a schedule
-	 * change), the exception is kept but has no effect; check with `isOriginal` and decide in
+	 * change), the exception is kept but has no effect; list them with `orphans()` and decide in
 	 * your app whether to carry it over, drop it or ask.
 	 */
 	date: D;
