@@ -13,8 +13,13 @@ export {
 	type Engine,
 	type EngineOptions,
 	type KeyedSeries,
-	type OccurrenceEdit,
 } from "./engine";
+export {
+	type ChangeEdit,
+	mergeChange,
+	mergeException,
+	type OccurrenceEdit,
+} from "./edits";
 export { PayruleError } from "./errors";
 export {
 	type Frequency,
@@ -23,6 +28,7 @@ export {
 	type WeekdayCode,
 	type WeekdaySpec,
 } from "./rule";
+export { formatRRule, parseRRule } from "./rrule";
 export {
 	type Change,
 	type CompiledSeries,

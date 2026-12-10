@@ -11,16 +11,20 @@ import {
 	startOfWeek,
 	toEpochDay,
 } from "./calendar";
+import {
+	type ChangeEdit,
+	mergeChange,
+	mergeException,
+	type OccurrenceEdit,
+} from "./edits";
 import { PayruleError } from "./errors";
 import type { Rule } from "./rule";
+import { seriesIssues } from "./validate";
 import {
 	COLLECT,
-	type Change,
 	type CompiledSeries,
 	compileSeries,
-	type Exception,
 	type InternalSeries,
-	mergePatch,
 	type Occurrence,
 	type Series,
 } from "./series";
@@ -50,6 +54,17 @@ export interface Engine<D> {
 	compile<P = Record<string, unknown>>(
 		series: Series<D, P>,
 	): CompiledSeries<D, P>;
+	/**
+	 * Every problem of a series, as the messages `compile` would throw, without throwing: for
+	 * a form, or for data read from storage. An empty list means `compile` accepts it.
+	 *
+	 * @example
+	 * ```ts
+	 * engine.validate({ start: "2026-02-30", rule: { freq: "monthly", interval: 0 } });
+	 * // ['Invalid start: Invalid ISO date: "2026-02-30". …', "Invalid rule: interval must be a positive integer, got 0"]
+	 * ```
+	 */
+	validate<P = Record<string, unknown>>(series: Series<D, P>): string[];
 	/**
 	 * Occurrences of many series in `[from, to]`, merged and sorted by date (by due date with
 	 * `by: "dueDate"`). With `includeCancelled`, cancelled ones come too, marked `cancelled`.
@@ -103,7 +118,7 @@ export interface Engine<D> {
 	editFollowing<P = Record<string, unknown>>(
 		series: Series<D, P>,
 		from: D,
-		change: Omit<Change<D, P>, "from">,
+		change: ChangeEdit<D, P>,
 	): Series<D, P>;
 	/**
 	 * "Cancel this and following": a copy of `series` that ends before one original date, with
@@ -144,31 +159,27 @@ export interface Engine<D> {
 		originalDate: D,
 		rule: Rule<D>,
 	): Series<D, P>;
-}
-
-/** An edit to one occurrence: an `Exception` without its date. */
-export type OccurrenceEdit<D = string, P = Record<string, unknown>> = Omit<
-	Exception<D, P>,
-	"date"
->;
-
-/**
- * `current` with the set fields of `edit` over it: `undefined` leaves a field, `null` removes
- * it (unless `null` means something for that field, as in `keepNull`), and patches merge.
- */
-function merge<T extends { patch?: unknown }>(
-	current: T,
-	edit: Partial<T>,
-	keepNull: readonly string[] = [],
-): T {
-	const result = { ...current } as Record<string, unknown>;
-	for (const [key, value] of Object.entries(edit)) {
-		if (value === undefined) continue;
-		if (value === null && !keepNull.includes(key)) delete result[key];
-		else if (key === "patch") result[key] = mergePatch(current.patch, value);
-		else result[key] = value;
-	}
-	return result as T;
+	/**
+	 * Carries an edit over: a copy of `series` with the exception stored for `date` moved onto
+	 * the occurrence of `toOriginalDate`. For exceptions a schedule change left without a date
+	 * (see `orphans()`), once the app or the user has chosen which occurrence took its place.
+	 *
+	 * When that occurrence has an exception of its own, this throws unless `onCollision` is
+	 * `"merge"`: the two are then merged, the occurrence's own fields over the carried ones.
+	 *
+	 * @example
+	 * ```ts
+	 * for (const orphan of engine.compile(series).orphans()) {
+	 *   if (orphan.after) series = engine.moveException(series, orphan.date, orphan.after);
+	 * }
+	 * ```
+	 */
+	moveException<P = Record<string, unknown>>(
+		series: Series<D, P>,
+		date: D,
+		toOriginalDate: D,
+		options?: { onCollision?: "error" | "merge" },
+	): Series<D, P>;
 }
 
 const isCompiled = <D, P>(
@@ -235,6 +246,8 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 	const engine: Engine<D> = {
 		adapter,
 		compile,
+		validate: (series) =>
+			seriesIssues(series, adapter, calendars, () => compile(series)),
 		between(items, from, to, betweenOptions) {
 			const lo = toDay(from, "from");
 			const hi = toDay(to, "to");
@@ -285,14 +298,8 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 				requireOriginal(compile(series), originalDate);
 			const { same, others } = split(series.exceptions, (e) => e.date, day);
 			// Every record stored for that date, in order, then the edit: as compile reads them.
-			const stored = (same as Exception<D, never>[]).reduce(
-				(current, record) => merge(current, record),
-				{ date: copy(originalDate) } as Exception<D, never>,
-			);
-			const next = merge(stored, edit as OccurrenceEdit<D, never>);
-			next.date = copy(originalDate);
-			if (!next.cancelled) delete next.cancelled;
-			if (Object.keys(next).length > 1) others.push(next);
+			const next = mergeException(copy(originalDate), same, edit);
+			if (next) others.push(next);
 			return { ...series, exceptions: byDay(others, (e) => e.date) };
 		},
 
@@ -301,22 +308,8 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 			if (day < toDay(series.start, "start"))
 				throw new PayruleError("from is before the series start");
 			const { same, others } = split(series.changes, (c) => c.from, day);
-			const next = [
-				...(same as Change<D, never>[]),
-				change as Change<D, never>,
-			].reduce(
-				(current, record) => {
-					// A new rule without a start of its own is anchored on `from` again.
-					const base =
-						record.rule !== undefined && record.start == null
-							? merge(current, { start: null })
-							: current;
-					return merge(base, record, ["rule", "payment"]);
-				},
-				{ from: copy(from) } as Change<D, never>,
-			);
-			next.from = copy(from);
-			if (Object.keys(next).length > 1) others.push(next);
+			const next = mergeChange(copy(from), same, change);
+			if (next) others.push(next);
 			return { ...series, changes: byDay(others, (c) => c.from) };
 		},
 
@@ -332,6 +325,32 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 			if (current != null && toDay(current, "until") < toDay(until, "until"))
 				return { ...series };
 			return { ...series, until };
+		},
+
+		moveException(series, date, toOriginalDate, moveOptions) {
+			requireOriginal(compile(series), toOriginalDate);
+			const day = toDay(date, "date");
+			const to = toDay(toOriginalDate, "toOriginalDate");
+			const { same, others } = split(series.exceptions, (e) => e.date, day);
+			if (same.length === 0)
+				throw new PayruleError(`No exception is stored for ${iso(date)}`);
+			const { same: there, others: rest } = split(others, (e) => e.date, to);
+			if (
+				day !== to &&
+				there.length > 0 &&
+				moveOptions?.onCollision !== "merge"
+			)
+				throw new PayruleError(
+					`${iso(toOriginalDate)} already has an exception; pass onCollision: "merge" to merge them`,
+				);
+			// The carried records first, so the occurrence's own fields win.
+			const next = mergeException(
+				copy(toOriginalDate),
+				[...same, ...there],
+				{},
+			);
+			if (next) rest.push(next);
+			return { ...series, exceptions: byDay(rest, (e) => e.date) };
 		},
 
 		rescheduleFrom(series, originalDate, rule) {
@@ -398,6 +417,10 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 		},
 	};
 	return engine;
+
+	function iso(date: D): string {
+		return isoDateAdapter.fromParts(adapter.toParts(date));
+	}
 
 	/** A date of the caller's as one of the engine's own, so a mutable one isn't shared. */
 	function copy(date: D): D {

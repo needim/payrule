@@ -1,0 +1,169 @@
+import { PayruleError } from "./errors";
+import {
+	type Frequency,
+	type Rule,
+	validateRule,
+	type WeekdaySpec,
+} from "./rule";
+
+const FREQUENCIES: Record<string, Frequency> = {
+	DAILY: "daily",
+	WEEKLY: "weekly",
+	MONTHLY: "monthly",
+	YEARLY: "yearly",
+};
+const SKIPS = {
+	OMIT: "omit",
+	BACKWARD: "backward",
+	FORWARD: "forward",
+} as const;
+
+const fail = (message: string): never => {
+	throw new PayruleError(message);
+};
+
+/** A list of integers, as RRULE writes them: "1,15,-1". */
+const integers = (value: string, part: string): number[] =>
+	value.split(",").map((item) => {
+		const n = Number(item);
+		return /^[+-]?\d+$/.test(item)
+			? n
+			: fail(`Invalid ${part} in RRULE: ${item}`);
+	});
+
+/**
+ * Reads an iCalendar recurrence rule (RFC 5545 `RRULE`, with `SKIP` from RFC 7529) into a
+ * `Rule` with ISO date strings. A leading `RRULE:` is allowed.
+ *
+ * The result means what the RRULE means: without `SKIP`, a day a month doesn't have is left
+ * out, so the rule gets `skip: "omit"` (PayRule's own default is `"backward"`). Parts PayRule
+ * has no equivalent for (`BYYEARDAY`, `BYWEEKNO`, `BYHOUR`…, a week start other than Monday,
+ * a frequency under a day) throw a `PayruleError` rather than being dropped.
+ *
+ * @example
+ * ```ts
+ * parseRRule("RRULE:FREQ=MONTHLY;INTERVAL=3;BYDAY=-1FR;UNTIL=20261231T235959Z");
+ * // { freq: "monthly", interval: 3, byWeekday: ["-1FR"], until: "2026-12-31", skip: "omit" }
+ * ```
+ */
+export function parseRRule(text: string): Rule<string> {
+	if (typeof text !== "string") fail("An RRULE must be a string");
+	const rule: { -readonly [K in keyof Rule<string>]?: Rule<string>[K] } = {};
+	let skip: Rule["skip"] = "omit";
+	const body = text.trim().replace(/^RRULE:/i, "");
+	for (const part of body.split(";")) {
+		if (part === "") continue;
+		const at = part.indexOf("=");
+		const name = part.slice(0, at).toUpperCase();
+		const value = part.slice(at + 1).toUpperCase();
+		if (at < 1 || value === "") fail(`Invalid RRULE part: ${part}`);
+		switch (name) {
+			case "FREQ":
+				rule.freq =
+					FREQUENCIES[value] ??
+					fail(
+						`RRULE frequency ${value} is not supported: daily is the smallest`,
+					);
+				break;
+			case "INTERVAL":
+				rule.interval = integers(value, name)[0] as number;
+				break;
+			case "COUNT":
+				rule.count = integers(value, name)[0] as number;
+				break;
+			case "UNTIL": {
+				const date = /^(\d{4})(\d{2})(\d{2})(T\d{6}Z?)?$/.exec(value);
+				if (!date) fail(`Invalid UNTIL in RRULE: ${value}`);
+				rule.until = `${date?.[1]}-${date?.[2]}-${date?.[3]}`;
+				break;
+			}
+			case "BYDAY":
+				rule.byWeekday = value.split(",").map(
+					// "+1MO" is "1MO"; the rule's own check finds anything else that is wrong.
+					(day) => day.replace(/^\+/, "") as WeekdaySpec,
+				);
+				break;
+			case "BYMONTHDAY":
+				rule.byMonthDay = integers(value, name);
+				break;
+			case "BYMONTH":
+				rule.byMonth = integers(value, name);
+				break;
+			case "BYSETPOS":
+				rule.bySetPos = integers(value, name);
+				break;
+			case "SKIP":
+				skip =
+					SKIPS[value as keyof typeof SKIPS] ??
+					fail(`Invalid SKIP in RRULE: ${value}`);
+				break;
+			case "RSCALE":
+				if (value !== "GREGORIAN")
+					fail(`RRULE calendar ${value} is not supported: only GREGORIAN`);
+				break;
+			case "WKST":
+				if (value !== "MO")
+					fail(
+						`RRULE week start ${value} is not supported: weeks start on Monday`,
+					);
+				break;
+			default:
+				fail(`RRULE part ${name} is not supported`);
+		}
+	}
+	if (!rule.freq) fail("An RRULE needs FREQ");
+	const result = { ...rule, skip } as Rule<string>;
+	const issues = validateRule(result as Rule<unknown>);
+	if (issues.length) fail(`Invalid RRULE: ${issues.join("; ")}`);
+	return result;
+}
+
+/**
+ * Writes a rule as an iCalendar `RRULE` value (without the `RRULE:` name), for a rule with
+ * ISO date strings. `skip` other than `"omit"` is written with `RSCALE=GREGORIAN;SKIP=…`
+ * (RFC 7529), PayRule's default `"backward"` included, so the text means what the rule does.
+ * `byDayType` and `setPosScope` have no RRULE form and throw a `PayruleError`.
+ *
+ * @example
+ * ```ts
+ * formatRRule({ freq: "monthly", byMonthDay: [31] });
+ * // "RSCALE=GREGORIAN;FREQ=MONTHLY;BYMONTHDAY=31;SKIP=BACKWARD"
+ * formatRRule({ freq: "weekly", interval: 2, byWeekday: ["MO", "TH"], skip: "omit" });
+ * // "FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,TH"
+ * ```
+ */
+export function formatRRule(rule: Rule<string>): string {
+	const issues = validateRule(rule as Rule<unknown>);
+	if (issues.length) fail(`Invalid rule: ${issues.join("; ")}`);
+	if (rule.byDayType != null)
+		fail("byDayType has no RRULE form: it follows a business calendar");
+	if (rule.setPosScope === "month")
+		fail('setPosScope "month" has no RRULE form');
+	const skip = rule.skip ?? "backward";
+	const until =
+		rule.until == null
+			? null
+			: (/^(\d{4})-(\d{2})-(\d{2})/.exec(rule.until) ??
+				fail(`Invalid until: ${rule.until}`));
+	const list = (values: readonly (string | number)[] | null | undefined) =>
+		values?.length ? values.join(",") : null;
+	const parts: [string, string | number | null | undefined][] = [
+		["RSCALE", skip === "omit" ? null : "GREGORIAN"],
+		["FREQ", rule.freq.toUpperCase()],
+		[
+			"INTERVAL",
+			rule.interval != null && rule.interval !== 1 ? rule.interval : null,
+		],
+		["BYMONTH", list(rule.byMonth)],
+		["BYMONTHDAY", list(rule.byMonthDay)],
+		["BYDAY", list(rule.byWeekday)],
+		["BYSETPOS", list(rule.bySetPos)],
+		["COUNT", rule.count],
+		["UNTIL", until && `${until[1]}${until[2]}${until[3]}`],
+		["SKIP", skip === "omit" ? null : skip.toUpperCase()],
+	];
+	return parts
+		.filter(([, value]) => value != null)
+		.map(([name, value]) => `${name}=${value}`)
+		.join(";");
+}
