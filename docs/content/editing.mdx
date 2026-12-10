@@ -32,15 +32,15 @@ interface Series<D, P> {
 
 | Edit                             | How                                                                                  |
 | -------------------------------- | ------------------------------------------------------------------------------------ |
-| <Term mark="edited">Change one occurrence</Term> | `exceptions: [{ date: "2024-04-01", patch: { amount: 1250 } }]`                      |
-| <Term mark="cancelled">Cancel one</Term>| `exceptions: [{ date: "2024-04-01", cancelled: true }]`                              |
-| <Term mark="moved">Move one</Term> | `exceptions: [{ date: "2024-04-01", moveTo: "2024-04-03" }]`                         |
-| <Term mark="moved">Set one due date exactly</Term> | `exceptions: [{ date: "2024-04-01", dueDate: "2024-04-01" }]`                        |
-| <Term mark="edited">Change data from here on</Term> | `changes: [{ from: "2024-04-01", patch: { amount: 1100 } }]`                         |
-| <Term mark="schedule">Change the schedule from here on</Term> | `changes: [{ from: "2024-04-01", rule: { freq: "monthly", byMonthDay: [5] } }]`      |
-| <Term mark="moved">Move everything later by N days</Term> | `changes: [{ from: "2024-04-01", shift: 2 }]`                                        |
-| <Term mark="schedule">Pause, then resume</Term> | `changes: [{ from: "2024-04-01", rule: null }, { from: "2024-08-01", rule, start }]` |
-| <Term mark="cancelled">End after an occurrence</Term> | `until: "2024-04-01"`                                                                |
+| <Term mark="edited">Change one occurrence</Term> | `exceptions: [{ date: "2026-04-01", patch: { amount: 1250 } }]`                      |
+| <Term mark="cancelled">Cancel one</Term>| `exceptions: [{ date: "2026-04-01", cancelled: true }]`                              |
+| <Term mark="moved">Move one</Term> | `exceptions: [{ date: "2026-04-01", moveTo: "2026-04-03" }]`                         |
+| <Term mark="moved">Set one due date exactly</Term> | `exceptions: [{ date: "2026-04-01", dueDate: "2026-04-01" }]`                        |
+| <Term mark="edited">Change data from here on</Term> | `changes: [{ from: "2026-04-01", patch: { amount: 1100 } }]`                         |
+| <Term mark="schedule">Change the schedule from here on</Term> | `changes: [{ from: "2026-04-01", rule: { freq: "monthly", byMonthDay: [5] } }]`      |
+| <Term mark="moved">Move everything later by N days</Term> | `changes: [{ from: "2026-04-01", shift: 2 }]`                                        |
+| <Term mark="schedule">Pause, then resume</Term> | `changes: [{ from: "2026-04-01", rule: null }, { from: "2026-08-01", rule, start }]` |
+| <Term mark="cancelled">End after an occurrence</Term> | `until: "2026-04-01"`                                                                |
 
 ## Exceptions: only this one
 

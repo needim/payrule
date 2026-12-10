@@ -37,4 +37,6 @@ createEngine({ adapter: utcDateAdapter }); // Date at UTC midnight
 createEngine({ adapter: localDateAdapter }); // Date at local midnight (date-fns)
 ```
 
+PayRule counts in the ISO (Gregorian) calendar. A `Temporal.PlainDate` in another calendar is read as the same day, and the dates that come back are ISO-calendar ones.
+
 Any other type needs `toParts` and `fromParts` (see `DateAdapter` in the [API reference](/api#DateAdapter)); set `immutable: true` for value types so the engine can reuse the dates it builds.

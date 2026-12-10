@@ -122,5 +122,10 @@ In yearly rules, `setPosScope: "month"` applies `bySetPos` to each month instead
 - The default `skip` is `"backward"`, not RRULE's omission.
 - `start` is not an occurrence unless the rule produces it.
 - `byDayType` and `setPosScope` are extensions.
+- Weeks start on Monday: there is no `WKST`. There is no `BYYEARDAY`, `BYWEEKNO` or anything smaller than a day.
+- `byMonthDay` isn't allowed in weekly rules, `bySetPos` isn't allowed in daily ones, and `count` and `until` can't both be set.
+- A negative month day past the start of a month (`-31` in February) becomes the 1st, unless `skip` is `"omit"`.
+- A day filter doesn't roll: `byMonthDay: [15]` with `byDayType: "businessDay"` leaves out the months where the 15th is a day off. To pay on the nearest business day instead, keep the rule on the 15th and use [`payment.roll`](/business-days).
+- A rule whose dates are more than 400 years apart is treated as finished when walked without an end (`originals()`, `count`); a range query always runs to its end.
 
 `validateRule(rule)` lists a rule's problems without throwing, for forms; `compile` throws a `PayruleError` with the same messages.

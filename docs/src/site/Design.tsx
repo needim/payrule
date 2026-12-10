@@ -110,7 +110,7 @@ const TIMINGS: Timing[] = [
 	{ label: "The same month in the year 2500", us: 2 },
 	{ label: "next() from a date", us: 3.5 },
 	{ label: "One month of a daily series started in 1990", us: 4.3 },
-	{ label: "Compile a series with 432 exceptions and 35 changes", us: 90 },
+	{ label: "Compile a series with 432 exceptions and 35 changes", us: 120 },
 	{ label: "One month of that series", us: 2 },
 	{ label: "One month of 10,000 compiled series, merged", us: 8_000 },
 	{ label: "The same, compiling all 10,000 in the call", us: 19_000 },

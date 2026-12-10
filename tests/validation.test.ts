@@ -50,6 +50,7 @@ describe("payment policies", () => {
 	it.each([
 		[{ grace: -1 }, /grace must be a non-negative integer, got -1/],
 		[{ grace: 1.5 }, /grace must be a non-negative integer, got 1.5/],
+		[{ grace: 3661 }, /grace must be at most 3660, got 3661/],
 		[
 			{ graceUnit: bad("weeks") },
 			/graceUnit must be days or businessDays, got "weeks"/,

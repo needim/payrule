@@ -56,6 +56,14 @@ describe("isoDateAdapter", () => {
 describe("temporalAdapter", () => {
 	const adapter = temporalAdapter(Temporal.PlainDate);
 
+	it("reads a date in another calendar as the same day", () => {
+		const date = Temporal.PlainDate.from("2026-01-15").withCalendar("buddhist");
+		expect(adapter.toParts(date)).toEqual({ year: 2026, month: 1, day: 15 });
+		const engine = createEngine({ adapter });
+		const [only] = engine.compile({ start: date }).between(date, date);
+		expect(only?.date.toString()).toBe("2026-01-15");
+	});
+
 	it("round-trips PlainDates", () => {
 		const date = Temporal.PlainDate.from("2024-02-29");
 		expect(adapter.toParts(date)).toEqual({ year: 2024, month: 2, day: 29 });

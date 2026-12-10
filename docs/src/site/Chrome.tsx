@@ -259,6 +259,7 @@ const FOOTER: [string, string][] = [
 	["API", API_PATH],
 	["Playground", PLAYGROUND_PATH],
 	["llms.txt", "/llms.txt"],
+	["Changelog", `${REPO}/releases`],
 	["GitHub", REPO],
 	["npm", NPM],
 ];

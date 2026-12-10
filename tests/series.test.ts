@@ -895,3 +895,58 @@ describe("mergePatch with nothing to merge", () => {
 		expect(mergePatch(base, undefined)).toBe(base);
 	});
 });
+
+describe("ranges give the same dates wherever they start", () => {
+	it("a rule with decades between its dates", () => {
+		// 29 February on a Monday: 2016, 2044, 2072.
+		const rare = engine.compile({
+			start: "2016-02-29",
+			rule: {
+				freq: "daily",
+				byMonth: [2],
+				byMonthDay: [29],
+				byWeekday: ["MO"],
+				skip: "omit",
+				count: 2,
+			},
+		});
+		const dates = (from: string, to: string) =>
+			rare.between(from, to).map((o) => o.date);
+		expect(dates("2016-01-01", "2080-12-31")).toEqual([
+			"2016-02-29",
+			"2044-02-29",
+		]);
+		expect(dates("2044-02-29", "2044-02-29")).toEqual(["2044-02-29"]);
+		expect(dates("2072-02-29", "2072-02-29")).toEqual([]);
+		expect([...rare.originals()]).toEqual(["2016-02-29", "2044-02-29"]);
+	});
+
+	it("a rule that never gives a date ends its endless walks", () => {
+		const never = engine.compile({
+			start: "2024-01-01",
+			rule: { freq: "monthly", byMonth: [2], byMonthDay: [30], skip: "omit" },
+		});
+		expect([...never.originals()]).toEqual([]);
+		expect(never.next("2024-01-01")).toBeNull();
+	});
+
+	it("a long grace in business days on a calendar with one a week", () => {
+		const mondays = createEngine({
+			calendars: { default: { weekendDays: [2, 3, 4, 5, 6, 7] } },
+		});
+		const series = mondays.compile({
+			start: "2026-01-05",
+			payment: { grace: 90, graceUnit: "businessDays" },
+		});
+		const [only] = series.between("2026-01-05", "2026-01-05");
+		expect(only?.dueDate).toBe("2027-09-27");
+		expect(
+			series
+				.between("2027-09-27", "2027-09-27", { by: "dueDate" })
+				.map((o) => o.date),
+		).toEqual(["2026-01-05"]);
+		expect(
+			series.between("2027-09-20", "2027-09-26", { by: "dueDate" }),
+		).toEqual([]);
+	});
+});

@@ -86,7 +86,19 @@ export function temporalAdapter<D extends PlainDateLike>(PlainDate: {
 }): DateAdapter<D> {
 	return {
 		toParts(date) {
-			const { year, month, day } = date ?? ({} as PlainDateLike);
+			// A date in another calendar (Buddhist, Hebrew, …) is read as the same day in the
+			// ISO calendar, which is the one PayRule counts in and writes back.
+			const other = date as Partial<{
+				calendarId: string;
+				withCalendar(calendar: string): PlainDateLike;
+			}> | null;
+			const iso =
+				other?.calendarId != null &&
+				other.calendarId !== "iso8601" &&
+				typeof other.withCalendar === "function"
+					? other.withCalendar("iso8601")
+					: date;
+			const { year, month, day } = iso ?? ({} as PlainDateLike);
 			if (isValidCivil(year, month, day)) return { year, month, day };
 			throw new PayruleError(
 				// oxlint-disable-next-line typescript/no-base-to-string -- the input can be any runtime value

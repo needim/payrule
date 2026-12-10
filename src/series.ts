@@ -3,7 +3,7 @@ import {
 	type BusinessCalendar,
 	dueDay,
 	type PaymentPolicy,
-	policyReach,
+	dueWindow,
 	validatePolicy,
 } from "./business";
 import {
@@ -145,8 +145,12 @@ export function mergePatch<P>(
 	return result as P;
 }
 
-/** Periods in a row without an occurrence before a rule is treated as exhausted. */
-const MAX_EMPTY_PERIODS = 5000;
+/**
+ * An endless walk gives up on a rule after this long without a date: 400 years, the cycle of
+ * the Gregorian calendar, in days. A walk with an end runs to its end instead, so a range gives
+ * the same dates wherever it starts.
+ */
+const QUIET_DAYS = 146_097;
 /** How far `next`/`previous` look, in days. */
 const MAX_SEARCH_DAYS = 366 * 1000;
 
@@ -328,22 +332,25 @@ export function compileSeries<D, P>(
 			Math.floor((compiled.periodOf(first) - 1) / compiled.step) *
 			compiled.step;
 		let last = Number.NEGATIVE_INFINITY;
-		let empty = 0;
+		let quietSince = first;
 		const days: EpochDay[] = [];
 		for (; ; i += compiled.step) {
-			if (compiled.periodStart(i) > end) return;
+			const periodStart = compiled.periodStart(i);
+			if (periodStart > end) return;
+			if (
+				end === Number.POSITIVE_INFINITY &&
+				periodStart - quietSince > QUIET_DAYS
+			)
+				return;
 			// Each generator has its own array, so resuming another can't overwrite it.
 			days.length = compiled.days(i, days);
-			let produced = false;
 			for (const day of days) {
 				if (day < first || day <= last) continue;
 				if (day > end) return;
 				last = day;
-				produced = true;
+				quietSince = day;
 				yield day;
 			}
-			if (produced) empty = 0;
-			else if (++empty > MAX_EMPTY_PERIODS) return;
 		}
 	}
 
@@ -475,11 +482,13 @@ export function compileSeries<D, P>(
 			(byDue && exception.dueDate !== null);
 
 		for (const segment of segments) {
-			const reach = byDue
-				? policyReach(segment.policy)
-				: { before: 0, after: 0 };
-			const first = lo - segment.shift - reach.after;
-			const last = hi - segment.shift + reach.before;
+			// The dates whose match day can be in the range: by due date, found from the policy
+			// and the calendar themselves, however far a grace period or a roll reaches.
+			const window = byDue
+				? dueWindow(lo, hi, segment.policy, calendar)
+				: { first: lo, last: hi };
+			const first = window.first - segment.shift;
+			const last = window.last - segment.shift;
 			if (first > segment.to || last < segment.from) continue;
 			for (const original of segmentOriginals(segment, first, last)) {
 				const exception = exceptions.get(original);

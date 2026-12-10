@@ -78,6 +78,8 @@ export function validatePolicy(policy: PaymentPolicy): string[] {
 	const { grace, graceUnit, roll } = policy;
 	if (grace != null && !(Number.isInteger(grace) && grace >= 0)) {
 		issues.push(`grace must be a non-negative integer, got ${String(grace)}`);
+	} else if (grace != null && grace > MAX_GRACE) {
+		issues.push(`grace must be at most ${MAX_GRACE}, got ${grace}`);
 	}
 	if (
 		graceUnit != null &&
@@ -95,6 +97,9 @@ export function validatePolicy(policy: PaymentPolicy): string[] {
 	}
 	return issues;
 }
+
+/** Ten years of days: more grace than a payment has, and a bound on the work a due date takes. */
+const MAX_GRACE = 3660;
 
 /** Longest run of non-business days a roll steps over. */
 const MAX_RUN = 366;
@@ -114,19 +119,27 @@ function step(
 	);
 }
 
-/** Worst-case distance between a date and its due date, for range searches. */
-export function policyReach(policy: PaymentPolicy): {
-	before: number;
-	after: number;
-} {
-	const grace = policy.grace ?? 0;
-	const graceDays =
-		policy.graceUnit === "businessDays" ? grace * 2 + MAX_RUN : grace;
-	const rolls = (policy.roll ?? "none") !== "none";
-	return {
-		before: rolls ? MAX_RUN : 0,
-		after: graceDays + (rolls ? MAX_RUN : 0),
-	};
+/**
+ * The dates whose due date can fall in `[lo, hi]`, as a range that holds them all. A due date
+ * never comes earlier for a later date, so the range is found by stepping away from each end,
+ * twice as far each time, until the due date is outside: no assumption about how far a grace
+ * period or a roll can reach on this calendar.
+ */
+export function dueWindow(
+	lo: EpochDay,
+	hi: EpochDay,
+	policy: PaymentPolicy,
+	calendar: BusinessCalendar,
+): { first: EpochDay; last: EpochDay } {
+	if (!(policy.grace ?? 0) && (policy.roll ?? "none") === "none")
+		return { first: lo, last: hi };
+	let first = lo;
+	for (let span = 8; dueDay(first, policy, calendar) >= lo; span *= 2)
+		first = lo - span;
+	let last = hi;
+	for (let span = 8; dueDay(last, policy, calendar) <= hi; span *= 2)
+		last = hi + span;
+	return { first, last };
 }
 
 export function dueDay(
