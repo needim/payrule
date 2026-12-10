@@ -16,6 +16,7 @@ import {
 } from "../support";
 import { Segmented } from "../ui";
 import { DateCard } from "../views";
+import { Tok } from "./Output";
 
 /**
  * "hover" with a pointer that hovers, "tap" on a touch screen (where a tap opens a date's
@@ -37,6 +38,13 @@ const amountText = (amount: number) =>
 	new Intl.NumberFormat("en-US").format(amount);
 
 const WEEKDAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+
+const P = ({ children }: { children: string }) => (
+	<Tok kind="punctuation">{children}</Tok>
+);
+const K = ({ children }: { children: string }) => (
+	<Tok kind="key">{children}</Tok>
+);
 
 /**
  * The calendar an example was computed with, so its dates can be reproduced: the days off and
@@ -72,9 +80,25 @@ function CalendarUsed({
 					: ""}
 			</summary>
 			<code>
-				{`{ weekendDays: [${weekendDays.join(", ")}], holidays: [${near
-					.map((h) => `"${h.date}"`)
-					.join(", ")}] }`}
+				<P>{"{ "}</P>
+				<K>weekendDays</K>
+				<P>{": ["}</P>
+				{weekendDays.map((d, i) => (
+					<span key={d}>
+						{i > 0 && <P>{", "}</P>}
+						<Tok kind="constant">{d}</Tok>
+					</span>
+				))}
+				<P>{"], "}</P>
+				<K>holidays</K>
+				<P>{": ["}</P>
+				{near.map((h, i) => (
+					<span key={h.date}>
+						{i > 0 && <P>{", "}</P>}
+						<Tok kind="string">{`"${h.date}"`}</Tok>
+					</span>
+				))}
+				<P>{"] }"}</P>
 			</code>
 		</details>
 	);
@@ -190,6 +214,13 @@ export function Example({
 	const withDue = result.rows.some(
 		(row) => row.occurrence && row.occurrence.dueDate !== row.occurrence.date,
 	);
+	// The hover line only when some date opens a card: one moved or shifted, or a due date that
+	// isn't the date.
+	const hasCards =
+		withDue ||
+		result.rows.some(
+			(row) => row.occurrence && row.occurrence.date !== row.original,
+		);
 	const explain = (row: (typeof result.rows)[number]) =>
 		derive(row, state, engine, { weekendDays, useHolidays: holidays });
 
@@ -264,8 +295,13 @@ export function Example({
 				</tbody>
 			</table>
 			<figcaption>
-				{caption ?? "Computed by PayRule as this page loads."}{" "}
-				<HoverOrTap capital /> a highlighted date for how it was derived.
+				{caption ?? "Computed by PayRule as this page loads."}
+				{hasCards && (
+					<>
+						{" "}
+						<HoverOrTap capital /> a highlighted date for how it was derived.
+					</>
+				)}
 				<CalendarUsed
 					weekendDays={weekendDays}
 					holidays={holidays}
@@ -504,9 +540,17 @@ export function Household({
 				</tfoot>
 			</table>
 			<figcaption>
-				{caption ?? "Computed by PayRule as this page loads."}{" "}
-				<HoverOrTap capital /> a highlighted date or amount for how it was
-				derived.
+				{caption ?? "Computed by PayRule as this page loads."}
+				{lines.some(
+					({ row, paid, amountSet }) =>
+						row.occurrence && (paid !== row.original || amountSet),
+				) && (
+					<>
+						{" "}
+						<HoverOrTap capital /> a highlighted date or amount for how it was
+						derived.
+					</>
+				)}
 				<CalendarUsed
 					weekendDays={weekendDays}
 					holidays

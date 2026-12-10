@@ -6,45 +6,174 @@ export const meta = {
 	order: 4,
 };
 
+export const bill = {
+	start: "2026-01-15",
+	rule: { freq: "monthly" },
+	payment: { roll: "following" },
+	exceptions: [{ date: "2026-03-15", cancelled: true }],
+};
+
 # Queries
 
-Compile a series once and query it as often as you like. Every query gives the same answer a walk from the first occurrence would: ranges jump straight to their start, but that is only an optimization.
+<div className="lede">
+	Compile a series once and query it as often as you like. Every query gives the same answer
+	a walk from the first occurrence would: ranges jump straight to their start, but that is
+	only an optimization.
+</div>
 
 ```ts twoslash
 import { createEngine, type Series } from "payrule";
 const engine = createEngine();
 declare const definition: Series;
-declare const from: string, to: string, date: string;
 // ---cut---
 const series = engine.compile(definition); // validate once, query many times
-
-series.between(from, to); // by date, sorted by date
-series.between(from, to, { by: "dueDate" }); // by due date, sorted by due date
-series.next(date); // the next occurrence after a date, by its date
-series.next(date, { inclusive: true }); // or on it
-series.previous(date);
-series.next(date, { by: "dueDate" }); // the next payment due
-series.upcoming(date, 5); // the next five from a date on
-series.occurrence(date); // the occurrence of one original date, cancelled or not
-series.between(from, to, { includeCancelled: true }); // cancelled ones too, marked
-
-series.isOriginal(date); // does the rule produce this date?
-series.originals(from); // lazy iterator of original dates
-series.nextOriginal(date); // the rule's dates around a date,
-series.previousOriginal(date); // cancelled or not
-series.orphans(); // exceptions whose date the rule no longer gives
-series.bounds(); // the first and last day the series can touch
 ```
 
-- `between` returns occurrences whose date falls in the range, sorted by date. With `by: "dueDate"` it returns those whose due date falls in it, sorted by due date. Occurrences moved into the range from outside it are found. Cancelled ones are left out unless you pass `includeCancelled`; they then come with `cancelled: true`, for a list that shows them struck through.
-- `next` and `previous` go by an occurrence's date (after shifts and moves), or by its due date with `by: "dueDate"`, which is the one a reminder wants. They skip cancelled occurrences, and return `null` past the end of the series or 1,000 years on.
-- For a reminder, ask for the due day and then for everything due on it: `next(date, { by: "dueDate" })` gives one occurrence, and several can share a due date (Saturday's and Sunday's both rolled to Monday). `between(due, due, { by: "dueDate" })` gives them all.
+| You want | Ask |
+| --- | --- |
+| Every payment in a range | `series.between(from, to)` |
+| Every payment **due** in a range | `series.between(from, to, { by: "dueDate" })` |
+| The next payment, or the next one due | `series.next(date)`, `series.next(date, { by: "dueDate" })` |
+| The next few payments | `series.upcoming(date, 5)` |
+| One payment, by the date your edits use | `series.occurrence(originalDate)` |
+| Whether the rule gives a date | `series.isOriginal(date)` |
+| The range the series can touch, for a database | `series.bounds()` |
+| Many series in one list | `engine.between([{ key, series }, …], from, to)` |
+
+The outputs below come from one bill, computed as the page loads: on the 15th, due the next business day when that's a weekend, with <Term mark="cancelled">March cancelled</Term>.
+
+```ts twoslash
+import type { Series } from "payrule";
+const bill: Series =
+// ---cut---
+{
+	start: "2026-01-15",
+	rule: { freq: "monthly" },
+	payment: { roll: "following" },
+	exceptions: [{ date: "2026-03-15", cancelled: true }],
+}
+```
+
+## Ranges
+
+```ts twoslash
+import type { CompiledSeries } from "payrule";
+declare const series: CompiledSeries;
+// ---cut---
+series.between("2026-01-01", "2026-04-30"); // by date, sorted by date
+series.between("2026-02-16", "2026-02-16", { by: "dueDate" }); // by due date
+series.between("2026-01-01", "2026-04-30", { includeCancelled: true }); // with cancelled
+```
+
+<Output
+	series={bill}
+	calls={[
+		['between("2026-01-01", "2026-04-30")', (s) => s.between("2026-01-01", "2026-04-30")],
+		['between("2026-02-16", "2026-02-16", { by: "dueDate" })', (s) => s.between("2026-02-16", "2026-02-16", { by: "dueDate" })],
+		['between("2026-01-01", "2026-04-30", { includeCancelled: true })', (s) => s.between("2026-01-01", "2026-04-30", { includeCancelled: true })],
+	]}
+/>
+
+- **By date** (the default): occurrences whose `date` is in the range, sorted by date. One moved into the range from outside it is found.
+- **By due date**: those whose `dueDate` is in the range, sorted by due date. 15 February is a Sunday, so it is due on Monday the 16th.
+- **Cancelled** occurrences are left out unless you pass `includeCancelled`; then they come with `cancelled: true`, for a list that shows them struck through.
+
+## One occurrence
+
+```ts twoslash
+import type { CompiledSeries } from "payrule";
+declare const series: CompiledSeries;
+// ---cut---
+series.next("2026-02-01"); // the next one after a date
+series.next("2026-02-15", { by: "dueDate" }); // the next one due after a date
+series.previous("2026-04-10"); // the one before
+series.upcoming("2026-02-01", 3); // the next three, from a date on
+series.occurrence("2026-03-15"); // by original date, cancelled or not
+```
+
+<Output
+	series={bill}
+	calls={[
+		['next("2026-02-01")', (s) => s.next("2026-02-01")],
+		['next("2026-02-15", { by: "dueDate" })', (s) => s.next("2026-02-15", { by: "dueDate" })],
+		['previous("2026-04-10")', (s) => s.previous("2026-04-10")],
+		['upcoming("2026-02-01", 3)', (s) => s.upcoming("2026-02-01", 3)],
+		['occurrence("2026-03-15")', (s) => s.occurrence("2026-03-15")],
+	]}
+/>
+
+- `next` and `previous` go by an occurrence's `date`, or by its `dueDate` with `by: "dueDate"`. Pass `inclusive: true` to count the date itself. They skip cancelled occurrences, which is why `previous("2026-04-10")` is February's and `upcoming` goes from February to April.
 - `upcoming` gives the next `count` occurrences on or after a date ("the next five payments"), by date or by due date, without guessing a range.
-- `bounds` gives the range no date or due date of the series falls outside, with `to: null` for a series without an end: two columns to [select entries by in a database](/design#showing-one-month-of-a-user-s-entries).
-- `occurrence` looks one occurrence up by its original date, the key your exceptions use; `null` when the rule doesn't give that date.
-- `isOriginal`, `originals`, `nextOriginal` and `previousOriginal` answer about the rule's dates, cancelled ones included: they are what exceptions are keyed by. `orphans` lists the exceptions [a schedule change left without a date](/editing#when-the-schedule-changes-under-existing-edits). `originals` is lazy and can be endless: take what you need from it, don't spread it.
-- `engine.between` does the same over many series at once: see [Getting started](/getting-started#many-entries-at-once).
+- `occurrence` looks one up by its **original date**, the key your exceptions use. It finds cancelled ones too, and gives `null` when the rule doesn't give that date.
+- `next`, `previous` and `occurrence` give `null` when there is nothing: past the end of the series, or more than 1,000 years on.
+
+<Callout>
+**For a reminder, ask twice.** `next(date, { by: "dueDate" })` gives one occurrence, but several can share a due date: Saturday's and Sunday's both roll to Monday. Ask for the due day first, then for everything due on it with `between(due, due, { by: "dueDate" })`.
+</Callout>
+
+## The rule's own dates
+
+Exceptions are keyed by the dates the rule gives, before moves and shifts. These answer about those dates, cancelled ones included:
+
+```ts twoslash
+import type { CompiledSeries } from "payrule";
+declare const series: CompiledSeries;
+// ---cut---
+series.isOriginal("2026-03-15"); // does the rule give this date?
+series.nextOriginal("2026-03-15"); // the rule's dates around a date
+series.previousOriginal("2026-03-15");
+series.originals("2026-01-01"); // every one from a date on, lazily
+series.orphans(); // exceptions whose date the rule no longer gives
+```
+
+<Output
+	series={bill}
+	calls={[
+		['isOriginal("2026-03-15")', (s) => s.isOriginal("2026-03-15")],
+		['nextOriginal("2026-03-15")', (s) => s.nextOriginal("2026-03-15")],
+		['previousOriginal("2026-03-15")', (s) => s.previousOriginal("2026-03-15")],
+		["the first four of originals(\"2026-01-01\")", (s) => { const out = []; for (const d of s.originals("2026-01-01")) { out.push(d); if (out.length === 4) break; } return out; }],
+		["orphans()", (s) => s.orphans()],
+	]}
+/>
+
+`isOriginal("2026-03-15")` is `true` although March is cancelled: the rule gives the date, an exception cancels it. `orphans` lists the exceptions [a schedule change left without a date](/editing#when-the-schedule-changes-under-existing-edits); here there are none.
+
+<Callout tone="warning">
+**`originals` can be endless.** It is a lazy iterator: take what you need from it with a loop and `break`. Spreading it (`[...series.originals(from)]`) never finishes for a series without an end.
+</Callout>
+
+## Bounds
+
+```ts twoslash
+import type { CompiledSeries } from "payrule";
+declare const series: CompiledSeries;
+// ---cut---
+series.bounds(); // the first and last day any date or due date can fall on
+```
+
+<Output series={bill} calls={[["bounds()", (s) => s.bounds()]]} />
+
+No date or due date of the series falls outside `bounds()`; `to` is `null` for a series without an end. Kept in two columns, they let a database [select the entries that can have a payment in a month](/design#showing-one-month-of-a-user-s-entries) before you expand them.
+
+## Many series
+
+`engine.between` takes many series, each with your key, and merges their occurrences by date, for a ledger, a calendar or a cash flow. See [Getting started](/getting-started#many-entries-at-once).
 
 ## Errors
 
-Invalid series throw a `PayruleError` from `compile`, with a message that names the field: `Invalid changes[0].payment: grace must be a non-negative integer, got -2`. That covers the shape too (a `changes` that isn't a list, a rule field PayRule doesn't have), so a series read from a database fails loudly instead of being half understood. For a form, or to check stored data without a try and catch, `engine.validate(series)` returns every problem as a list of those same messages (empty when `compile` would accept it; it also reports fields nothing reads, like a misspelt `canceled`, which `compile` lets through), and `validateRule(rule)` does the same for a rule alone. `engine.issues(series)` gives the same problems as records, `{ path: "changes[0].from", code: "before-start", message }`, for a form that shows each beside its field or words it in its own language.
+`compile` throws a `PayruleError` when a series is invalid, with a message that names the field:
+
+```txt
+Invalid changes[0].payment: grace must be a non-negative integer, got -2
+```
+
+That covers the shape too (a `changes` that isn't a list, a rule field PayRule doesn't have), so a series read from a database fails loudly instead of being half understood. To check without a `try`:
+
+| Call | Gives | For |
+| --- | --- | --- |
+| `engine.validate(series)` | every problem, as the messages `compile` throws (empty when it would accept the series) | checking stored data |
+| `engine.issues(series)` | the same problems as records: `{ path: "changes[0].from", code: "before-start", message }` | a form that shows each beside its field, or words it in its own language |
+| `validateRule(rule)` | a rule's problems, as messages | a rule on its own |
+
+`validate` and `issues` also report fields nothing reads, like a misspelt `canceled`, which `compile` lets through.

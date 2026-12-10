@@ -120,7 +120,11 @@ Computing on read is the whole idea, and it has a price. Each cost below comes w
 
 ### Edits outlive their dates
 
-The one to plan for. Edits before a schedule change are safe: the old rule still gives their dates. But an edit made ahead of time, after the change, can name a date the new rule doesn't give. Set June's payment to 1,250, then move the schedule from the 15th to the 26th from April on, and nothing is on 15 June any more: 26 June comes out at the old 1,000.
+The one to plan for. An edit is stored under a **date**, not under a payment. Edits from before a schedule change are safe, since the old rule still gives their dates. An edit made ahead of time is the one that can be left behind:
+
+1. June's payment is on the 15th, and it's <Term mark="edited">set to 1,250</Term>. The edit is stored under **15 June**.
+2. The schedule <Term mark="schedule">moves to the 26th</Term>, from **April** on.
+3. June's payment is now on **26 June**, and nothing is on 15 June. The edit applies to nothing, so 26 June pays the old 1,000.
 
 <OrphanedEdit />
 

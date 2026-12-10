@@ -6,6 +6,18 @@ export const meta = {
 	order: 1,
 };
 
+import { mergePatch } from "../../src";
+
+export const rentSeries = {
+	start: "2026-01-01",
+	rule: { freq: "monthly" },
+	payment: { roll: "following" },
+	changes: [{ from: "2026-03-01", patch: { amount: 1100 } }],
+	exceptions: [{ date: "2026-05-01", cancelled: true }],
+};
+
+export const gettingStartedHolidays = ["2026-01-01", "2026-05-01"];
+
 # Getting started
 
 <div className="lede">
@@ -53,6 +65,15 @@ const rent = engine.compile({
 });
 ```
 
+<Output
+	series={rentSeries}
+	holidays={gettingStartedHolidays}
+	calls={[
+		['rent.occurrence("2026-03-01")', (rent) => rent.occurrence("2026-03-01")],
+		['rent.occurrence("2026-05-01")', (rent) => rent.occurrence("2026-05-01")],
+	]}
+/>
+
 `compile` validates the series and throws a `PayruleError` naming the field when something is off. Keep the result: queries on it are cheap.
 
 ## Ask for a range
@@ -65,6 +86,15 @@ const rent = engine.compile({ start: "2026-01-01", rule: { freq: "monthly" } });
 rent.between("2026-01-01", "2026-06-30"); // every occurrence in the range
 rent.next("2026-04-15"); // the next one after a date
 ```
+
+<Output
+	series={rentSeries}
+	holidays={gettingStartedHolidays}
+	calls={[
+		['rent.between("2026-01-01", "2026-06-30")', (rent) => rent.between("2026-01-01", "2026-06-30")],
+		['rent.next("2026-04-15")', (rent) => rent.next("2026-04-15")],
+	]}
+/>
 
 These are the series' first six occurrences, computed here by the same engine, with the entry's own amount (1,000) merged in. `between` returns five of them: it leaves the cancelled one out unless you pass `includeCancelled`.
 
@@ -94,8 +124,16 @@ import { mergePatch } from "payrule";
 
 const entry = { label: "Rent", amount: 1000 };
 const [march] = rent.between("2026-03-01", "2026-03-31");
-mergePatch(entry, march?.patch); // { label: "Rent", amount: 1100 }
+mergePatch(entry, march?.patch);
 ```
+
+<Output
+	series={rentSeries}
+	holidays={gettingStartedHolidays}
+	calls={[
+		["mergePatch(entry, march?.patch)", (rent) => mergePatch({ label: "Rent", amount: 1000 }, rent.between("2026-03-01", "2026-03-31")[0]?.patch)],
+	]}
+/>
 
 ## Many entries at once
 
@@ -119,8 +157,17 @@ engine.between(
 	],
 	"2026-01-01",
 	"2026-12-31",
-); // [{ key: "rent", date: "2026-01-01", … }, { key: "salary", date: "2026-01-30", … }, …]
+);
 ```
+
+<Output
+	series={rentSeries}
+	holidays={gettingStartedHolidays}
+	limit={6}
+	calls={[
+		["engine.between(…)", (rent, engine) => engine.between([{ key: "rent", series: rent }, { key: "salary", series: { start: "2026-01-01", rule: { freq: "monthly", byDayType: "businessDay", bySetPos: [-1] } } }], "2026-01-01", "2026-12-31")],
+	]}
+/>
 
 </Steps>
 

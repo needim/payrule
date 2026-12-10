@@ -67,6 +67,53 @@ const wrapLines: ShikiTransformer = {
 	},
 };
 
+type HastNode = {
+	type: string;
+	tagName?: string;
+	value?: string;
+	properties?: Record<string, unknown>;
+	children?: HastNode[];
+};
+
+let inlineHighlighter: ReturnType<typeof createHighlighter> | undefined;
+
+/**
+ * Inline code that reads as an expression (`{ freq: "monthly" }`, `between(from, to)`), coloured
+ * like the blocks: TypeScript through the same theme, as spans inside the chip. A bare name
+ * (`count`, `start`) and a quoted message stay plain, so prose isn't speckled with colour.
+ */
+function rehypeInlineCode() {
+	return async (tree: HastNode) => {
+		inlineHighlighter ??= createHighlighter({ themes: [theme], langs: ["ts"] });
+		const highlighter = await inlineHighlighter;
+		const walk = (node: HastNode) => {
+			for (const child of node.children ?? []) {
+				if (child.type !== "element") continue;
+				if (child.tagName === "pre") continue;
+				const only =
+					child.children?.length === 1 ? child.children[0] : undefined;
+				if (
+					child.tagName === "code" &&
+					only?.type === "text" &&
+					/[{[(":]/.test(only.value ?? "") &&
+					// A message quoted in the text ("Invalid changes[0]…") is prose, not code.
+					!/^[A-Z][a-z]+ /.test(only.value ?? "")
+				) {
+					const root = highlighter.codeToHast(only.value ?? "", {
+						lang: "ts",
+						theme: "payrule",
+						structure: "inline",
+					}) as HastNode;
+					child.children = root.children ?? [];
+					continue;
+				}
+				walk(child);
+			}
+		};
+		walk(tree);
+	};
+}
+
 /** Markdown in TSDoc, as hover popups show it: `code` spans; the rest stays text. */
 function inlineMarkdown(markdown: string) {
 	return markdown.split(/(`[^`]+`)/).map((part) =>
@@ -301,6 +348,7 @@ export default defineConfig({
 				remarkPlugins: [remarkGfm],
 				rehypePlugins: [
 					rehypeSlug,
+					rehypeInlineCode,
 					[
 						rehypeShiki,
 						{
