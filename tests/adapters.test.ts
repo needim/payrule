@@ -57,10 +57,24 @@ describe("temporalAdapter", () => {
 	const adapter = temporalAdapter(Temporal.PlainDate);
 
 	it("reads a date in another calendar as the same day", () => {
-		const date = Temporal.PlainDate.from("2026-01-15").withCalendar("buddhist");
-		expect(adapter.toParts(date)).toEqual({ year: 2026, month: 1, day: 15 });
+		// What a PlainDate in the Buddhist calendar looks like: its own year, and the way back
+		// to ISO. (The polyfill only has other calendars in its full build.)
+		const iso = Temporal.PlainDate.from("2026-01-15");
+		const buddhist = {
+			year: 2569,
+			month: 1,
+			day: 15,
+			calendarId: "buddhist",
+			withCalendar: (calendar: string) => (calendar === "iso8601" ? iso : null),
+		} as unknown as Temporal.PlainDate;
+		expect(adapter.toParts(buddhist)).toEqual({
+			year: 2026,
+			month: 1,
+			day: 15,
+		});
+		expect(adapter.toParts(iso)).toEqual({ year: 2026, month: 1, day: 15 });
 		const engine = createEngine({ adapter });
-		const [only] = engine.compile({ start: date }).between(date, date);
+		const [only] = engine.compile({ start: buddhist }).between(iso, iso);
 		expect(only?.date.toString()).toBe("2026-01-15");
 	});
 
