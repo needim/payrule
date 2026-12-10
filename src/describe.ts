@@ -1,66 +1,131 @@
 import { dayOfWeek, isValidCivil, toEpochDay } from "./calendar";
 import { PayruleError } from "./errors";
-import { type Rule, validateRule } from "./rule";
+import { enLocale } from "./locales/en";
+import {
+	type Frequency,
+	type Rule,
+	validateRule,
+	type WeekdayCode,
+} from "./rule";
 
-const WEEKDAYS: Record<string, string> = {
-	MO: "Monday",
-	TU: "Tuesday",
-	WE: "Wednesday",
-	TH: "Thursday",
-	FR: "Friday",
-	SA: "Saturday",
-	SU: "Sunday",
-};
-const MONTHS = [
-	"January",
-	"February",
-	"March",
-	"April",
-	"May",
-	"June",
-	"July",
-	"August",
-	"September",
-	"October",
-	"November",
-	"December",
+const WEEKDAY_CODES: readonly WeekdayCode[] = [
+	"MO",
+	"TU",
+	"WE",
+	"TH",
+	"FR",
+	"SA",
+	"SU",
 ];
-const DAY_TYPES = {
-	weekday: "weekday",
-	weekend: "weekend day",
-	businessDay: "business day",
-};
-
-/** "A", "A and B", "A, B and C". */
-const list = (items: readonly string[]) =>
-	[items.slice(0, -1).join(", "), items.at(-1)].filter(Boolean).join(" and ");
-
-/** 1st, 2nd, 3rd, 11th, 22nd. */
-const ordinal = (n: number) => {
-	const teen = n % 100 >= 11 && n % 100 <= 13;
-	return `${n}${teen ? "th" : (["th", "st", "nd", "rd"][n % 10] ?? "th")}`;
-};
-
-/** A position as words: first, second, last, 3rd-to-last. */
-const position = (n: number) =>
-	n > 0
-		? (["first", "second", "third", "fourth", "fifth"][n - 1] ?? ordinal(n))
-		: n === -1
-			? "last"
-			: `${n === -2 ? "second" : n === -3 ? "third" : ordinal(-n)}-to-last`;
-
-const monthDay = (n: number) =>
-	n > 0
-		? `the ${ordinal(n)}`
-		: n === -1
-			? "the last day"
-			: `the ${position(n)} day`;
+const UNITS = {
+	daily: "day",
+	weekly: "week",
+	monthly: "month",
+	yearly: "year",
+} as const;
 
 /**
- * A rule in plain English: "Monthly on the last business day", "Every 2 weeks on Monday and
- * Thursday, 10 times". For a default label, a log line or a confirmation; an app with its own
- * languages words its rules itself. Give `start` (an ISO date) to name the day a rule takes
- * from it: without it, "Monthly" stays "Monthly", with it, "Monthly on the 15th".
+ * The days a rule falls on, as `describeRule` reads them. Weekdays are codes (`"FR"`), days of
+ * the month are 1–31 or negative from the end, positions are 1 for the first and -1 for the
+ * last.
+ */
+export type RuleDays =
+	/**
+	 * Days picked by position among a kind of day: "the last business day", "the first of the
+	 * Mondays and Tuesdays of the year". With `dayType`, `weekdays` narrows it ("business day that is a
+	 * Friday"); without, the day is any of `weekdays`. `monthDays` narrows it further. `of` is
+	 * what the positions count within: the rule's own period (or its one month), each month of
+	 * a yearly rule, or the year.
+	 */
+	| {
+			type: "nth";
+			positions: readonly number[];
+			dayType: NonNullable<Rule["byDayType"]> | null;
+			weekdays: readonly WeekdayCode[];
+			monthDays: readonly number[];
+			of: "period" | "month" | "year";
+	  }
+	/**
+	 * Days of the month: "the 1st and the 15th". With `dayType` or `weekdays`, only when the
+	 * day is one ("the 13th when it is a Friday"). `everyMonth` is set for a yearly rule that
+	 * names no months, whose days are those of every month.
+	 */
+	| {
+			type: "monthDays";
+			monthDays: readonly number[];
+			dayType: NonNullable<Rule["byDayType"]> | null;
+			weekdays: readonly WeekdayCode[];
+			everyMonth: boolean;
+	  }
+	/** Every day of a kind: "every business day", "every business day that is a Friday". */
+	| {
+			type: "every";
+			dayType: NonNullable<Rule["byDayType"]>;
+			weekdays: readonly WeekdayCode[];
+	  }
+	/**
+	 * Weekdays, each with its position (`nth`, 0 for every one): "Monday and Thursday", "the
+	 * first Monday and the last Friday". `ofYear` is set when the positions count within the
+	 * year.
+	 */
+	| {
+			type: "weekdays";
+			weekdays: readonly { day: WeekdayCode; nth: number }[];
+			ofYear: boolean;
+	  };
+
+/**
+ * A rule taken apart for wording, with everything `describeRule` works out already decided:
+ * the day and month a rule takes from its start, which phrase the positions belong to, and
+ * what happens to a day some months don't have. A `RuleLocale` turns it into a sentence.
+ */
+export interface RuleParts {
+	freq: Frequency;
+	/** Every `interval` periods; 1 when the rule doesn't say. */
+	interval: number;
+	/** The months the rule names (1–12), or takes from its start; empty for all. */
+	months: readonly number[];
+	/** The days within the period, or `null` when nothing names them. */
+	days: RuleDays | null;
+	/**
+	 * What happens to a day of the month that some months don't have, when the rule can meet
+	 * one: left out (`"omitted"`), or replaced by the month's first day, its last day, or the
+	 * 1st of the next month.
+	 */
+	missing: readonly ("omitted" | "firstDay" | "lastDay" | "nextMonth")[];
+	/**
+	 * Positions `days` couldn't say: of the days listed, the ones kept in each `per` ("the last
+	 * of these each month").
+	 */
+	pick: {
+		positions: readonly number[];
+		per: "day" | "week" | "month" | "year";
+	} | null;
+	/** The rule's `count`, when it has one. */
+	count: number | null;
+	/** The rule's `until` as written, when it has one. A rule has a `count`, an `until` or neither. */
+	until: string | null;
+}
+
+/**
+ * A language for `describeRule`: the parts of a rule in, a sentence out. `enLocale` and
+ * `trLocale` are built in; write one for any other language.
+ *
+ * @example
+ * ```ts
+ * const short: RuleLocale = ({ freq, interval }) => `${interval}× ${freq}`;
+ * describeRule({ freq: "weekly", interval: 2 }, { locale: short });
+ * // "2× weekly"
+ * ```
+ */
+export type RuleLocale = (parts: RuleParts) => string;
+
+/**
+ * A rule in plain words: "Monthly on the last business day", "Every 2 weeks on Monday and
+ * Thursday, 10 times". For a default label, a log line or a confirmation. Give `start` (an ISO
+ * date) to name the day a rule takes from it: without it, "Monthly" stays "Monthly", with it,
+ * "Monthly on the 15th". English unless `locale` says otherwise: `trLocale` for Turkish, or a
+ * function of your own for another language.
  *
  * @example
  * ```ts
@@ -68,11 +133,13 @@ const monthDay = (n: number) =>
  * // "Monthly on the last business day"
  * describeRule({ freq: "monthly" }, { start: "2026-01-31" });
  * // "Monthly on the 31st (or the month's last day)"
+ * describeRule({ freq: "monthly", byWeekday: ["-1FR"] }, { locale: trLocale });
+ * // "Her ayın son cuma günü"
  * ```
  */
 export function describeRule(
 	rule: Rule<string>,
-	options?: { start?: string | null },
+	options?: { start?: string | null; locale?: RuleLocale },
 ): string {
 	const problems = validateRule(rule as Rule<unknown>);
 	if (problems.length)
@@ -90,35 +157,20 @@ export function describeRule(
 			: null;
 	const startDay = start?.day ?? null;
 	const startMonth = start?.month ?? null;
-	const every = rule.interval ?? 1;
-	const unit = {
-		daily: "day",
-		weekly: "week",
-		monthly: "month",
-		yearly: "year",
-	}[rule.freq];
-	let text =
-		every === 1
-			? {
-					daily: "Daily",
-					weekly: "Weekly",
-					monthly: "Monthly",
-					yearly: "Yearly",
-				}[rule.freq]
-			: `Every ${every} ${unit}s`;
+	const { freq } = rule;
+	const interval = rule.interval ?? 1;
+	const dayType = rule.byDayType ?? null;
 
 	const weekdays = (rule.byWeekday ?? []).map((spec) => {
 		// A valid rule's weekdays are a position and a code.
 		const [, n, code] = /^([+-]?\d+)?(\w\w)$/.exec(spec) as RegExpExecArray;
-		const name = WEEKDAYS[code as string] as string;
-		return { name, n: n ? Number(n) : 0 };
+		return { day: code as WeekdayCode, nth: n ? Number(n) : 0 };
 	});
+	const codes = weekdays.map((w) => w.day);
 	const monthDays = rule.byMonthDay ?? [];
 	const positions = rule.bySetPos ?? [];
-	const yearly = rule.freq === "yearly";
-	const picksDays = Boolean(
-		rule.byDayType || weekdays.length || monthDays.length,
-	);
+	const yearly = freq === "yearly";
+	const picksDays = Boolean(dayType || weekdays.length || monthDays.length);
 	// The months a rule names. A yearly rule that picks its own days runs through the whole
 	// year; one that doesn't takes its month, like its day, from the start.
 	const months = rule.byMonth?.length
@@ -126,123 +178,142 @@ export function describeRule(
 		: yearly && !picksDays && startMonth !== null
 			? [startMonth]
 			: [];
-	const monthNames = list(months.map((m) => MONTHS[m - 1] as string));
 	// What "the last" counts within, when one phrase can say it: a month ("the last Friday"),
 	// a week, or a year with no months named. Positions over several named months of a year
 	// are spelled out instead.
 	const within =
-		rule.freq !== "yearly" || months.length === 1
-			? ""
+		!yearly || months.length === 1
+			? "period"
 			: rule.setPosScope === "month"
-				? " of each month"
+				? "month"
 				: months.length
 					? null
-					: " of the year";
-	const nth = list(positions.map(position));
-	const either = (names: readonly string[]) =>
-		list(names).replace(" and ", " or ");
-
-	// The days, as "on …": a kind of day, weekdays, days of the month, or the start's own.
-	let days = "";
-	// Whether `days` says the positions already.
-	let placed = false;
-	if (rule.byDayType) {
-		const kind = `${DAY_TYPES[rule.byDayType]}${
-			weekdays.length ? ` that is a ${either(weekdays.map((w) => w.name))}` : ""
-		}`;
-		placed = positions.length > 0 && within !== null;
-		if (placed)
-			days = `the ${nth} ${kind}${monthDays.length ? ` among ${list(monthDays.map(monthDay))}` : ""}${within}`;
-		else if (monthDays.length)
-			days = `${list(monthDays.map(monthDay))} when it is a ${kind}`;
-		else days = `every ${kind}`;
-	} else if (weekdays.length && monthDays.length) {
-		days = `${list(monthDays.map(monthDay))} when it is a ${either(weekdays.map((w) => w.name))}`;
-	} else if (weekdays.length) {
-		placed =
-			positions.length > 0 &&
-			within !== null &&
-			rule.freq !== "weekly" &&
-			weekdays.every((w) => !w.n);
-		days = placed
-			? `the ${nth} ${either(weekdays.map((w) => w.name))}${within}`
-			: list(
-					weekdays.map((w) =>
-						w.n
-							? // A positioned weekday counts within the year when no months are named.
-								`the ${position(w.n)} ${w.name}${yearly && !months.length ? " of the year" : ""}`
-							: rule.freq === "weekly" || rule.freq === "daily"
-								? w.name
-								: `every ${w.name}`,
-					),
-				);
-	} else if (monthDays.length) {
-		days = `${list(monthDays.map(monthDay))}${yearly && !months.length ? " of every month" : ""}`;
-	} else if (
-		startDay !== null &&
-		(rule.freq === "monthly" || rule.freq === "yearly")
-	) {
-		days = monthDay(startDay);
-	} else if (start && rule.freq === "weekly") {
-		days = Object.values(WEEKDAYS)[
-			dayOfWeek(toEpochDay(start.year, start.month, start.day)) - 1
-		] as string;
-	}
-
-	if (yearly) {
-		if (months.length) text += ` in ${monthNames}`;
-		if (days) text += `${months.length ? "," : ""} on ${days}`;
-	} else {
-		if (days) text += ` on ${days}`;
-		if (months.length) text += ` in ${monthNames}`;
-	}
-
-	// A day some of the rule's months don't have, and what happens then. Only monthly and
-	// yearly rules take a day from the start.
+					: "year";
+	// The days of the month: the rule's, or the start's own. Only monthly and yearly rules
+	// take a day from the start.
 	const dayNumbers = monthDays.length
 		? monthDays
-		: startDay !== null &&
-			  !picksDays &&
-			  (rule.freq === "monthly" || rule.freq === "yearly")
+		: startDay !== null && !picksDays && (freq === "monthly" || yearly)
 			? [startDay]
 			: [];
-	// The months the day is looked for in: the named ones, those a monthly rule reaches from
-	// its start (every 12 months from January is always January), or any; February is the
-	// shortest.
+
+	// A yearly rule that names no months has its days of the month in every one.
+	const everyMonth = yearly && !months.length;
+
+	// A kind of day, weekdays, days of the month, or the start's own.
+	let days: RuleDays | null = null;
+	// A position among one day of the period is that day or nothing: "the 31st when it is a
+	// business day" says it, where "the first business day among the 31st" doesn't.
+	const single =
+		dayNumbers.length === 1 && within !== null && within !== "year";
+	// Days of the month are of a month: over a year they are listed, and the positions pick
+	// from the list ("the 31st of every month …, the first of these each year").
+	const listed = within === "year" && monthDays.length > 0;
+	if (dayType) {
+		if (positions.length && within && !single && !listed)
+			days = {
+				type: "nth",
+				positions,
+				dayType,
+				weekdays: codes,
+				monthDays,
+				of: within,
+			};
+		else if (monthDays.length)
+			days = {
+				type: "monthDays",
+				monthDays,
+				dayType,
+				weekdays: codes,
+				everyMonth,
+			};
+		else days = { type: "every", dayType, weekdays: codes };
+	} else if (weekdays.length && monthDays.length) {
+		days = {
+			type: "monthDays",
+			monthDays,
+			dayType,
+			weekdays: codes,
+			everyMonth,
+		};
+	} else if (weekdays.length) {
+		days =
+			positions.length &&
+			within &&
+			freq !== "weekly" &&
+			weekdays.every((w) => !w.nth)
+				? {
+						type: "nth",
+						positions,
+						dayType,
+						weekdays: codes,
+						monthDays,
+						of: within,
+					}
+				: // A positioned weekday counts within the year when no months are named.
+					{ type: "weekdays", weekdays, ofYear: yearly && !months.length };
+	} else if (dayNumbers.length) {
+		days = {
+			type: "monthDays",
+			monthDays: dayNumbers,
+			dayType,
+			weekdays: codes,
+			everyMonth,
+		};
+	} else if (start && freq === "weekly") {
+		const day = WEEKDAY_CODES[
+			dayOfWeek(toEpochDay(start.year, start.month, start.day)) - 1
+		] as WeekdayCode;
+		days = { type: "weekdays", weekdays: [{ day, nth: 0 }], ofYear: false };
+	}
+
+	// A day some of the rule's months don't have, and what happens then. The months the day is
+	// looked for in: the named ones, those a monthly rule reaches from its start (every 12
+	// months from January is always January), or any; February is the shortest.
 	const reached = months.length
 		? months
-		: rule.freq === "monthly" && startMonth !== null
-			? MONTHS.map((_, k) => ((startMonth - 1 + k * every) % 12) + 1)
+		: freq === "monthly" && startMonth !== null
+			? Array.from(
+					{ length: 12 },
+					(_, k) => ((startMonth - 1 + k * interval) % 12) + 1,
+				)
 			: [2];
 	const shortest = Math.min(
 		...reached.map((month) =>
 			month === 2 ? 28 : [4, 6, 9, 11].includes(month) ? 30 : 31,
 		),
 	);
-	const missing = dayNumbers.filter((day) => Math.abs(day) > shortest);
-	if (missing.length) {
-		const skip = rule.skip ?? "backward";
-		const notes = new Set(
-			missing.map((day) =>
+	const skip = rule.skip ?? "backward";
+	const missing = new Set(
+		dayNumbers
+			.filter((day) => Math.abs(day) > shortest)
+			.map((day) =>
 				skip === "omit"
-					? "only in months that have it"
+					? "omitted"
 					: // Counting from the end past the start of a month stops at its first day.
 						day < 0
-						? "or the month's first day"
+						? "firstDay"
 						: skip === "backward"
-							? "or the month's last day"
-							: "or the 1st of the next month",
+							? "lastDay"
+							: "nextMonth",
 			),
-		);
-		text += ` (${[...notes].join(", ")})`;
-	}
+	);
 
-	// Positions no phrase above could say: which of the days listed, in each period.
-	if (positions.length && !placed && days)
-		text += `, the ${nth} of these each ${rule.setPosScope === "month" ? "month" : unit}`;
-
-	if (rule.count != null)
-		text += `, ${rule.count === 1 ? "once" : `${rule.count} times`}`;
-	else if (rule.until != null) text += `, until ${rule.until}`;
-	return text;
+	return (options?.locale ?? enLocale)({
+		freq,
+		interval,
+		months,
+		days,
+		missing: [...missing],
+		// Positions no phrase above could say: which of the days listed, in each period.
+		pick:
+			positions.length && days && days.type !== "nth" && !single
+				? {
+						positions,
+						per: rule.setPosScope === "month" ? "month" : UNITS[freq],
+					}
+				: null,
+		count: rule.count ?? null,
+		until: rule.until ?? null,
+	});
 }

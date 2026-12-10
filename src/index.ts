@@ -8,7 +8,12 @@ export {
 } from "./adapters";
 export type { CalendarSpec, PaymentPolicy } from "./business";
 export type { CivilDate } from "./calendar";
-export { describeRule } from "./describe";
+export {
+	describeRule,
+	type RuleDays,
+	type RuleLocale,
+	type RuleParts,
+} from "./describe";
 export {
 	createEngine,
 	type Engine,
@@ -30,6 +35,8 @@ export {
 	type WeekdayCode,
 	type WeekdaySpec,
 } from "./rule";
+export { enLocale } from "./locales/en";
+export { trLocale } from "./locales/tr";
 export { formatRRule, parseRRule } from "./rrule";
 export type { IssueCode, SeriesIssue } from "./validate";
 export {

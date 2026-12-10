@@ -88,7 +88,10 @@ export function readApi(root: string): ApiEntry[] {
 			.map((tag) => ts.displayPartsToString(tag.text).trim());
 		const base = {
 			name: exported.getName(),
-			module: file.fileName.replace(/^.*\/(\w+)\.ts$/, "$1"),
+			// The languages in src/locales belong with `describeRule`.
+			module: file.fileName
+				.replace(/^.*\/locales\/\w+\.ts$/, "describe")
+				.replace(/^.*\/(\w+)\.ts$/, "$1"),
 			doc,
 			examples,
 			members: [] as ApiMember[],

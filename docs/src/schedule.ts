@@ -1,4 +1,10 @@
-import type { PaymentPolicy, Rule, WeekdayCode, WeekdaySpec } from "../../src";
+import {
+	describeRule,
+	type PaymentPolicy,
+	type Rule,
+	type WeekdayCode,
+	type WeekdaySpec,
+} from "../../src";
 
 export const WEEKDAYS: { code: WeekdayCode; short: string; long: string }[] = [
 	{ code: "MO", short: "Mon", long: "Monday" },
@@ -168,22 +174,6 @@ export function fromForm(form: ScheduleForm): {
 	return { start: form.start, rule, payment: paymentOrNone };
 }
 
-const positionLabel = (n: number) =>
-	POSITIONS.find((p) => p.value === n)?.label ?? `#${n}`;
-const ordinalDay = (n: number) => {
-	if (n === -1) return "the last day";
-	if (n < 0) return `${positionLabel(n)} day`;
-	const suffix =
-		n % 10 === 1 && n !== 11
-			? "st"
-			: n % 10 === 2 && n !== 12
-				? "nd"
-				: n % 10 === 3 && n !== 13
-					? "rd"
-					: "th";
-	return `the ${n}${suffix}`;
-};
-
 /** "03 Oct 2025", or "Fri, 03 Oct 2025": a two-digit day and three-letter names, so dates line up in mono. */
 export const formatDate = (iso: string, withWeekday = false): string => {
 	const [year, month, day] = iso.split("-");
@@ -196,77 +186,29 @@ export const formatDate = (iso: string, withWeekday = false): string => {
 	return `${WEEKDAYS[(weekday + 6) % 7]?.short}, ${text}`;
 };
 
-/** A plain-language description of a rule, e.g. "Monthly on the second-to-last business day". */
+/**
+ * A schedule in words: the rule as the library's `describeRule` says it, then where it starts
+ * and ends and how its due date is found. "Monthly on the last business day, from 03 Oct 2025,
+ * 12 times; due 3 days later". What comes before ", from" is the rule alone.
+ */
 export function describe(
 	start: string,
 	rule: Rule | null | undefined,
 	payment?: PaymentPolicy | null,
 ): string {
 	if (!rule) return `Once, on ${formatDate(start)}`;
-	const n = rule.interval ?? 1;
-	const unit = {
-		daily: "day",
-		weekly: "week",
-		monthly: "month",
-		yearly: "year",
-	}[rule.freq];
-	let text =
-		n === 1
-			? {
-					daily: "Daily",
-					weekly: "Weekly",
-					monthly: "Monthly",
-					yearly: "Yearly",
-				}[rule.freq]
-			: `Every ${n} ${unit}s`;
-
-	const dayPart = () => {
-		if (rule.byWeekday?.length && rule.freq !== "weekly") {
-			const match = /^(-?\d)?(\w\w)$/.exec(rule.byWeekday[0]);
-			const day = WEEKDAYS.find((w) => w.code === match?.[2])?.long ?? "";
-			return match?.[1]
-				? `the ${positionLabel(Number(match[1]))} ${day}`
-				: `every ${day}`;
-		}
-		if (rule.byDayType) {
-			const label = TARGETS.find((t) => t.value === rule.byDayType)?.label;
-			return `the ${positionLabel(rule.bySetPos?.[0] ?? 1)} ${label}`;
-		}
-		if (rule.byMonthDay?.length)
-			return rule.byMonthDay.map(ordinalDay).join(" and ");
-		return ordinalDay(Number(start.slice(8, 10)));
-	};
-
-	if (rule.freq === "weekly") {
-		const days = (rule.byWeekday ?? [weekdayOf(start)]).map(
-			(w) => WEEKDAYS.find((d) => d.code === w)?.short,
-		);
-		text += ` on ${days.join(", ")}`;
-	} else if (rule.freq === "monthly") {
-		text += ` on ${dayPart()}`;
-	} else if (rule.freq === "yearly") {
-		const months = (rule.byMonth ?? [Number(start.slice(5, 7))]).map(
-			(m) => MONTHS[m - 1],
-		);
-		text += ` in ${months.join(", ")}, on ${dayPart()}`;
-	}
-	// A day some months don't have (the 31st, 29 February): what happens then.
-	if (
-		rule.byMonthDay?.length &&
-		rule.freq !== "weekly" &&
-		rule.freq !== "daily"
-	) {
-		const span = rule.freq === "yearly" ? "years" : "months";
-		const skip = {
-			backward: ` (the day before in ${span} without it)`,
-			forward: ` (the day after in ${span} without it)`,
-			omit: ` (skipped in ${span} without it)`,
-		}[rule.skip ?? "backward"]; // the engine's default
-		if (rule.byMonthDay.some((d) => d > 28 || d < -28)) text += skip;
+	// The end is said after the start, in the playground's own date format.
+	const { count, until, ...repeats } = rule;
+	let text: string;
+	try {
+		text = describeRule(repeats, { start });
+	} catch {
+		// A form that is still being filled in; its problems are listed next to this.
+		return "Not a schedule yet";
 	}
 	text += `, from ${formatDate(start)}`;
-	if (rule.count) text += `, ${rule.count} times`;
-	else if (rule.until) text += `, until ${formatDate(rule.until)}`;
+	if (count) text += count === 1 ? ", once" : `, ${count} times`;
+	else if (until) text += `, until ${formatDate(until)}`;
 	if (payment?.grace)
 		text += `; due ${payment.grace} ${payment.graceUnit === "businessDays" ? "business " : ""}days later`;
 	if (payment?.roll && payment.roll !== "none") {

@@ -1769,7 +1769,7 @@ const SKIP_TEXT: Record<string, string> = {
 	omit: "skipped",
 };
 
-/** The rule without its trailing notes, for a short label: "Every 2 weeks on Fri". */
+/** The rule without its trailing notes, for a short label: "Every 2 weeks on Friday". */
 const ruleLabel = (from: string, rule: Rule | null) =>
 	rule
 		? (describe(from, rule).split(", from")[0] ?? "").replace(/ \(.*\)$/, "")
