@@ -1,5 +1,6 @@
 import { dayOfWeek, isValidCivil, toEpochDay } from "./calendar";
-import type { Rule } from "./rule";
+import { PayruleError } from "./errors";
+import { type Rule, validateRule } from "./rule";
 
 const WEEKDAYS: Record<string, string> = {
 	MO: "Monday",
@@ -66,13 +67,16 @@ const monthDay = (n: number) =>
  * describeRule({ freq: "monthly", byDayType: "businessDay", bySetPos: [-1] });
  * // "Monthly on the last business day"
  * describeRule({ freq: "monthly" }, { start: "2026-01-31" });
- * // "Monthly on the 31st (the last day in shorter months)"
+ * // "Monthly on the 31st (or the month's last day)"
  * ```
  */
 export function describeRule(
 	rule: Rule<string>,
 	options?: { start?: string | null },
 ): string {
+	const problems = validateRule(rule as Rule<unknown>);
+	if (problems.length)
+		throw new PayruleError(`Invalid rule: ${problems.join("; ")}`);
 	// The start, when it is a date: the day, weekday and month a rule takes from it.
 	const [, y, m, d] = (
 		/^(\d{4})-(\d{2})-(\d{2})/.exec(options?.start ?? "") ?? []
@@ -104,13 +108,14 @@ export function describeRule(
 			: `Every ${every} ${unit}s`;
 
 	const weekdays = (rule.byWeekday ?? []).map((spec) => {
-		const [, n, code] = /^([+-]?\d+)?(\w\w)$/.exec(spec) ?? [];
-		const name = WEEKDAYS[code ?? ""] ?? spec;
+		// A valid rule's weekdays are a position and a code.
+		const [, n, code] = /^([+-]?\d+)?(\w\w)$/.exec(spec) as RegExpExecArray;
+		const name = WEEKDAYS[code as string] as string;
 		return { name, n: n ? Number(n) : 0 };
 	});
 	const monthDays = rule.byMonthDay ?? [];
 	const positions = rule.bySetPos ?? [];
-	const months = (rule.byMonth ?? []).map((m) => MONTHS[m - 1] ?? String(m));
+	const months = (rule.byMonth ?? []).map((m) => MONTHS[m - 1] as string);
 
 	// The days, as "on …": a kind of day, weekdays, days of the month, or the start's own.
 	let days = "";
@@ -163,17 +168,27 @@ export function describeRule(
 		if (months.length) text += ` in ${list(months)}`;
 	}
 
-	// A day some months don't have, and what happens then.
-	const canMiss =
-		rule.freq !== "weekly" &&
-		(monthDays.length
-			? monthDays.some((day) => Math.abs(day) > 28)
-			: (startDay ?? 0) > 28 && !weekdays.length && !rule.byDayType);
-	if (canMiss)
+	// A day some of the rule's months don't have, and what happens then.
+	const dayNumbers = monthDays.length
+		? monthDays.map(Math.abs)
+		: startDay !== null && !weekdays.length && !rule.byDayType
+			? [startDay]
+			: [];
+	const inMonths = rule.byMonth?.length
+		? rule.byMonth
+		: rule.freq === "yearly" && startMonth !== null && !monthDays.length
+			? [startMonth]
+			: [2]; // any month: February is the shortest
+	const shortest = Math.min(
+		...inMonths.map((month) =>
+			month === 2 ? 28 : [4, 6, 9, 11].includes(month) ? 30 : 31,
+		),
+	);
+	if (rule.freq !== "weekly" && dayNumbers.some((day) => day > shortest))
 		text += {
-			backward: " (the last day in shorter months)",
-			forward: " (the 1st of the next month in shorter months)",
-			omit: " (skipped in shorter months)",
+			backward: " (or the month's last day)",
+			forward: " (or the 1st of the next month)",
+			omit: " (only in months that have it)",
 		}[rule.skip ?? "backward"];
 
 	if (rule.count != null)

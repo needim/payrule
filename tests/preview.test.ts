@@ -81,6 +81,12 @@ describe("issues", () => {
 		expect(engine.issues({ start: "2026-01-01", id: 1 } as never)).toEqual([
 			{ path: "id", code: "unknown-field", message: 'unknown field "id"' },
 		]);
+		expect(engine.issues([] as never)).toEqual([
+			{ path: "", code: "shape", message: "must be an object" },
+		]);
+		expect(() => engine.compile([] as never)).toThrow(
+			"Invalid series: must be an object",
+		);
 		expect(engine.issues(rent)).toEqual([]);
 	});
 });
@@ -155,6 +161,20 @@ describe("bounds", () => {
 				})
 				.bounds(),
 		).toEqual({ from: "2026-02-01", to: "2026-03-09" });
+		// An exception for a date the rule doesn't give places nothing; a cancelled one that
+		// was moved still does (queries can ask for cancelled occurrences).
+		expect(
+			engine
+				.compile({
+					...rent,
+					until: "2026-03-31",
+					exceptions: [
+						{ date: "2026-02-16", moveTo: "2030-01-01" },
+						{ date: "2026-02-15", cancelled: true, moveTo: "2026-05-20" },
+					],
+				})
+				.bounds(),
+		).toEqual({ from: "2026-01-15", to: "2026-05-20" });
 		// Ended before it began: still a range.
 		expect(engine.compile({ ...rent, until: "2025-01-01" }).bounds()).toEqual({
 			from: "2026-01-15",
@@ -277,6 +297,30 @@ describe("diff", () => {
 		).toEqual([]);
 	});
 
+	it("a patch written in another order isn't a change", () => {
+		const one = {
+			...rent,
+			exceptions: [{ date: "2026-01-15", patch: { amount: 1, paid: true } }],
+		};
+		const two = {
+			...rent,
+			exceptions: [{ date: "2026-01-15", patch: { paid: true, amount: 1 } }],
+		};
+		expect(year(one, two).changed).toEqual([]);
+		const nested = (tags: object) =>
+			({
+				...rent,
+				exceptions: [{ date: "2026-01-15", patch: { tags } as never }],
+			}) as Series<string, Bill>;
+		expect(
+			year(nested({ a: [1, 2], b: null }), nested({ b: null, a: [1, 2] }))
+				.changed,
+		).toEqual([]);
+		expect(
+			year(nested({ a: [1, 2] }), nested({ a: [2, 1] })).changed,
+		).toHaveLength(1);
+	});
+
 	it("ending and lengthening a series removes and adds", () => {
 		const ended = engine.endBefore(rent, "2026-11-15");
 		expect(year(rent, ended).removed.map((o) => o.date)).toEqual([
@@ -329,7 +373,7 @@ describe("describeRule", () => {
 		[
 			{ freq: "monthly" },
 			"2026-01-31",
-			"Monthly on the 31st (the last day in shorter months)",
+			"Monthly on the 31st (or the month's last day)",
 		],
 		[{ freq: "monthly" }, "2026-01-15", "Monthly on the 15th"],
 		[
@@ -356,7 +400,6 @@ describe("describeRule", () => {
 			undefined,
 			"Yearly in March, on the 1st",
 		],
-		[{ freq: "weekly", byWeekday: ["?" as never] }, undefined, "Weekly on ?"],
 		[
 			{ freq: "monthly", byWeekday: ["-1FR"] },
 			undefined,
@@ -391,7 +434,7 @@ describe("describeRule", () => {
 		[
 			{ freq: "yearly" },
 			"2024-02-29",
-			"Yearly in February, on the 29th (the last day in shorter months)",
+			"Yearly in February, on the 29th (or the month's last day)",
 		],
 		[
 			{ freq: "yearly", byWeekday: ["1MO"], byMonth: [9] },
@@ -427,12 +470,12 @@ describe("describeRule", () => {
 				until: "2026-12-31",
 			},
 			undefined,
-			"Monthly on the 31st (the 1st of the next month in shorter months), until 2026-12-31",
+			"Monthly on the 31st (or the 1st of the next month), until 2026-12-31",
 		],
 		[
 			{ freq: "monthly", byMonthDay: [30], skip: "omit" },
 			undefined,
-			"Monthly on the 30th (skipped in shorter months)",
+			"Monthly on the 30th (only in months that have it)",
 		],
 		[{ freq: "monthly", interval: 3 }, undefined, "Every 3 months"],
 		[
@@ -451,12 +494,31 @@ describe("describeRule", () => {
 			undefined,
 			"Monthly on the first business day that is a Friday among the 1st and the 2nd",
 		],
-		[
-			{ freq: "monthly", byWeekday: ["XX" as never], byMonth: [13] },
-			undefined,
-			"Monthly on every XX in 13",
-		],
 	];
+	it("names what makes a missing day possible, and only then", () => {
+		expect(
+			describeRule({ freq: "yearly", interval: 2 }, { start: "2026-06-30" }),
+		).toBe("Every 2 years in June, on the 30th");
+		expect(
+			describeRule({ freq: "yearly", byMonth: [4], byMonthDay: [31] }),
+		).toBe("Yearly in April, on the 31st (or the month's last day)");
+		expect(
+			describeRule({ freq: "monthly", byMonth: [1, 3], byMonthDay: [31] }),
+		).toBe("Monthly on the 31st in January and March");
+		expect(describeRule({ freq: "monthly", byMonthDay: [-31] })).toBe(
+			"Monthly on the 31st-to-last day (or the month's last day)",
+		);
+	});
+
+	it("refuses a rule that isn't one", () => {
+		expect(() => describeRule({ freq: "hourly" } as never)).toThrow(
+			"Invalid rule: freq must be daily, weekly, monthly or yearly",
+		);
+		expect(() => describeRule(null as never)).toThrow(
+			"Invalid rule: rule must be an object",
+		);
+	});
+
 	it.each(cases)("%j from %s", (rule, start, text) => {
 		expect(
 			describeRule(rule, start === undefined ? undefined : { start }),
