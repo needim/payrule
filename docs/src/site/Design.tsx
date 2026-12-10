@@ -18,41 +18,60 @@ const MONTHS = [
 	"Dec",
 ];
 
+/** One salary for a year: 1,000 a month, a bonus in February, a raise to 1,100 from April. */
+const AMOUNTS = MONTHS.map((_, i) => (i === 1 ? 1500 : i >= 3 ? 1100 : 1000));
+
+/** An amount in a 13-column cell: 1.5k, 1.1k, 1k. */
+const short = (amount: number) =>
+	`${(amount / 1000).toFixed(1).replace(/\.0$/, "")}k`;
+
+/** What touched a month: the bonus (Feb), the move (Jun), the raise (Apr on). */
+const markOf = (i: number) =>
+	i === 5 ? "moved" : i === 1 || i >= 3 ? "edited" : undefined;
+
 /**
- * One salary for a year, stored as rows (twelve, a raise from April rewriting nine of them, month
- * thirteen not there yet) and as PayRule stores it (one rule running on past the year, a bonus,
- * a raise from April and a moved payment as three small edits).
+ * One salary for a year, stored two ways on one month axis, with the same three edits on both:
+ * a bonus in February, a raise from April, June's payment moved. As rows, every edit is a row
+ * write (ten of the twelve) and 2027 isn't there yet. With PayRule, four records are stored
+ * whatever the range, and the same amounts are computed from them, 2027 included.
  */
 export function RowsVsRule() {
 	return (
 		<figure className="rvr" data-pagefind-ignore>
+			<div className="rvr-axis" aria-hidden="true">
+				{MONTHS.map((m) => (
+					<span key={m} className="rvr-month">
+						{m}
+					</span>
+				))}
+				<span>2027</span>
+			</div>
 			<div className="rvr-side">
 				<p className="rvr-label">
 					<span className="rvr-cross" aria-hidden="true">
 						×
 					</span>
-					rows ahead
+					Stored as rows
+					<span className="rvr-count">12 rows, more every month</span>
 				</p>
 				<ol className="rvr-track">
 					{MONTHS.map((m, i) => (
 						<li
 							key={m}
-							className={i >= 3 ? "rvr-row is-rewritten" : "rvr-row"}
-							title={i >= 3 ? `${m}: rewritten by the raise` : m}
+							className="rvr-row"
+							data-mark={markOf(i)}
+							title={`${m}: a stored row of ${AMOUNTS[i] ?? 0}${markOf(i) ? ", written again by an edit" : ""}`}
 						>
-							<span className="rvr-month">{m}</span>
+							{short(AMOUNTS[i] ?? 0)}
 						</li>
 					))}
-					<li
-						className="rvr-row is-missing"
-						title="Month thirteen: not generated yet"
-					>
+					<li className="rvr-row is-missing" title="2027: not written yet">
 						?
 					</li>
 				</ol>
 				<p className="rvr-note">
-					12 rows stored and growing; a raise from April rewrites 9 of them, and
-					month 13 doesn't exist yet.
+					Each edit writes rows: the bonus one, the move one, the raise nine
+					(April to December). January 2027 isn't there until a job writes it.
 				</p>
 			</div>
 			<div className="rvr-side">
@@ -60,16 +79,15 @@ export function RowsVsRule() {
 					<span className="rvr-tick" aria-hidden="true">
 						✓
 					</span>
-					PayRule
+					Stored with PayRule
+					<span className="rvr-count">4 records, for any range</span>
 				</p>
 				<div className="rvr-track rvr-rule">
-					<span className="rvr-line" aria-hidden="true" />
 					<span
-						className="rvr-segment"
-						data-mark="edited"
-						style={{ gridColumn: "4 / 14" }}
+						className="rvr-segment is-rule"
+						style={{ gridColumn: "1 / 14" }}
 					>
-						<span>from Apr: raise</span>
+						<span>rule: monthly, 1,000</span>
 					</span>
 					<span
 						className="rvr-pin"
@@ -85,13 +103,31 @@ export function RowsVsRule() {
 					>
 						moved
 					</span>
-					<span className="rvr-more" aria-hidden="true">
-						→ ∞
+					<span
+						className="rvr-segment"
+						data-mark="edited"
+						style={{ gridColumn: "4 / 14" }}
+					>
+						<span>from Apr: 1,100</span>
 					</span>
 				</div>
+				<ol className="rvr-track rvr-computed">
+					{MONTHS.map((m, i) => (
+						<li
+							key={m}
+							className="rvr-row is-computed"
+							title={`${m}: ${AMOUNTS[i] ?? 0}, computed`}
+						>
+							{short(AMOUNTS[i] ?? 0)}
+						</li>
+					))}
+					<li className="rvr-row is-computed" title="2027: 1,100, computed">
+						1.1k
+					</li>
+				</ol>
 				<p className="rvr-note">
-					1 rule and 3 edits stored, whatever the range; any month, next year's
-					included, computed when it's asked for.
+					The same amounts, computed from those four records when a month is
+					asked for, 2027's included. Nothing is stored per month.
 				</p>
 			</div>
 		</figure>

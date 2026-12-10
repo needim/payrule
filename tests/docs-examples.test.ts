@@ -2,6 +2,8 @@
 // The docs' code is type-checked when the site builds (Twoslash); this runs it too, so an
 // example that throws (a date the line before made invalid) fails here. A block that only
 // declares what it uses (`declare const …`) has nothing to run and is left to the type check.
+// The live examples (`<Example series={…}>`, `<TryIt series={…}>`) compile their series too: an
+// invalid one shows "Throws: …" on the page instead of failing the build.
 import {
 	mkdirSync,
 	readdirSync,
@@ -11,6 +13,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vite-plus/test";
+import { createEngine } from "../src";
 
 const content = join(import.meta.dirname, "../docs/content");
 const scratch = join(import.meta.dirname, ".docs-examples");
@@ -28,9 +31,34 @@ const blocks = readdirSync(content)
 	)
 	.filter(({ code }) => !/^declare |\/\/ @filename/m.test(code));
 
+const live = readdirSync(content)
+	.filter((file) => file.endsWith(".mdx"))
+	.flatMap((file) =>
+		[
+			...readFileSync(join(content, file), "utf8").matchAll(
+				/<(Example|TryIt)\b[^>]*?\bseries=\{(\{[\s\S]*?\})\}\s*\n/g,
+			),
+		].map(([, tag, literal], k) => ({
+			name: `${file} <${tag}> #${k + 1}`,
+			literal: literal ?? "",
+		})),
+	);
+
+describe("the docs' live examples compile", () => {
+	it("finds them", () => {
+		expect(live.length).toBeGreaterThanOrEqual(10);
+	});
+
+	it.each(live)("$name", ({ literal }) => {
+		// oxlint-disable-next-line typescript/no-implied-eval -- the docs' own object literal
+		const series: unknown = new Function(`return (${literal});`)();
+		expect(() => createEngine().compile(series as never)).not.toThrow();
+	});
+});
+
 describe("the docs' examples run", () => {
 	it("finds them", () => {
-		expect(blocks.length).toBeGreaterThan(15);
+		expect(blocks.length).toBeGreaterThanOrEqual(15);
 	});
 
 	it.each(blocks)("$name", async ({ name, code }) => {

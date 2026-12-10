@@ -44,7 +44,7 @@ interface Series<D, P> {
 
 ## Making an edit
 
-A series is plain data, so an edit is a new series. The engine has the edits an app offers as functions that return a copy with the edit merged in: an exception or a change is added, or merged into the one that date already has, and the list stays sorted.
+A series is plain data, so an edit is a new series. The engine has the edits an app offers as functions. Each returns a copy with the edit merged in: the exception or change is added (or merged into the one that date already has) and the list stays sorted.
 
 ```ts twoslash
 import { createEngine, type Series } from "payrule";
@@ -61,13 +61,19 @@ series = engine.editOccurrence(series, "2026-03-01", { unset: ["amount"] }); // 
 series = engine.editFollowing(series, "2026-06-01", { patch: { amount: 1100 } });
 series = engine.rescheduleFrom(series, "2026-08-01", { freq: "monthly", byMonthDay: [5] });
 
-// Cancel this and following
+// Cancel this and following (the rule gives the 5ths now)
 series = engine.endBefore(series, "2026-10-05"); // September's is the last
 ```
 
-Every date here is an **original date**: the one the rule gave the occurrence, `occurrence.originalDate`, not the `date` it was moved or shifted to. Pass that one instead and the function throws, naming the one you meant. (After the reschedule above the original dates are the 5ths, which is why the series ends before 5 October.) `editFollowing` alone also takes a day between occurrences, since a change can start on any day. The sections below are what these functions write.
+<Callout tone="warning">
+**Pass the original date.** Every date above is the one the rule gave the occurrence, `occurrence.originalDate`, not the `date` it was moved or shifted to. Pass the other one and the function throws, naming the date you meant. Only `editFollowing` also takes a day between occurrences, since a change can start on any day.
+</Callout>
 
-If your app keeps each exception as its own row (the shape that [syncs best](/design#sync-across-devices)), edit the row instead of the series. `mergeException` and `mergeChange` take what is stored and an edit, and give back the record to store, or `null` when nothing is left and the row should go:
+The sections below show what these functions write.
+
+### Edits stored as rows
+
+If your app keeps each exception as its own row (the shape that [syncs best](/design#sync-across-devices)), edit the row instead of the series. `mergeException` and `mergeChange` take the stored record and an edit, and give back the record to store, or `null` when nothing is left and the row should go:
 
 ```ts twoslash
 import { mergeException } from "payrule";
@@ -80,7 +86,9 @@ row = mergeException("2026-03-01", row, { unset: ["paid"] });
 // null: delete the row
 ```
 
-To show what an edit will do before saving it, compare the two versions. `engine.diff` pairs the occurrences of both and returns what was added, removed and changed in a range, and the edits the new version leaves without a date:
+### Previewing an edit
+
+To show what an edit will do before it is saved, compare the two versions. `engine.diff` pairs their occurrences in a range and returns what was `added`, `removed` and `changed`, and the edits the new version leaves without a date (`orphans`):
 
 ```ts twoslash
 import { createEngine, type Series } from "payrule";
@@ -90,46 +98,71 @@ const before: Series = { start: "2026-01-15", rule: { freq: "monthly" } };
 const after = engine.rescheduleFrom(before, "2026-06-15", { freq: "monthly", byMonthDay: [5] });
 
 const { added, removed, changed, orphans } = engine.diff(before, after, "2026-01-01", "2026-12-31");
-// changed: seven, June to December, each { before: { date: "2026-06-15", … }, after: { date: "2026-06-05", … } }
 ```
+
+<Output
+	series={{ start: "2026-01-15", rule: { freq: "monthly" } }}
+	calls={[
+		["the diff, summarised", (_, engine, before) => { const d = engine.diff(before, engine.rescheduleFrom(before, "2026-06-15", { freq: "monthly", byMonthDay: [5] }), "2026-01-01", "2026-12-31"); return { added: d.added.length, removed: d.removed.length, changed: d.changed.map((c) => `${c.before.date} → ${c.after.date}`), orphans: d.orphans }; }],
+	]}
+/>
+
+The 15ths from June on become 5ths: seven occurrences changed, none added or removed, since each new date is paired with the old one it replaces.
 
 ## Exceptions: only this one
 
-An exception names the **original date**, the date the rule gave the occurrence, before any shift or move. That key never changes, so the exception stays on its occurrence even after it's moved, and a range query finds an occurrence moved into it from outside.
+An exception names the **original date**: the date the rule gave the occurrence, before any shift or move. That key never changes, so the exception stays on its occurrence after it's moved, and a range query finds an occurrence moved into it from outside.
 
-One exception can <Term mark="edited">patch</Term> the occurrence's data (`patch`), <Term mark="moved">move</Term> it (`moveTo`, `dueDate`) or <Term mark="cancelled">cancel</Term> it (`cancelled: true`). Below, February's is moved and March's cancelled.
+One exception can:
 
-```ts twoslash
-import type { Series } from "payrule";
-const series: Series =
-// ---cut---
-{
-	start: "2026-01-10",
-	rule: { freq: "monthly" },
-	exceptions: [
-		{ date: "2026-02-10", moveTo: "2026-02-13" },
-		{ date: "2026-03-10", cancelled: true },
-	],
-}
-```
+- <Term mark="edited">patch</Term> the occurrence's data: `patch: { amount: 1250 }`;
+- <Term mark="moved">move</Term> it: `moveTo` for its date, `dueDate` for its due date;
+- <Term mark="cancelled">cancel</Term> it: `cancelled: true`.
 
-<Example
-	series={{
-		start: "2026-01-10",
-		rule: { freq: "monthly" },
-		exceptions: [
-			{ date: "2026-02-10", moveTo: "2026-02-13" },
-			{ date: "2026-03-10", cancelled: true },
-		],
-	}}
+Below, February's is moved and March's cancelled; switch them to see the other edits.
+
+<TryIt
+	series={{ start: "2026-01-10", rule: { freq: "monthly" }, exceptions: [{ date: "2026-02-10", moveTo: "2026-02-13" }, { date: "2026-03-10", cancelled: true }] }}
+	amount={1000}
 	count={5}
+	controls={[
+		{
+			label: "February's",
+			path: ["exceptions", 0],
+			options: [
+				{ label: "move to 13 Feb", value: { date: "2026-02-10", moveTo: "2026-02-13" } },
+				{ label: "amount 1,250", value: { date: "2026-02-10", patch: { amount: 1250 } } },
+				{ label: "cancel", value: { date: "2026-02-10", cancelled: true } },
+				{ label: "no edit", value: undefined },
+			],
+		},
+		{
+			label: "March's",
+			path: ["exceptions", 1],
+			options: [
+				{ label: "cancel", value: { date: "2026-03-10", cancelled: true } },
+				{ label: "move to 13 Mar", value: { date: "2026-03-10", moveTo: "2026-03-13" } },
+				{ label: "amount 1,250", value: { date: "2026-03-10", patch: { amount: 1250 } } },
+				{ label: "no edit", value: undefined },
+			],
+		},
+	]}
 />
+
+Whatever the edit, its `date` stays the original one, 10 February or 10 March.
 
 ## Changes: this and following
 
-A change applies to original dates from its `from` until the next change. Fields it leaves out (`rule`, `start`, `shift`, `payment`) carry over from the one before; `patch`es accumulate. A new `rule` is anchored at `start`, which defaults to `from`.
+A change applies from a date on:
 
-"From April's payment on, on the 5th" takes some care: the 5th comes before the 15th, so a change that starts on 15 April would leave April without a payment. `rescheduleFrom` writes the change a person means: it starts on the new rule's day in that month, anchored on the occurrence it replaces. For a rule with a `count`, it also keeps what is left of the count, where a plain change with a `rule` starts counting again.
+- It covers the original dates from its `from` **until the next change**.
+- Fields it leaves out (`rule`, `start`, `shift`, `payment`) **carry over** from the change before.
+- Its `patch` **accumulates** over the earlier ones: a field set by a change holds until a later change sets it again.
+- A new `rule` is anchored at `start`, which defaults to `from`.
+
+### Changing the day
+
+"From April's payment on, on the 5th" takes some care. The 5th comes before the 15th, so a change that starts on 15 April would leave April without a payment. `rescheduleFrom` writes the change a person means: it starts on the new rule's day in that month, anchored on the occurrence it replaces. For a rule with a `count`, it also keeps what is left of the count, where a plain change with a `rule` starts counting again.
 
 ```ts twoslash
 import { createEngine, type Series } from "payrule";
@@ -144,52 +177,64 @@ series = engine.rescheduleFrom(series, "2026-04-15", {
 // changes: [{ from: "2026-04-05", rule: { freq: "monthly", byMonthDay: [5] }, start: "2026-04-15" }]
 ```
 
-<Example
-	series={{
-		start: "2026-01-15",
-		rule: { freq: "monthly" },
-		changes: [
-			{
-				from: "2026-04-05",
-				rule: { freq: "monthly", byMonthDay: [5] },
-				start: "2026-04-15",
-			},
-		],
-	}}
+Pick the new day and see the change `rescheduleFrom` writes:
+
+<TryIt
+	series={{ start: "2026-01-15", rule: { freq: "monthly" } }}
 	holidays={false}
+	controls={[
+		{
+			label: "from April's on, on the",
+			path: ["changes"],
+			options: [
+				{ label: "5th", value: 5 },
+				{ label: "20th", value: 20 },
+				{ label: "28th", value: 28 },
+			],
+			apply: (series, day, engine) => engine.rescheduleFrom(series, "2026-04-15", { freq: "monthly", byMonthDay: [day] }),
+			notes: {
+				"5th": "before the 15th: the change starts on 5 April, so April keeps a payment",
+				"20th": "after the 15th: the change starts on 15 April",
+				"28th": "after the 15th: the change starts on 15 April",
+			},
+		},
+	]}
 />
+
+### Pausing
 
 A pause is a change with `rule: null`; a later change with a rule resumes it. No occurrences exist in between, which is different from cancelling each one.
 
-```ts twoslash
-import type { Series } from "payrule";
-const series: Series =
-// ---cut---
-{
-	start: "2026-01-03",
-	rule: { freq: "monthly" },
-	changes: [
-		{ from: "2026-05-03", rule: null },
-		{ from: "2026-09-03", rule: { freq: "monthly" }, start: "2026-09-03" },
-	],
-}
-```
-
-<Example
-	series={{
-		start: "2026-01-03",
-		rule: { freq: "monthly" },
-		changes: [
-			{ from: "2026-05-03", rule: null },
-			{ from: "2026-09-03", rule: { freq: "monthly" }, start: "2026-09-03" },
-		],
-	}}
+<TryIt
+	series={{ start: "2026-01-03", rule: { freq: "monthly" }, changes: [{ from: "2026-05-03", rule: null }, { from: "2026-09-03", rule: { freq: "monthly" }, start: "2026-09-03" }] }}
 	holidays={false}
+	count={8}
+	controls={[
+		{
+			label: "pause from",
+			path: ["changes", 0, "from"],
+			options: [
+				{ label: "May", value: "2026-05-03" },
+				{ label: "June", value: "2026-06-03" },
+			],
+		},
+		{
+			label: "resume",
+			path: ["changes", 1],
+			options: [
+				{ label: "September", value: { from: "2026-09-03", rule: { freq: "monthly" }, start: "2026-09-03" } },
+				{ label: "November", value: { from: "2026-11-03", rule: { freq: "monthly" }, start: "2026-11-03" } },
+				{ label: "never", value: undefined },
+			],
+		},
+	]}
 />
 
-Patches are shallow, and fields set to `undefined` are ignored. Merge them into your data with `mergePatch(data, occurrence.patch)`.
+### Good to know
 
-A field set by a change holds until a later change sets it again; `unset` takes a field out of one change's patch, and the value an earlier change set, if any, shows again. `endBefore` only sets `until`: exceptions and changes after the end stay stored, without effect, and those exceptions show in `orphans()`.
+- Patches are shallow, and fields set to `undefined` are ignored. Merge them into your data with `mergePatch(data, occurrence.patch)`.
+- `unset` takes a field out of one change's patch; the value an earlier change set, if any, shows again.
+- `endBefore` only sets `until`. Exceptions and changes after the end stay stored, without effect, and those exceptions show in `orphans()`.
 
 ## All of them
 
@@ -197,13 +242,19 @@ An edit to every occurrence isn't a change or an exception: it is an edit to the
 
 ## When the schedule changes under existing edits
 
-Rewriting the rule over dates that already have exceptions can leave some of them pointing at dates the rule no longer gives. Edits before a change from a date on are safe, since the old rule still gives their dates; the ones at risk come after it. Set June's payment to 1,250, then move the schedule from the 15th to the 26th from April on: nothing is on 15 June any more, and 26 June comes out at the old 1,000. Rewriting the rule of the whole series does the same to past edits, a "paid" on 15 March included.
+Rewriting the rule can leave exceptions pointing at dates the rule no longer gives. Edits from before a change are safe, since the old rule still gives their dates; the ones at risk come after it:
+
+1. June's payment is on the 15th, and it's <Term mark="edited">set to 1,250</Term>. The edit is stored under **15 June**.
+2. The schedule <Term mark="schedule">moves to the 26th</Term>, from **April** on.
+3. Nothing is on 15 June any more, so the edit applies to nothing, and 26 June pays the old 1,000.
+
+Rewriting the rule of the whole series does the same to past edits, a "paid" on 15 March included.
 
 <OrphanedEdit />
 
-PayRule leaves these exceptions alone. It doesn't delete them, and it doesn't carry them over to a nearby date, because whether "1,250 on 15 June" should become "1,250 on 26 June" is a decision about money, not about dates. They stay in the series and have no effect. If the rule later gives that date again, they apply again.
+PayRule leaves these exceptions alone. It doesn't delete them, and it doesn't carry them to a nearby date: whether "1,250 on 15 June" should become "1,250 on 26 June" is a decision about money, not about dates. They stay in the series without effect, and apply again if the rule later gives that date again.
 
-Your app decides what happens to them, when it saves the new schedule:
+Your app decides what happens to them when it saves the new schedule:
 
 ```ts twoslash
 import { createEngine, type Series } from "payrule";
@@ -219,4 +270,10 @@ for (const orphan of engine.compile(updated).orphans()) {
 }
 ```
 
-The usual choices are to carry the edits over with `moveException` (to `before` when the day moved earlier in the month, to `after` when it moved later; it refuses an occurrence that already has an edit of its own unless you ask it to merge them), to drop them, or to show them and let the user decide. Payment states like "paid" usually deserve the question. The [playground](/playground) lists such exceptions, with the date the rule now gives in place of each, under the stored data.
+The usual choices:
+
+- **Carry it over** with `moveException`: to `before` when the day moved earlier in the month, to `after` when it moved later. It refuses an occurrence that already has an edit of its own, unless you ask it to merge them.
+- **Drop it.**
+- **Ask the user.** Payment states like "paid" usually deserve the question.
+
+The [playground](/playground) lists such exceptions under the stored data, each with the date the rule now gives in its place.
