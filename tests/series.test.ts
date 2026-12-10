@@ -792,17 +792,88 @@ describe("a compiled series keeps what it was compiled from", () => {
 		expect(read()).toEqual(before);
 	});
 
-	it("an exception's own patch comes as a copy each time", () => {
+	it("every returned patch is frozen, an exception's too", () => {
 		const compiled = engine.compile<Bill>({
 			start: "2024-01-01",
 			exceptions: [{ date: "2024-01-01", patch: { amount: 7 } }],
 		});
 		const [first] = compiled.between("2024-01-01", "2024-01-01");
 		expect(first?.patch).toEqual({ amount: 7 });
-		Object.assign(first?.patch ?? {}, { amount: 999 });
-		expect(compiled.between("2024-01-01", "2024-01-01")[0]?.patch).toEqual({
-			amount: 7,
-		});
+		expect(Object.isFrozen(first?.patch)).toBe(true);
+	});
+});
+
+describe("two exceptions for one date", () => {
+	const merged = (
+		exceptions: NonNullable<Series<string, Bill>["exceptions"]>,
+	) =>
+		engine
+			.compile<Bill>({ start: "2024-03-01", exceptions })
+			.between("2024-01-01", "2024-12-31", { by: "dueDate" })
+			.map((o) => `${o.date}>${o.dueDate}:${o.patch?.amount}:${o.patch?.note}`);
+
+	it("are merged: a cancel stays when a later one only sets data", () => {
+		expect(
+			merged([
+				{ date: "2024-03-01", cancelled: true },
+				{ date: "2024-03-01", patch: { note: "paid" } },
+			]),
+		).toEqual([]);
+	});
+
+	it("the later one's fields win, the rest stay", () => {
+		expect(
+			merged([
+				{
+					date: "2024-03-01",
+					cancelled: true,
+					moveTo: "2024-03-05",
+					dueDate: "2024-03-09",
+					patch: { amount: 1, note: "first" },
+				},
+				{ date: "2024-03-01", cancelled: false, patch: { amount: 2 } },
+			]),
+		).toEqual(["2024-03-05>2024-03-09:2:first"]);
+		expect(
+			merged([
+				{ date: "2024-03-01", moveTo: "2024-03-05", dueDate: "2024-03-09" },
+				{ date: "2024-03-01", moveTo: "2024-03-06", dueDate: "2024-03-10" },
+			]),
+		).toEqual(["2024-03-06>2024-03-10:undefined:undefined"]);
+	});
+});
+
+describe("series that come from storage", () => {
+	const bad = (series: unknown) => () => engine.compile(series as Series);
+
+	it("are rejected by shape, with the field named", () => {
+		expect(bad(null)).toThrow("Invalid series: must be an object");
+		expect(bad({ start: "2024-01-01", changes: {} })).toThrow(
+			"Invalid changes: must be an array",
+		);
+		expect(bad({ start: "2024-01-01", exceptions: [null] })).toThrow(
+			"Invalid exceptions[0]: must be an object",
+		);
+		expect(bad({ start: "2024-01-01", payment: "following" })).toThrow(
+			"Invalid payment: payment must be an object",
+		);
+		expect(
+			bad({
+				start: "2024-01-01",
+				changes: [{ from: "2024-02-01", patch: "x" }],
+			}),
+		).toThrow("Invalid changes[0].patch: must be an object");
+		expect(
+			bad({
+				start: "2024-01-01",
+				exceptions: [{ date: "2024-01-01", patch: [1] }],
+			}),
+		).toThrow("Invalid exceptions[0].patch: must be an object");
+		for (const attempt of [
+			bad(null),
+			bad({ start: "2024-01-01", changes: {} }),
+		])
+			expect(attempt).toThrow(PayruleError);
 	});
 });
 

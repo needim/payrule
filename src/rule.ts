@@ -94,11 +94,39 @@ function parseWeekday(spec: string): ParsedWeekday | null {
 const isInt = (v: unknown, min: number, max: number) =>
 	Number.isInteger(v) && (v as number) >= min && (v as number) <= max;
 
+const RULE_FIELDS = new Set([
+	"freq",
+	"interval",
+	"byWeekday",
+	"byMonthDay",
+	"byMonth",
+	"bySetPos",
+	"byDayType",
+	"setPosScope",
+	"skip",
+	"count",
+	"until",
+]);
+
+/** iCalendar's own spellings, for the hint on an unknown field. */
+const RRULE_NAMES: Record<string, string> = {
+	byday: "byWeekday",
+	bysetposition: "bySetPos",
+	frequency: "freq",
+};
+
 /** Problems with a rule's structure; dates are checked when they are read. */
 export function validateRule(rule: Rule<unknown>): string[] {
-	if (rule === null || typeof rule !== "object")
+	if (rule === null || typeof rule !== "object" || Array.isArray(rule))
 		return ["rule must be an object"];
 	const issues: string[] = [];
+	for (const key of Object.keys(rule)) {
+		if (RULE_FIELDS.has(key)) continue;
+		const meant = RRULE_NAMES[key.toLowerCase()];
+		issues.push(
+			`unknown field ${JSON.stringify(key)}${meant ? ` (did you mean ${meant}?)` : ""}`,
+		);
+	}
 	const { freq } = rule;
 	if (!["daily", "weekly", "monthly", "yearly"].includes(freq)) {
 		return [
@@ -257,7 +285,11 @@ export function compileRule(
 		// Counting from the end past the start of the month: use the first day.
 		if (value < 0) return toEpochDay(year, month, 1);
 		const lastDay = toEpochDay(year, month, length);
-		return skip === "backward" ? lastDay : lastDay + 1;
+		if (skip === "backward") return lastDay;
+		// Forward: the 1st of the next month. A month before the anchor's isn't part of the
+		// rule, so its missing day doesn't land on the first days of the series.
+		const beforeAnchor = year * 12 + month < anchor.year * 12 + anchor.month;
+		return beforeAnchor ? null : lastDay + 1;
 	};
 
 	/** Candidate days of one month for monthly/yearly rules, before set positions. */

@@ -363,3 +363,71 @@ describe("found in review", () => {
 		expect(validateRule(bad)).toEqual(["byWeekday must be an array"]);
 	});
 });
+
+describe("found in a second review", () => {
+	const forward: Rule = { freq: "monthly", byMonthDay: [31], skip: "forward" };
+
+	it("a month before the series doesn't push its missing day into it", () => {
+		// February's "31st" would be 1 March: February isn't part of the series.
+		expect(dates("2026-03-01", forward, "2026-07-31")).toEqual([
+			"2026-03-31",
+			"2026-05-01",
+			"2026-05-31",
+			"2026-07-01",
+			"2026-07-31",
+		]);
+		expect(
+			dates(
+				"2026-03-01",
+				{ ...forward, freq: "daily", byMonthDay: [30] },
+				"2026-04-30",
+			),
+		).toEqual(["2026-03-30", "2026-04-30"]);
+		expect(dates("2026-03-01", { ...forward, count: 3 })).toEqual([
+			"2026-03-31",
+			"2026-05-01",
+			"2026-05-31",
+		]);
+		expect(
+			engine
+				.compile({ start: "2026-03-01", rule: forward })
+				.isOriginal("2026-03-01"),
+		).toBe(false);
+	});
+
+	it("nor does the month before a change to a new rule", () => {
+		const series = engine.compile({
+			start: "2026-01-10",
+			rule: { freq: "monthly" },
+			changes: [{ from: "2026-05-01", rule: forward }],
+		});
+		expect(
+			series.between("2026-03-01", "2026-07-31").map((o) => o.date),
+		).toEqual([
+			"2026-03-10",
+			"2026-04-10",
+			"2026-05-31",
+			"2026-07-01",
+			"2026-07-31",
+		]);
+	});
+
+	it("a month of the series still does, whatever day it starts on", () => {
+		expect(dates("2026-04-15", forward, "2026-05-31")).toEqual([
+			"2026-05-01",
+			"2026-05-31",
+		]);
+	});
+
+	it("fields a rule doesn't have are reported", () => {
+		expect(
+			validateRule({ freq: "monthly", byDay: ["FR"] } as unknown as Rule),
+		).toEqual(['unknown field "byDay" (did you mean byWeekday?)']);
+		expect(
+			validateRule({ freq: "monthly", every: 2 } as unknown as Rule),
+		).toEqual(['unknown field "every"']);
+		expect(validateRule([] as unknown as Rule)).toEqual([
+			"rule must be an object",
+		]);
+	});
+});

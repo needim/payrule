@@ -57,6 +57,7 @@ export interface Exception<D = string, P = Record<string, unknown>> {
 	/** Data for this occurrence, merged over the series' patches. */
 	patch?: P | null;
 }
+// Two exceptions for one date are merged, the later one's fields over the earlier one's.
 
 /** A recurring series: a rule, the changes made to it over time, and per-occurrence exceptions. */
 export interface Series<D = string, P = Record<string, unknown>> {
@@ -85,7 +86,7 @@ export interface Occurrence<D = string, P = Record<string, unknown>> {
 	dueDate: D;
 	/**
 	 * Merged patches of the changes and the exception that apply, if any. Read it, don't write
-	 * to it: it can be shared between occurrences, and is frozen.
+	 * to it: it is frozen, and can be shared between occurrences.
 	 */
 	patch: P | undefined;
 	/** Whether an exception moved it. */
@@ -188,6 +189,9 @@ export function compileSeries<D, P>(
 	const write =
 		writeDate ?? ((day: EpochDay): D => adapter.fromParts(fromEpochDay(day)));
 
+	if (series === null || typeof series !== "object")
+		fail("Invalid series: must be an object");
+
 	const calendarName = series.calendar ?? "default";
 	const calendar =
 		calendars.get(calendarName) ??
@@ -207,6 +211,21 @@ export function compileSeries<D, P>(
 		if (issues.length) fail(`Invalid ${field}: ${issues.join("; ")}`);
 	};
 
+	// The shape, for series that come from storage rather than from TypeScript.
+	const records = <T>(value: unknown, field: string): T[] => {
+		if (value == null) return [];
+		if (!Array.isArray(value)) fail(`Invalid ${field}: must be an array`);
+		(value as unknown[]).forEach((item, k) => {
+			if (item === null || typeof item !== "object")
+				fail(`Invalid ${field}[${k}]: must be an object`);
+		});
+		return value as T[];
+	};
+	const checkPatch = (value: unknown, field: string) => {
+		if (value != null && (typeof value !== "object" || Array.isArray(value)))
+			fail(`Invalid ${field}: must be an object`);
+	};
+
 	const start = read(series.start, "start");
 	const seriesUntil =
 		series.until != null
@@ -216,7 +235,7 @@ export function compileSeries<D, P>(
 	checkPolicy(series.payment, "payment");
 
 	// Build the segments in order of `from`.
-	const changes = (series.changes ?? [])
+	const changes = records<Change<D, P>>(series.changes, "changes")
 		.map((change, k) => ({
 			change,
 			from: read(change.from, `changes[${k}].from`),
@@ -276,6 +295,7 @@ export function compileSeries<D, P>(
 			checkPolicy(change.payment, `${field}.payment`);
 			policy = { ...change.payment };
 		}
+		checkPatch(change.patch, `${field}.patch`);
 		if (change.patch != null)
 			patch = Object.freeze(mergePatch(patch, change.patch)) as P;
 		push(from, `${field}.rule`);
@@ -354,24 +374,34 @@ export function compileSeries<D, P>(
 	}
 
 	const exceptions = new Map<EpochDay, CompiledException<P>>();
-	(series.exceptions ?? []).forEach((exception, k) => {
-		const field = `exceptions[${k}]`;
-		exceptions.set(read(exception.date, `${field}.date`), {
-			cancelled: !!exception.cancelled,
-			moveTo:
-				exception.moveTo != null
-					? read(exception.moveTo, `${field}.moveTo`)
-					: null,
-			dueDate:
-				exception.dueDate != null
-					? read(exception.dueDate, `${field}.dueDate`)
-					: null,
-			patch:
-				exception.patch != null
-					? (Object.freeze({ ...exception.patch }) as P)
-					: undefined,
-		});
-	});
+	records<Exception<D, P>>(series.exceptions, "exceptions").forEach(
+		(exception, k) => {
+			const field = `exceptions[${k}]`;
+			checkPatch(exception.patch, `${field}.patch`);
+			const day = read(exception.date, `${field}.date`);
+			// A second exception for the same date is merged over the first: what it sets wins,
+			// what it leaves out stays (cancelling and then marking paid keeps it cancelled).
+			const earlier = exceptions.get(day);
+			exceptions.set(day, {
+				cancelled:
+					exception.cancelled != null
+						? exception.cancelled
+						: (earlier?.cancelled ?? false),
+				moveTo:
+					exception.moveTo != null
+						? read(exception.moveTo, `${field}.moveTo`)
+						: (earlier?.moveTo ?? null),
+				dueDate:
+					exception.dueDate != null
+						? read(exception.dueDate, `${field}.dueDate`)
+						: (earlier?.dueDate ?? null),
+				patch:
+					exception.patch != null
+						? (Object.freeze(mergePatch(earlier?.patch, exception.patch)) as P)
+						: earlier?.patch,
+			});
+		},
+	);
 
 	// The exceptions that place an occurrence somewhere its original date doesn't say: range
 	// queries visit these, not every exception, so marking payments paid doesn't slow them.
@@ -413,7 +443,7 @@ export function compileSeries<D, P>(
 			date: dateValue,
 			dueDate: due === date && adapter.immutable ? dateValue : write(due),
 			patch: exception?.patch
-				? mergePatch(segment.patch, exception.patch)
+				? (Object.freeze(mergePatch(segment.patch, exception.patch)) as P)
 				: segment.patch,
 			moved: exception?.moveTo != null,
 		};

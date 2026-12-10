@@ -72,6 +72,8 @@ const ROLLS = [
 ];
 
 export function validatePolicy(policy: PaymentPolicy): string[] {
+	if (typeof policy !== "object" || Array.isArray(policy))
+		return ["payment must be an object"];
 	const issues: string[] = [];
 	const { grace, graceUnit, roll } = policy;
 	if (grace != null && !(Number.isInteger(grace) && grace >= 0)) {
