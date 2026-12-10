@@ -39,7 +39,7 @@ export const meta = {
 </Grid>
 </HomeSection>
 
-<HomeSection title="A household's income, through a layoff" intro={<><Person name="Daniel" /> gets a <Term mark="edited">bonus</Term>, a <Term mark="edited">raise</Term> and one <Term mark="moved">late payroll</Term>, then a layoff ends the salary. <Person name="Maya" />'s is <Term mark="moved">paid early</Term> when the 15th is a weekend or holiday, and never ends. Both go into one call; <HoverOrTap /> a highlighted date or amount to see why.</>}>
+<HomeSection title="A household's income, through a layoff" intro={<><Person name="Can" /> gets a <Term mark="edited">bonus</Term>, a <Term mark="edited">raise</Term> and one <Term mark="moved">late payroll</Term>, then a layoff ends the salary. <Person name="Zeynep" />'s is <Term mark="moved">paid early</Term> when the 15th is a weekend or holiday, and never ends. Both go into one call; <HoverOrTap /> a highlighted date or amount to see why.</>}>
 
 ```ts twoslash
 import { createEngine, type Series } from "payrule";
@@ -49,8 +49,8 @@ type Entry = { name: string; amount: number; series: Series<string, { amount?: n
 const engine = createEngine({ calendars: { default: { holidays: turkishHolidays } } });
 
 // Two records, as your app stores them: its own data, plus a series.
-const daniel: Entry = {
-	name: "Daniel",
+const can: Entry = {
+	name: "Can",
 	amount: 200_000,
 	series: {
 		start: "2026-01-01",
@@ -66,8 +66,8 @@ const daniel: Entry = {
 	},
 };
 
-const maya: Entry = {
-	name: "Maya",
+const zeynep: Entry = {
+	name: "Zeynep",
 	amount: 120_000,
 	series: {
 		start: "2026-01-15",
@@ -79,7 +79,7 @@ const maya: Entry = {
 
 // Every payment of both, January to September, in the order the money arrives.
 const payments = engine.between(
-	[daniel, maya].map((entry) => ({ key: entry, series: entry.series })),
+	[can, zeynep].map((entry) => ({ key: entry, series: entry.series })),
 	"2026-01-01",
 	"2026-09-30",
 	{ by: "dueDate" },
@@ -96,7 +96,7 @@ for (const payment of payments) {
 	to="2026-09-30"
 	caption="Computed in your browser from the two records above; nothing is stored."
 	records={[
-		{ name: "Daniel", avatar: "/avatars/daniel.svg", amount: 200000, series: {
+		{ name: "Can", avatar: "/avatars/can.svg", amount: 200000, series: {
 			start: "2026-01-01",
 			rule: { freq: "monthly", byDayType: "businessDay", bySetPos: [-1] },
 			changes: [{ from: "2026-04-30", patch: { amount: 220000, note: "Raise" } }],
@@ -107,7 +107,7 @@ for (const payment of payments) {
 			],
 			until: "2026-08-31",
 		} },
-		{ name: "Maya", avatar: "/avatars/maya.svg", amount: 120000, series: {
+		{ name: "Zeynep", avatar: "/avatars/zeynep.svg", amount: 120000, series: {
 			start: "2026-01-15",
 			rule: { freq: "monthly" },
 			payment: { roll: "preceding" },

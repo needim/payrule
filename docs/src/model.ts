@@ -36,7 +36,7 @@ export const initialState: PlaygroundState = {
 		type: "income",
 		amount: 50_000,
 		tag: "salary",
-		group: "Maya",
+		group: "Zeynep",
 	},
 	series: {
 		start: "2025-11-01",

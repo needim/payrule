@@ -35,10 +35,10 @@ It works like a repeating event in your calendar: one iCalendar-style rule and i
 
 ## See it
 
-A household's two salaries: Daniel's ends with a layoff, Maya's never ends. Two records go in, one list comes out, sorted by the day money arrives; every moved date and changed amount explains itself. [Try it live](https://payrule.ned.im/#a-household-s-income-through-a-layoff).
+A household's two salaries: Can's ends with a layoff, Zeynep's never ends. Two records go in, one list comes out, sorted by the day money arrives; every moved date and changed amount explains itself. [Try it live](https://payrule.ned.im/#a-household-s-income-through-a-layoff).
 
 <p align="center">
-  <a href="https://payrule.ned.im/#a-household-s-income-through-a-layoff"><img src="https://payrule.ned.im/readme/household.png" alt="Daniel's and Maya's payments for January to September 2026, with a card explaining how Daniel's August amount came about" width="720"></a>
+  <a href="https://payrule.ned.im/#a-household-s-income-through-a-layoff"><img src="https://payrule.ned.im/readme/household.png" alt="Can's and Zeynep's payments for January to September 2026, with a card explaining how Can's August amount came about" width="720"></a>
 </p>
 
 ```ts
@@ -51,8 +51,8 @@ const engine = createEngine({
 	calendars: { default: { holidays: turkishHolidays } },
 });
 
-const daniel: Entry = {
-	name: "Daniel",
+const can: Entry = {
+	name: "Can",
 	amount: 200_000,
 	series: {
 		start: "2026-01-01",
@@ -69,8 +69,8 @@ const daniel: Entry = {
 	},
 };
 
-const maya: Entry = {
-	name: "Maya",
+const zeynep: Entry = {
+	name: "Zeynep",
 	amount: 120_000,
 	series: {
 		start: "2026-01-15",
@@ -83,7 +83,7 @@ const maya: Entry = {
 };
 
 const payments = engine.between(
-	[daniel, maya].map((entry) => ({ key: entry, series: entry.series })),
+	[can, zeynep].map((entry) => ({ key: entry, series: entry.series })),
 	"2026-01-01",
 	"2026-09-30",
 	{ by: "dueDate" },
