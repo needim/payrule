@@ -28,6 +28,8 @@ const MODULES: Record<string, string> = {
 	edits: "Edits to one record",
 	rule: "Rules",
 	rrule: "RRULE text",
+	describe: "Describing a rule",
+	validate: "Validation",
 	business: "Business days",
 	adapters: "Date adapters",
 	calendar: "Calendar dates",

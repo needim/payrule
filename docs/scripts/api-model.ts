@@ -169,6 +169,8 @@ export function readApi(root: string): ApiEntry[] {
 		"edits",
 		"rule",
 		"rrule",
+		"describe",
+		"validate",
 		"business",
 		"adapters",
 		"calendar",

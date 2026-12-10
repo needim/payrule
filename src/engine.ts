@@ -19,13 +19,14 @@ import {
 } from "./edits";
 import { PayruleError } from "./errors";
 import type { Rule } from "./rule";
-import { seriesIssues } from "./validate";
+import { issueTexts, type SeriesIssue, seriesIssues } from "./validate";
 import {
 	COLLECT,
 	type CompiledSeries,
 	compileSeries,
 	type InternalSeries,
 	type Occurrence,
+	type Orphan,
 	type Series,
 } from "./series";
 
@@ -38,6 +39,18 @@ export interface EngineOptions<D> {
 	 * weekend without holidays.
 	 */
 	calendars?: Record<string, CalendarSpec<D>>;
+}
+
+/** What differs between two versions of a series in a range: see `Engine.diff`. */
+export interface SeriesDiff<D = string, P = Record<string, unknown>> {
+	/** Occurrences only the new version has. */
+	added: Occurrence<D, P>[];
+	/** Occurrences only the old version has. */
+	removed: Occurrence<D, P>[];
+	/** The same occurrence in both, differing in date, due date, patch or cancelled state. */
+	changed: { before: Occurrence<D, P>; after: Occurrence<D, P> }[];
+	/** Exceptions the new version leaves without a date, that the old one didn't. */
+	orphans: Orphan<D>[];
 }
 
 /** A series to expand together with others, tagged with your own key. */
@@ -65,6 +78,18 @@ export interface Engine<D> {
 	 * ```
 	 */
 	validate<P = Record<string, unknown>>(series: Series<D, P>): string[];
+	/**
+	 * What `validate` finds, as records: where each problem is (`path`), what kind it is
+	 * (`code`) and what to say (`message`), for a form that shows a problem beside its field
+	 * or words it in its own language.
+	 *
+	 * @example
+	 * ```ts
+	 * engine.issues({ start: "2026-01-01", rule: { freq: "monthly", interval: 0 } });
+	 * // [{ path: "rule", code: "rule", message: "interval must be a positive integer, got 0" }]
+	 * ```
+	 */
+	issues<P = Record<string, unknown>>(series: Series<D, P>): SeriesIssue[];
 	/**
 	 * Occurrences of many series in `[from, to]`, merged and sorted by date (by due date with
 	 * `by: "dueDate"`). With `includeCancelled`, cancelled ones come too, marked `cancelled`.
@@ -174,6 +199,31 @@ export interface Engine<D> {
 	 * }
 	 * ```
 	 */
+	/**
+	 * What an edit will do, before it is saved: the occurrences with a `date` in `[from, to]`
+	 * that differ between two versions of a series.
+	 *
+	 * - `changed`: the same occurrence in both, with another date, due date, patch or
+	 *   cancelled state. Occurrences are matched by original date; one whose original date is
+	 *   gone (a new schedule) is matched with the nearest new one within 15 days, so "the
+	 *   15th becomes the 5th" reads as moved payments, not as many removed and as many added.
+	 * - `removed` and `added`: occurrences with no match.
+	 * - `orphans`: exceptions the edit leaves without a date (those `after` has and `before`
+	 *   didn't).
+	 *
+	 * @example
+	 * ```ts
+	 * const after = engine.rescheduleFrom(series, "2026-06-15", { freq: "monthly", byMonthDay: [5] });
+	 * const { changed, orphans } = engine.diff(series, after, "2026-01-01", "2026-12-31");
+	 * // changed: June to December, each { before: { date: "2026-06-15", … }, after: { date: "2026-06-05", … } }
+	 * ```
+	 */
+	diff<P = Record<string, unknown>>(
+		before: Series<D, P>,
+		after: Series<D, P>,
+		from: D,
+		to: D,
+	): SeriesDiff<D, P>;
 	moveException<P = Record<string, unknown>>(
 		series: Series<D, P>,
 		date: D,
@@ -246,7 +296,8 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 	const engine: Engine<D> = {
 		adapter,
 		compile,
-		validate: (series) =>
+		validate: (series) => issueTexts(engine.issues(series)),
+		issues: (series) =>
 			seriesIssues(series, adapter, calendars, () => compile(series)),
 		between(items, from, to, betweenOptions) {
 			const lo = toDay(from, "from");
@@ -327,6 +378,69 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 			if (current != null && toDay(current, "until") < toDay(until, "until"))
 				return { ...series };
 			return { ...series, until };
+		},
+
+		diff(before, after, from, to) {
+			const old = compile(before);
+			const now = compile(after);
+			const day = (date: D) => toDay(date, "date");
+			const all = { includeCancelled: true };
+			const olds = new Map(
+				old.between(from, to, all).map((o) => [day(o.originalDate), o]),
+			);
+			const news = new Map(
+				now.between(from, to, all).map((o) => [day(o.originalDate), o]),
+			);
+			type Any = Occurrence<D, unknown>;
+			const result: SeriesDiff<D, unknown> = {
+				added: [],
+				removed: [],
+				changed: [],
+				orphans: [],
+			};
+			const same = (a: Any, b: Any) =>
+				day(a.date) === day(b.date) &&
+				day(a.dueDate) === day(b.dueDate) &&
+				a.cancelled === b.cancelled &&
+				JSON.stringify(a.patch) === JSON.stringify(b.patch);
+			// By original date: in the range on either side, the other looked up wherever it is.
+			const removed: Any[] = [];
+			for (const [original, o] of olds) {
+				const match = news.get(original) ?? now.occurrence(o.originalDate);
+				news.delete(original);
+				if (!match) removed.push(o);
+				else if (!same(o, match))
+					result.changed.push({ before: o, after: match });
+			}
+			const added: Any[] = [];
+			for (const o of news.values()) {
+				const match = old.occurrence(o.originalDate);
+				// In the range now and not before: it differs, or it would have been in both.
+				if (!match) added.push(o);
+				else result.changed.push({ before: match, after: o });
+			}
+			// What is left on both sides: a new schedule gave the occurrences new original
+			// dates. Each old one is paired with the nearest new one within 15 days.
+			for (const o of removed) {
+				const gap = (candidate: Any) =>
+					Math.abs(day(candidate.date) - day(o.date));
+				let nearest = -1;
+				added.forEach((candidate, k) => {
+					const best = added[nearest];
+					if (gap(candidate) <= 15 && (!best || gap(candidate) < gap(best)))
+						nearest = k;
+				});
+				const [match] = nearest < 0 ? [] : added.splice(nearest, 1);
+				if (match) result.changed.push({ before: o, after: match });
+				else result.removed.push(o);
+			}
+			const by = (o: Any) => day(o.date);
+			result.added = added.sort((a, b) => by(a) - by(b));
+			result.removed.sort((a, b) => by(a) - by(b));
+			result.changed.sort((a, b) => by(a.after) - by(b.after));
+			const orphaned = new Set(old.orphans().map((o) => day(o.date)));
+			result.orphans = now.orphans().filter((o) => !orphaned.has(day(o.date)));
+			return result as never;
 		},
 
 		moveException(series, date, toOriginalDate, moveOptions) {
