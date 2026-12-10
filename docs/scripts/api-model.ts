@@ -166,7 +166,9 @@ export function readApi(root: string): ApiEntry[] {
 	const order = [
 		"engine",
 		"series",
+		"edits",
 		"rule",
+		"rrule",
 		"business",
 		"adapters",
 		"calendar",

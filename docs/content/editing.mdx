@@ -44,7 +44,7 @@ interface Series<D, P> {
 
 ## Making an edit
 
-A series is plain data, so an edit is a new series. The engine has the three edits an app offers as functions that return a copy with the edit merged in: an exception or a change is added, or merged into the one that date already has, and the list stays sorted.
+A series is plain data, so an edit is a new series. The engine has the edits an app offers as functions that return a copy with the edit merged in: an exception or a change is added, or merged into the one that date already has, and the list stays sorted.
 
 ```ts twoslash
 import { createEngine, type Series } from "payrule";
@@ -62,10 +62,10 @@ series = engine.editFollowing(series, "2026-06-01", { patch: { amount: 1100 } })
 series = engine.rescheduleFrom(series, "2026-08-01", { freq: "monthly", byMonthDay: [5] });
 
 // Cancel this and following
-series = engine.endBefore(series, "2026-10-01"); // September's is the last
+series = engine.endBefore(series, "2026-10-05"); // September's is the last
 ```
 
-Every date here is an **original date**: the one the rule gave the occurrence, `occurrence.originalDate`, not the `date` it was moved or shifted to. Pass the wrong one and the function throws, naming the one you meant. The sections below are what these functions write.
+Every date here is an **original date**: the one the rule gave the occurrence, `occurrence.originalDate`, not the `date` it was moved or shifted to. Pass that one instead and the function throws, naming the one you meant. (After the reschedule above the original dates are the 5ths, which is why the series ends before 5 October.) `editFollowing` alone also takes a day between occurrences, since a change can start on any day. The sections below are what these functions write.
 
 If your app keeps each exception as its own row (the shape that [syncs best](/design#sync-across-devices)), edit the row instead of the series. `mergeException` and `mergeChange` take what is stored and an edit, and give back the record to store, or `null` when nothing is left and the row should go:
 
@@ -176,7 +176,7 @@ const series: Series =
 
 Patches are shallow, and fields set to `undefined` are ignored. Merge them into your data with `mergePatch(data, occurrence.patch)`.
 
-A change doesn't reach past the next one: an amount set from March applies until a later change sets another, and stays in effect after one that doesn't. `endBefore` only sets `until`: exceptions and changes after the end stay stored, without effect, and those exceptions show in `orphans()`.
+A field set by a change holds until a later change sets it again; `unset` takes a field out of one change's patch, and the value an earlier change set, if any, shows again. `endBefore` only sets `until`: exceptions and changes after the end stay stored, without effect, and those exceptions show in `orphans()`.
 
 ## All of them
 

@@ -172,9 +172,9 @@ A query costs what its range holds, not how old the series is. PayRule jumps str
 
 ### Showing one month of a user's entries
 
-Say a user has 200 recurring entries and opens March. Three steps keep that fast:
+Say a user has 200 recurring entries and opens March. Three steps:
 
-**1. Load only the entries that can have a payment in March.** An entry that starts well after March, or ended well before it, can't pay in March. Keep `start` and `until` in their own columns next to the series JSON, so the database can skip the rest:
+**1. Load the user's entries.** For a few hundred, load them all: the query in step 3 takes microseconds per entry, and nothing can be missed. Only when an account has many thousands is it worth having the database skip entries that can't pay in March, those that start well after it or ended well before. Keep `start` and `until` in their own columns next to the series JSON for that:
 
 ```sql
 select * from entries
@@ -185,7 +185,7 @@ where user_id = $1
 
 The margins are for payments that end up on another day than the rule's: a due date rolled before or past a weekend or holiday, or a payment moved by a few days. If your app lets people move a payment further, or uses a long grace period, widen them. Loading a few entries too many costs nothing: the query in step 3 decides what is in March.
 
-This filter is an optimisation with a limit: a payment whose date or due date was set by hand to a day far from the rule's (January's payment, due in March) is outside any margin. If your app allows that, either load all of the user's entries, which for a few hundred is as fast, or keep each exception's `moveTo` and `dueDate` in indexed columns and add the entries that have one in the range.
+This filter is an optimisation with a limit, and loading everything is the answer it has to match: a payment whose date or due date was set by hand to a day far from the rule's (January's payment moved to the end of February, then rolled into March) is outside any margin. Use it only if your app bounds how far a payment can be moved, and widen the margins to that bound plus the longest roll and grace.
 
 **2. Compile each entry once and keep it.** `engine.compile` checks the series and prepares it. The result never changes, so keep it in memory and reuse it until the entry is edited. Keying it by the entry's id and a version number that goes up on every edit means an edited entry is compiled again and an unchanged one never is.
 

@@ -216,7 +216,10 @@ const apiMarkdown = api
 			(e.members.length
 				? `\n\n${e.members.map((m) => `- \`${m.name}${m.optional ? "?" : ""}: ${m.type}\`${m.doc ? ` — ${m.doc}` : ""}`).join("\n")}`
 				: "") +
-			e.examples.map((x) => `\n\n\`\`\`ts\n${x}\n\`\`\``).join(""),
+			e.examples
+				// An @example brings its own fence.
+				.map((x) => `\n\n${x.startsWith("```") ? x : `\`\`\`ts\n${x}\n\`\`\``}`)
+				.join(""),
 	)
 	.join("\n\n");
 
