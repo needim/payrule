@@ -1,8 +1,96 @@
-# PayRule
+<p align="center">
+  <a href="https://payrule.ned.im"><img src="https://payrule.ned.im/og.png" alt="PayRule: recurring payments, on the right day" width="100%"></a>
+</p>
 
-Recurring payment schedules for any date library.
+<p align="center">
+  <b>Recurring payments, on the right day.</b> Like calendar events, for money.
+</p>
 
-PayRule turns "rent on the 1st", "salary on the last business day, paid the next business day" or "gym every other Monday and Thursday" into dated occurrences. It handles edits to one occurrence ("this month it was 1,250"), to this one and every later one ("from now on it's 1,100", "from now on on the 5th"), skipped and moved payments, and ending a series.
+<p align="center">
+  <a href="https://www.npmjs.com/package/payrule"><img src="https://img.shields.io/npm/v/payrule?color=111&label=npm" alt="npm version"></a>
+  <img src="https://img.shields.io/badge/dependencies-0-111" alt="zero dependencies">
+  <img src="https://img.shields.io/badge/types-included-111" alt="TypeScript types included">
+  <img src="https://img.shields.io/badge/license-MIT-111" alt="MIT license">
+</p>
+
+<p align="center">
+  <a href="https://payrule.ned.im/getting-started">Docs</a> ·
+  <a href="https://payrule.ned.im/playground">Playground</a> ·
+  <a href="https://payrule.ned.im/api">API</a> ·
+  <a href="https://payrule.ned.im/design">Design and trade-offs</a>
+</p>
+
+---
+
+PayRule turns **"rent on the 1st"**, **"salary on the last business day, paid the next business day"** or **"gym every other Monday and Thursday"** into dated occurrences, with due dates and every edit a person makes along the way: one occurrence ("this month it was 1,250"), this one and every later one ("from now on it's 1,100", "from now on on the 5th"), skipped and moved payments, ending a series.
+
+It works like a repeating event in your calendar: one iCalendar-style rule and its edits are stored, **never the occurrences**. That's what makes entries with no end, and the edits people make to them, easy.
+
+| Generate twelve months of rows           | Store it like a calendar event (PayRule)    |
+| ---------------------------------------- | ------------------------------------------- |
+| ✕ A raise rewrites every later row       | ✓ One rule and its edits, as iCalendar does |
+| ✕ Month thirteen doesn't exist yet       | ✓ Any range, computed when asked            |
+| ✕ Two devices extend the same window     | ✓ One small record per edit, keyed by date  |
+| ✕ An offline edit hits a regenerated row | ✓ Same records, same dates on every device  |
+
+## See it
+
+A household's two salaries: John's ends with a layoff, Jane's never ends. Two records go in, one list comes out, sorted by the day money arrives; every moved date and changed amount explains itself. [Try it live](https://payrule.ned.im/#a-household-s-income-through-a-layoff).
+
+<p align="center">
+  <a href="https://payrule.ned.im/#a-household-s-income-through-a-layoff"><img src="https://payrule.ned.im/readme/household.png" alt="John's and Jane's payments for January to September 2026, with a card explaining how John's August amount came about" width="720"></a>
+</p>
+
+```ts
+import { createEngine, type Series } from "payrule";
+
+type Entry = { name: string; amount: number; series: Series };
+const turkishHolidays = ["2026-05-27", "2026-05-28", "2026-05-29" /* … */];
+
+const engine = createEngine({
+	calendars: { default: { holidays: turkishHolidays } },
+});
+
+const john: Entry = {
+	name: "John",
+	amount: 200_000,
+	series: {
+		start: "2026-01-01",
+		rule: { freq: "monthly", byDayType: "businessDay", bySetPos: [-1] }, // last business day
+		changes: [
+			{ from: "2026-04-30", patch: { amount: 220_000, note: "Raise" } },
+		],
+		exceptions: [
+			{ date: "2026-02-27", patch: { amount: 300_000, note: "Bonus" } },
+			{ date: "2026-06-30", moveTo: "2026-07-03" }, // payroll ran late
+			{ date: "2026-08-31", patch: { amount: 600_000, note: "Severance" } },
+		],
+		until: "2026-08-31", // the layoff
+	},
+};
+
+const jane: Entry = {
+	name: "Jane",
+	amount: 120_000,
+	series: {
+		start: "2026-01-15",
+		rule: { freq: "monthly" }, // the 15th
+		payment: { roll: "preceding" }, // a weekend or holiday pays the day before
+		changes: [
+			{ from: "2026-07-15", patch: { amount: 135_000, note: "Raise" } },
+		],
+	},
+};
+
+const payments = engine.between(
+	[john, jane].map((entry) => ({ key: entry, series: entry.series })),
+	"2026-01-01",
+	"2026-09-30",
+	{ by: "dueDate" },
+);
+```
+
+## Features
 
 - **Rules from iCalendar.** A subset of RFC 5545 `RRULE` (`freq`, `interval`, `byWeekday`, `byMonthDay`, `byMonth`, `bySetPos`, `count`, `until`), plus `skip` from RFC 7529 for month ends and a business-day filter.
 - **Edits keyed by date.** Exceptions name the date the rule gave an occurrence, like iCalendar's `RECURRENCE-ID`, so they stay attached to the right occurrence whatever the range, and "this and following" is a new segment of the series.
@@ -12,7 +100,7 @@ PayRule turns "rent on the 1st", "salary on the last business day, paid the next
 
 ## Playground
 
-`pnpm docs:dev` starts the docs site (`docs/`) with an interactive playground at `/playground` running the real engine: a salary series you can edit occurrence by occurrence, change the schedule of from any occurrence, and watch the stored data change as a diff. `pnpm docs:build` builds both as a static site.
+[payrule.ned.im/playground](https://payrule.ned.im/playground) runs the real engine: a salary series you can edit occurrence by occurrence, change the schedule of from any occurrence, and watch the stored data change as a diff. Locally, `pnpm docs:dev` starts the docs site (`docs/`) with the playground at `/playground`; `pnpm docs:build` builds both as a static site.
 
 ## Installation
 
@@ -93,7 +181,7 @@ engine.between(
 | Ten times                              | `{ freq: "weekly", count: 10 }`                                                                   |
 | Until the end of 2025                  | `{ freq: "monthly", until: "2025-12-31" }`                                                        |
 
-- `start` anchors the rule: it gives the phase of `interval` and the default day, weekday and month. No occurrence comes before it.
+- `start` anchors the rule: it gives the phase of `interval` and the default day, weekday and month. The rule gives no date before it (a negative `shift` or a `moveTo` can still put an occurrence earlier).
 - **Month ends:** `skip` decides what a missing day becomes: `"backward"` (the default: Jan 31 → Feb 29 → Mar 31), `"forward"` (→ Mar 1) or `"omit"` (RRULE's behavior).
 - Positioned weekdays (`"-1FR"`) count within the month in monthly rules and yearly rules with `byMonth`, otherwise within the year.
 - `byDayType` (`weekday`, `weekend`, `businessDay`) follows the series' calendar. `bySetPos` picks from the period's matching days; `setPosScope: "month"` applies it per month in yearly rules.
@@ -131,9 +219,9 @@ interface Series<D, P> {
 
 ### When the schedule changes under existing edits
 
-Rewriting the rule over dates that already have exceptions can leave some of them pointing at dates the rule no longer gives. Move a monthly payment from the 15th to the 26th, and the "paid" mark on 15 March matches nothing: 26 March comes out unpaid.
+Rewriting the rule over dates that already have exceptions can leave some of them pointing at dates the rule no longer gives. Edits before a change from a date on are safe, since the old rule still gives their dates; the ones at risk come after it. Set June's payment to 1,250, then move the schedule from the 15th to the 26th from April on: nothing is on 15 June any more, and 26 June comes out at the old 1,000. Rewriting the rule of the whole series does the same to past edits, a "paid" on 15 March included.
 
-PayRule leaves these exceptions alone. It doesn't delete them, and it doesn't carry them over to a nearby date, because whether "paid on 15 March" should become "paid on 26 March" is a decision about money, not about dates. They stay in the series and have no effect. If the rule later gives that date again, they apply again.
+PayRule leaves these exceptions alone. It doesn't delete them, and it doesn't carry them over to a nearby date, because whether "1,250 on 15 June" should become "1,250 on 26 June" is a decision about money, not about dates. They stay in the series and have no effect. If the rule later gives that date again, they apply again.
 
 Your app decides what happens to them, when it saves the new schedule:
 
@@ -144,12 +232,14 @@ const stale = (updated.exceptions ?? []).filter(
 );
 
 for (const e of stale) {
-	const nearest = compiled.originals(e.date).next().value; // the date the rule gives now
-	// Ask the user, carry the edit over to `nearest`, or drop it.
+	const after = compiled.next(e.date, { inclusive: true })?.originalDate;
+	const before = compiled.previous(e.date)?.originalDate;
+	// The dates the rule gives now around the lost one: ask the user, carry the edit
+	// over to the one that replaces it, or drop it.
 }
 ```
 
-The usual choices are to carry the edits over (copy each one to `nearest` with `date` replaced), to drop them, or to show them and let the user decide. Payment states like "paid" usually deserve the question. The [playground](#playground) lists such exceptions, with the date the rule now gives in place of each, under the stored data.
+The usual choices are to carry the edits over (copy each one with `date` replaced by the date that took its place: `before` when the day moved earlier in the month, `after` when it moved later), to drop them, or to show them and let the user decide. Payment states like "paid" usually deserve the question. The [playground](#playground) lists such exceptions, with the date the rule now gives in place of each, under the stored data.
 
 ## Business days
 
