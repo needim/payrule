@@ -40,6 +40,8 @@ import {
 import {
 	type CompiledSeries,
 	createEngine,
+	isoDateAdapter,
+	localDateAdapter,
 	type PaymentPolicy,
 	type Rule,
 	type WeekdayCode,
@@ -203,8 +205,13 @@ const firstStep: Step = {
 const snapshot = (state: PlaygroundState) =>
 	JSON.stringify(state.removed ? { ...state, removed: true } : state, null, 2);
 
-/** The real today; the playground can simulate another. */
-const REAL_TODAY = new Date().toISOString().slice(0, 10);
+/**
+ * The real today, on the visitor's calendar; the playground can simulate another.
+ * (`toISOString` gives UTC's day: yesterday after midnight east of Greenwich.)
+ */
+const REAL_TODAY = isoDateAdapter.fromParts(
+	localDateAdapter.toParts(new Date()),
+);
 
 type View = "list" | "month" | "flow";
 const VIEWS: Option<View>[] = [

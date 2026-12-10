@@ -40,3 +40,24 @@ createEngine({ adapter: localDateAdapter }); // Date at local midnight (date-fns
 PayRule counts in the ISO (Gregorian) calendar. A `Temporal.PlainDate` in another calendar is read as the same day, and the dates that come back are ISO-calendar ones.
 
 Any other type needs `toParts` and `fromParts` (see `DateAdapter` in the [API reference](/api#DateAdapter)); set `immutable: true` for value types so the engine can reuse the dates it builds.
+
+## Time zones
+
+PayRule has no time zones: a date is a year, a month and a day, and the same series gives the same dates on every machine. A time zone can only get in where an **instant** (a `Date`, a timestamp) is turned into a day, and that happens in your code or in the adapter. Three places to watch:
+
+- **Store days, not instants.** Keep `start`, `until` and exception dates as `"2024-01-31"` (a `date` column, not a `timestamp`). A `Date` at local midnight in Istanbul is saved by `JSON.stringify` as `"2024-01-30T21:00:00.000Z"`: the default adapter reads that as 30 January (it reads the date and ignores the time), and so does a device in New York with `localDateAdapter`.
+- **Match the adapter to how the `Date` was made.** `new Date("2024-01-31")` is UTC midnight and needs `utcDateAdapter`; `new Date(2024, 0, 31)` is local midnight and needs `localDateAdapter`. The other way round, every date is a day early on one side of Greenwich and right on the other, so it can pass every test on a server in UTC.
+- **"Today" belongs to the person, not the server.** `next`, `upcoming` and anything "overdue" start from a day you pass in. Take it in the user's zone:
+
+```ts twoslash
+const today = (timeZone: string, now: Date = new Date()): string =>
+	// en-CA writes a date as YYYY-MM-DD.
+	new Intl.DateTimeFormat("en-CA", { timeZone }).format(now);
+
+today("Europe/Istanbul", new Date("2026-12-11T22:30:00Z")); // "2026-12-12"
+today("America/New_York", new Date("2026-12-11T22:30:00Z")); // "2026-12-11"
+```
+
+`new Date().toISOString().slice(0, 10)` is UTC's today: a day behind for the first hours after midnight east of Greenwich, a day ahead in the evening to the west.
+
+When an RRULE's `UNTIL` has a time, it is in UTC, and its date there can be a day before the last occurrence's local one ([RRULE text](/rules#rrule-text)).
