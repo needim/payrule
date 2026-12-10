@@ -48,6 +48,7 @@
 		"check": "vp check",
 		"fix": "vp check --fix",
 		"test": "vp test run",
+		"test:tear": "tear test tests/edits.tear.ts --runs 500",
 		"test:watch": "vp test",
 		"coverage": "vp test run --coverage",
 		"docs:dev": "pnpm --filter payrule-docs dev",
@@ -57,6 +58,7 @@
 		"bench": "vp pack && node scripts/bench.ts"
 	},
 	"devDependencies": {
+		"@anomaly/tear": "^0.3.0",
 		"@arethetypeswrong/core": "0.18.5",
 		"@types/node": "26.6.9",
 		"@vitest/coverage-v8": "catalog:",

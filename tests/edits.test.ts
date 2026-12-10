@@ -643,4 +643,163 @@ describe("rescheduleFrom", () => {
 		});
 		expect(never.changes?.[0]?.from).toBe("2026-06-15");
 	});
+
+	// An end or a change of rule between the occurrence and the later day it moves to moves
+	// with it, so the occurrence isn't lost (found by tests/edits.tear.ts).
+	describe("a later day past an end or a change of rule", () => {
+		const mondays: Series<string, Bill> = {
+			start: "2026-01-15",
+			rule: { freq: "weekly", byWeekday: ["MO"] },
+		};
+
+		it("the series' until moves to the new day", () => {
+			const ended = engine.endBefore(mondays, "2026-01-26");
+			expect(dates(ended, "2026-01-01", "2026-12-31")).toEqual(["2026-01-19"]);
+			const moved = engine.rescheduleFrom(ended, "2026-01-19", {
+				freq: "weekly",
+				byWeekday: ["WE"],
+			});
+			expect(moved.until).toBe("2026-01-21");
+			expect(dates(moved, "2026-01-01", "2026-12-31")).toEqual(["2026-01-21"]);
+		});
+
+		it("the rule's kept until moves to the new day", () => {
+			const moved = engine.rescheduleFrom(
+				{ start: "2026-01-15", rule: { freq: "monthly", until: "2026-03-15" } },
+				"2026-03-15",
+				{ freq: "monthly", byMonthDay: [20] },
+			);
+			expect(moved.changes).toEqual([
+				{
+					from: "2026-03-15",
+					rule: { freq: "monthly", byMonthDay: [20], until: "2026-03-20" },
+				},
+			]);
+			expect(dates(moved, "2026-01-01", "2026-12-31")).toEqual([
+				"2026-01-15",
+				"2026-02-15",
+				"2026-03-20",
+			]);
+		});
+
+		it("a later change of rule starts after it, anchored where it was, and the count holds", () => {
+			let series = engine.rescheduleFrom(
+				{ ...mondays, rule: { freq: "weekly", byWeekday: ["MO"], count: 2 } },
+				"2026-01-26",
+				{ freq: "weekly", byWeekday: ["MO"] },
+			);
+			expect(dates(series, "2026-01-01", "2026-12-31")).toEqual([
+				"2026-01-19",
+				"2026-01-26",
+			]);
+			series = engine.rescheduleFrom(series, "2026-01-19", {
+				freq: "monthly",
+				byMonthDay: [1],
+			});
+			expect(series.changes).toEqual([
+				{
+					from: "2026-01-19",
+					rule: { freq: "monthly", byMonthDay: [1], count: 1 },
+				},
+				{
+					from: "2026-02-02",
+					rule: { freq: "weekly", byWeekday: ["MO"], count: 1 },
+					start: "2026-01-26",
+				},
+			]);
+			expect(dates(series, "2026-01-01", "2026-12-31")).toEqual([
+				"2026-02-01",
+				"2026-02-02",
+			]);
+		});
+
+		it("a pause starts after it", () => {
+			const paused = engine.editFollowing(mondays, "2026-01-26", {
+				rule: null,
+			});
+			const moved = engine.rescheduleFrom(paused, "2026-01-19", {
+				freq: "monthly",
+				byMonthDay: [1],
+			});
+			expect(moved.changes).toEqual([
+				{ from: "2026-01-19", rule: { freq: "monthly", byMonthDay: [1] } },
+				{ from: "2026-02-02", rule: null },
+			]);
+			expect(dates(moved, "2026-01-01", "2026-12-31")).toEqual(["2026-02-01"]);
+		});
+
+		it("a sparser counted rule keeps its count: a later change of rule makes room", () => {
+			let series = engine.rescheduleFrom(
+				{ ...mondays, rule: { freq: "weekly", byWeekday: ["MO"], count: 3 } },
+				"2026-02-02",
+				{ freq: "weekly", byWeekday: ["MO"] },
+			);
+			series = engine.rescheduleFrom(series, "2026-01-19", {
+				freq: "weekly",
+				byWeekday: ["MO"],
+				interval: 2,
+			});
+			expect(series.changes).toEqual([
+				{
+					from: "2026-01-19",
+					rule: { freq: "weekly", byWeekday: ["MO"], interval: 2, count: 2 },
+				},
+				{
+					from: "2026-02-03",
+					rule: { freq: "weekly", byWeekday: ["MO"], count: 1 },
+					start: "2026-02-02",
+				},
+			]);
+			expect(dates(series, "2026-01-01", "2026-12-31")).toEqual([
+				"2026-01-19",
+				"2026-02-02",
+				"2026-02-09",
+			]);
+		});
+
+		it("a pushed change keeps its own occurrences, pushing the next one", () => {
+			let series = engine.rescheduleFrom(mondays, "2026-01-19", {
+				freq: "weekly",
+				byWeekday: ["MO"],
+				count: 3,
+			});
+			for (const date of ["2026-01-26", "2026-02-02"])
+				series = engine.rescheduleFrom(series, date, {
+					freq: "weekly",
+					byWeekday: ["MO"],
+				});
+			series = engine.rescheduleFrom(series, "2026-01-19", {
+				freq: "monthly",
+				byMonthDay: [1],
+			});
+			expect(series.changes?.map((c) => c.from)).toEqual([
+				"2026-01-19",
+				"2026-02-02",
+				"2026-02-03",
+			]);
+			expect(dates(series, "2026-01-01", "2026-12-31")).toEqual([
+				"2026-02-01",
+				"2026-02-02",
+				"2026-02-09",
+			]);
+		});
+
+		it("a change without a rule stays: the new rule carries on through it", () => {
+			const raised = engine.editFollowing(mondays, "2026-01-26", {
+				patch: { amount: 200 },
+			});
+			const moved = engine.rescheduleFrom(raised, "2026-01-19", {
+				freq: "monthly",
+				byMonthDay: [1],
+			});
+			expect(moved.changes?.[1]).toEqual({
+				from: "2026-01-26",
+				patch: { amount: 200 },
+			});
+			expect(dates(moved, "2026-01-01", "2026-03-31")).toEqual([
+				"2026-02-01",
+				"2026-03-01",
+			]);
+		});
+	});
 });

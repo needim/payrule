@@ -166,12 +166,18 @@ export interface Engine<D> {
 	 *
 	 * - The occurrence itself follows the new rule: when the new rule's day comes earlier in its
 	 *   period (the 15th becomes the 5th), the change starts on that earlier day, so the period
-	 *   isn't left without an occurrence. When it comes later, the occurrence moves to it.
+	 *   isn't left without an occurrence. When it comes later, the occurrence moves to it, and
+	 *   what it would cross moves with it: an end (the series' `until`, or the rule's kept
+	 *   one) before that day becomes that day, and a later change of rule (or a pause) up to
+	 *   it starts the day after, anchored where it was.
 	 * - A counted rule keeps its count: with `count: 12` and five occurrences before the
 	 *   change, the new rule gets the remaining seven (unless it sets `count` or `until`).
+	 *   A later change of rule that would cut them off starts after the last of them, and
+	 *   keeps as many occurrences as it had, which can move the change after it in turn.
+	 * - A rule with an end keeps its end (unless the new rule sets `count` or `until`).
 	 *
 	 * An exception on `originalDate` itself may be left without a date: see `orphans()`.
-	 * `editFollowing` with a `rule` does neither of these: it writes the change as given.
+	 * `editFollowing` with a `rule` does none of these: it writes the change as given.
 	 *
 	 * @example
 	 * ```ts
@@ -547,8 +553,11 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 				next = { ...rule, count: left };
 			}
 			// And a rule with an end keeps its end.
-			if (current?.until != null && rule.count == null && rule.until == null)
-				next = { ...rule, until: current.until };
+			const keptUntil =
+				rule.count == null && rule.until == null
+					? (current?.until ?? null)
+					: null;
+			if (keptUntil !== null) next = { ...next, until: keptUntil };
 
 			// Where the new rule puts this occurrence: its first date in the occurrence's own
 			// period (anchored on the occurrence, so the phase of an interval holds), after
@@ -567,32 +576,113 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 					? toDay(series.start, "start")
 					: toDay(before, "date") + 1,
 			);
-			const first = compile({
+			const probe = compile({
 				start: adapter.fromParts(fromEpochDay(lower)),
 				calendar: series.calendar ?? null,
 				changes: [
 					{
 						from: adapter.fromParts(fromEpochDay(lower)),
-						rule: { ...next, count: null },
+						rule: { ...next, count: null, until: null },
 						start: originalDate,
 					},
 				],
-			}).nextOriginal(adapter.fromParts(fromEpochDay(lower)), {
+			});
+			const first = probe.nextOriginal(adapter.fromParts(fromEpochDay(lower)), {
 				inclusive: true,
 			});
+			const firstDay = first === null ? null : toDay(first, "date");
 			const from =
-				first !== null && toDay(first, "date") < day ? first : originalDate;
+				first !== null && firstDay !== null && firstDay < day
+					? first
+					: originalDate;
 			// Changes the new one steps over (after its start, up to the occurrence) were made
 			// for this occurrence on: they start with it now, their data, shift and payment
 			// policy kept and their rule replaced.
 			const fromDay = toDay(from, "from");
+			// Later, the occurrence moves to the new rule's first date: an end before that date
+			// moves to it, so the occurrence isn't lost.
+			const moved = firstDay !== null && firstDay > day ? firstDay : null;
+			// The day of the k-th original of `compiled` from `date` on: the last one when there
+			// are fewer, `none` when there are none.
+			const kth = (
+				compiled: CompiledSeries<D, unknown>,
+				date: D,
+				k: number,
+				none: EpochDay,
+			) => {
+				let last = none;
+				let n = 0;
+				for (const original of compiled.originals(date)) {
+					if (n++ >= k) break;
+					last = toDay(original, "date");
+				}
+				return last;
+			};
+			// The new rule's stretch holds its occurrences: the first, or all of a count. A later
+			// change of rule (or a pause) that would cut them off starts the day after the last,
+			// and holds as many occurrences as it did, so it can push the next one in turn.
+			let reach =
+				first !== null && next.count != null
+					? kth(probe, first, next.count, day)
+					: (firstDay ?? day);
+			const later = changes.filter(
+				(change) =>
+					change.rule !== undefined && toDay(change.from, "from") > day,
+			);
+			const pushed = new Map<object, EpochDay>();
+			for (const [i, change] of later.entries()) {
+				if (toDay(change.from, "from") > reach) break;
+				const start = reach + 1;
+				pushed.set(change, start);
+				const after = later[i + 1];
+				if (after === undefined || change.rule == null) continue;
+				const end = toDay(after.from, "from");
+				let held = 0;
+				for (const original of compiled.originals(change.from)) {
+					if (toDay(original, "date") >= end) break;
+					held++;
+				}
+				const date = adapter.fromParts(fromEpochDay(start));
+				const moved = compile({
+					start: date,
+					calendar: series.calendar ?? null,
+					changes: [
+						{
+							from: date,
+							rule: { ...change.rule, count: null },
+							start: change.start ?? change.from,
+						},
+					],
+				});
+				reach = kth(moved, date, held, reach);
+			}
 			const stepped = changes.map((change) => {
 				const at = toDay(change.from, "from");
+				const start = pushed.get(change);
+				if (start !== undefined)
+					return {
+						...change,
+						from: adapter.fromParts(fromEpochDay(start)),
+						// Anchored where it was, so its phase holds.
+						...(change.rule === null
+							? {}
+							: { start: change.start ?? copy(change.from) }),
+					};
 				if (at <= fromDay || at > day) return change;
 				const { rule: _, start: __, ...kept } = change;
 				return { ...kept, from: copy(from) };
 			});
-			return writeChange({ ...series, changes: stepped }, from, {
+			// The moved date, for an end the occurrence would cross; otherwise null.
+			const past = (until: D | null | undefined): D | null =>
+				moved !== null && until != null && toDay(until, "until") < moved
+					? adapter.fromParts(fromEpochDay(moved))
+					: null;
+			const ruleEnd = past(keptUntil);
+			if (ruleEnd !== null) next = { ...next, until: ruleEnd };
+			const seriesEnd = past(series.until);
+			const ended =
+				seriesEnd === null ? series : { ...series, until: seriesEnd };
+			return writeChange({ ...ended, changes: stepped }, from, {
 				rule: next,
 				...(from === originalDate ? {} : { start: copy(originalDate) }),
 			});
