@@ -3425,11 +3425,17 @@ table.flow .running {
 	border-top: 1px solid var(--border);
 }
 
-/* On a phone the net and running sums are enough; In and Out collapse, keeping cells in place. */
+/* On a phone the net and running sums are enough: In and Out get no width and their cells no
+   content, keeping the cells in place. (WebKit ignores `visibility: collapse` on a column.) */
 @media (max-width: 640px) {
 	table.flow col.col-io {
 		width: 0;
-		visibility: collapse;
+	}
+	table.flow :is(th, td).col-io {
+		max-width: 0;
+		padding: 0;
+		overflow: hidden;
+		visibility: hidden;
 	}
 	table.flow .col-sum {
 		width: 96px;
@@ -3614,6 +3620,59 @@ table.flow .running {
 @media (max-width: 560px) {
 	.wide-only {
 		display: none;
+	}
+	/* Month and cash flow on a phone: the pane's own margin is the gutter, a day's tile keeps
+	   its number, "due" and a short amount (the index is in the day's card), the "With" chips
+	   sit under their label, and a total stays on one line. */
+	.month-list {
+		padding: 4px 0 16px;
+		gap: 20px;
+	}
+	.day-body {
+		padding: 6px 5px;
+	}
+	.weekday {
+		padding: 6px 5px;
+	}
+	.day-n {
+		margin-left: -2px;
+	}
+	.day-top {
+		gap: 2px;
+	}
+	.cal-tag:not(.is-due) {
+		display: none;
+	}
+	.cal-tag {
+		font-size: 9.5px;
+	}
+	.cal-amount,
+	.cal-after {
+		font-size: 10.5px;
+	}
+	.flow-view {
+		padding-top: 0;
+	}
+	.flow-view > .row {
+		grid-template-columns: minmax(0, 1fr);
+		gap: 6px;
+		padding: 0;
+	}
+	.flow-view > .row > .label {
+		padding-top: 0;
+	}
+	.flow-totals {
+		margin: 0;
+	}
+	.flow-totals > div {
+		padding: 8px 10px;
+	}
+	.flow-totals dt {
+		white-space: nowrap;
+	}
+	.flow-totals dd {
+		font-size: 13.5px;
+		white-space: nowrap;
 	}
 	/* The ledger's bar on one line: the view switch and the simulated today's date, whose
 	   label gives way (the field keeps its name for assistive tech, and the list marks Today). */

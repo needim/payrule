@@ -138,6 +138,15 @@ export function DateCard({
 	);
 }
 
+/** An amount in a few characters, for a month's day on a phone: 950, 27,5K, 1,2M. */
+const compactMoney = (amount: number) => {
+	const short = (value: number, unit: string) =>
+		`${new Intl.NumberFormat("tr-TR", { maximumFractionDigits: 1 }).format(value)}${unit}`;
+	if (Math.abs(amount) >= 1_000_000) return short(amount / 1_000_000, "M");
+	if (Math.abs(amount) >= 1000) return short(amount / 1000, "K");
+	return short(amount, "");
+};
+
 type Status = "paid" | "unpaid" | "overdue" | "deleted";
 
 const STATUS_LABEL: Record<Status, string> = {
@@ -306,7 +315,7 @@ export function MonthView({
 											{[...starts, ...dues].map((row) => (
 												<span
 													key={row.original}
-													className={`cal-tag ${statusOf(row, today)}`}
+													className={`cal-tag ${statusOf(row, today)}${starts.includes(row) ? "" : " is-due"}`}
 												>
 													{starts.includes(row)
 														? formatIndex(row.n, width)
@@ -320,7 +329,13 @@ export function MonthView({
 													key={row.original}
 													className={`cal-amount ${statusOf(row, today)}`}
 												>
-													{formatMoney(row.data.amount)}
+													<span className="wide-only">
+														{formatMoney(row.data.amount)}
+													</span>
+													{/* A phone's day is about 50px wide: the amount in thousands. */}
+													<span className="narrow-only">
+														{compactMoney(row.data.amount)}
+													</span>
 												</span>
 											))}
 											{dues.map((row) => (
