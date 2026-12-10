@@ -432,6 +432,11 @@ export function compileSeries<D, P>(
 		(exception, k) => {
 			const field = `exceptions[${k}]`;
 			checkPatch(exception.patch, `${field}.patch`);
+			if (
+				exception.cancelled != null &&
+				typeof exception.cancelled !== "boolean"
+			)
+				fail(`Invalid ${field}.cancelled: must be true or false`);
 			const day = read(exception.date, `${field}.date`);
 			// A second exception for the same date is merged over the first: what it sets wins,
 			// what it leaves out stays (cancelling and then marking paid keeps it cancelled).

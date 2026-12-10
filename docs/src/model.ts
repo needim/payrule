@@ -99,7 +99,13 @@ const editException = (
 	state: PlaygroundState,
 	original: string,
 	edit: OccurrenceEdit<string, Patch>,
-) => withSeries(state, engine.editOccurrence(state.series, original, edit));
+) =>
+	withSeries(
+		state,
+		// The playground's own engine here has no holidays, so it can't judge which dates
+		// are original; the rows it edits come from the real one.
+		engine.editOccurrence(state.series, original, edit, { allowOrphan: true }),
+	);
 
 /** Adds a "this and following" change; merges into an existing change on the same date. */
 export function addChange(

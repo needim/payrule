@@ -8,9 +8,11 @@ import {
 	type EpochDay,
 	fromEpochDay,
 	isValidCivil,
+	startOfWeek,
 	toEpochDay,
 } from "./calendar";
 import { PayruleError } from "./errors";
+import type { Rule } from "./rule";
 import {
 	COLLECT,
 	type Change,
@@ -62,7 +64,8 @@ export interface Engine<D> {
 	 * "Only this one": a copy of `series` with an edit to the occurrence of one original date,
 	 * merged into the exception that date already has. A field left out stays as it is, `null`
 	 * clears it, and a `patch` is merged over the existing one. An exception left with nothing
-	 * in it is removed.
+	 * in it is removed, and several exceptions stored for that date become one. `originalDate`
+	 * must be a date the rule gives (see `allowOrphan`).
 	 *
 	 * @example
 	 * ```ts
@@ -76,6 +79,14 @@ export interface Engine<D> {
 		series: Series<D, P>,
 		originalDate: D,
 		edit: OccurrenceEdit<D, P>,
+		options?: {
+			/**
+			 * Write the exception even when the rule doesn't give `originalDate`. Without it
+			 * that is an error, since the usual cause is passing an occurrence's `date` (where
+			 * it was moved or shifted to) instead of its `originalDate`.
+			 */
+			allowOrphan?: boolean;
+		},
 	): Series<D, P>;
 	/**
 	 * "This and following": a copy of `series` with a change from one original date on, merged
@@ -98,6 +109,8 @@ export interface Engine<D> {
 	 * "Cancel this and following": a copy of `series` that ends before one original date, with
 	 * `until` set to the original date before it. Edits to what came before stay.
 	 *
+	 * Ending a series never extends it: an `until` that is already earlier stays.
+	 *
 	 * @example
 	 * ```ts
 	 * series = engine.endBefore(series, "2026-09-01"); // the last occurrence is August's
@@ -106,6 +119,30 @@ export interface Engine<D> {
 	endBefore<P = Record<string, unknown>>(
 		series: Series<D, P>,
 		originalDate: D,
+	): Series<D, P>;
+	/**
+	 * "From this one on, a new schedule": a copy of `series` whose rule changes from the
+	 * occurrence of one original date on, the way a person means it.
+	 *
+	 * - The occurrence itself follows the new rule: when the new rule's day comes earlier in its
+	 *   period (the 15th becomes the 5th), the change starts on that earlier day, so the period
+	 *   isn't left without an occurrence. When it comes later, the occurrence moves to it.
+	 * - A counted rule keeps its count: with `count: 12` and five occurrences before the
+	 *   change, the new rule gets the remaining seven (unless it sets `count` or `until`).
+	 *
+	 * An exception on `originalDate` itself may be left without a date: see `orphans()`.
+	 * `editFollowing` with a `rule` does neither of these: it writes the change as given.
+	 *
+	 * @example
+	 * ```ts
+	 * // Paid on the 15th; from June's on, on the 5th: …, 15 May, 5 June, 5 July, …
+	 * series = engine.rescheduleFrom(series, "2026-06-15", { freq: "monthly", byMonthDay: [5] });
+	 * ```
+	 */
+	rescheduleFrom<P = Record<string, unknown>>(
+		series: Series<D, P>,
+		originalDate: D,
+		rule: Rule<D>,
 	): Series<D, P>;
 }
 
@@ -195,7 +232,7 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 	const compile = <P>(series: Series<D, P>) =>
 		compileSeries(series, adapter, calendars, writeDate);
 
-	return {
+	const engine: Engine<D> = {
 		adapter,
 		compile,
 		between(items, from, to, betweenOptions) {
@@ -242,37 +279,155 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 				.map((r) => r.occurrence) as never;
 		},
 
-		editOccurrence(series, originalDate, edit) {
+		editOccurrence(series, originalDate, edit, editOptions) {
 			const day = toDay(originalDate, "originalDate");
-			const exceptions = [...(series.exceptions ?? [])];
-			const at = exceptions.findIndex((e) => toDay(e.date, "date") === day);
-			const next = merge(exceptions[at] ?? { date: originalDate }, edit);
+			if (!editOptions?.allowOrphan)
+				requireOriginal(compile(series), originalDate);
+			const { same, others } = split(series.exceptions, (e) => e.date, day);
+			// Every record stored for that date, in order, then the edit: as compile reads them.
+			const stored = (same as Exception<D, never>[]).reduce(
+				(current, record) => merge(current, record),
+				{ date: copy(originalDate) } as Exception<D, never>,
+			);
+			const next = merge(stored, edit as OccurrenceEdit<D, never>);
+			next.date = copy(originalDate);
 			if (!next.cancelled) delete next.cancelled;
-			if (at >= 0) exceptions.splice(at, 1);
-			if (Object.keys(next).length > 1) exceptions.push(next);
-			return { ...series, exceptions: byDay(exceptions, (e) => e.date) };
+			if (Object.keys(next).length > 1) others.push(next);
+			return { ...series, exceptions: byDay(others, (e) => e.date) };
 		},
 
 		editFollowing(series, from, change) {
 			const day = toDay(from, "from");
-			const changes = [...(series.changes ?? [])];
-			const at = changes.findIndex((c) => toDay(c.from, "from") === day);
-			const next = merge(changes[at] ?? { from }, change, ["rule", "payment"]);
-			if (at >= 0) changes.splice(at, 1);
-			if (Object.keys(next).length > 1) changes.push(next);
-			return { ...series, changes: byDay(changes, (c) => c.from) };
+			if (day < toDay(series.start, "start"))
+				throw new PayruleError("from is before the series start");
+			const { same, others } = split(series.changes, (c) => c.from, day);
+			const next = [
+				...(same as Change<D, never>[]),
+				change as Change<D, never>,
+			].reduce(
+				(current, record) => {
+					// A new rule without a start of its own is anchored on `from` again.
+					const base =
+						record.rule !== undefined && record.start == null
+							? merge(current, { start: null })
+							: current;
+					return merge(base, record, ["rule", "payment"]);
+				},
+				{ from: copy(from) } as Change<D, never>,
+			);
+			next.from = copy(from);
+			if (Object.keys(next).length > 1) others.push(next);
+			return { ...series, changes: byDay(others, (c) => c.from) };
 		},
 
 		endBefore(series, originalDate) {
 			const day = toDay(originalDate, "originalDate");
-			const before = compile(series).previousOriginal(originalDate);
-			return {
-				...series,
-				// Nothing before it: the series ends before it starts.
-				until: before ?? adapter.fromParts(fromEpochDay(day - 1)),
-			};
+			// Against the series without its end, so ending an ended series again still works.
+			const open = compile({ ...series, until: null });
+			requireOriginal(open, originalDate);
+			const before = open.previousOriginal(originalDate);
+			// Nothing before it: the series ends before it starts.
+			const until = before ?? adapter.fromParts(fromEpochDay(day - 1));
+			const current = series.until;
+			if (current != null && toDay(current, "until") < toDay(until, "until"))
+				return { ...series };
+			return { ...series, until };
+		},
+
+		rescheduleFrom(series, originalDate, rule) {
+			const day = toDay(originalDate, "originalDate");
+			const compiled = compile(series);
+			requireOriginal(compiled, originalDate);
+
+			// The rule in effect, and where the next change of rule starts.
+			let current = series.rule ?? null;
+			let nextRule = Number.POSITIVE_INFINITY;
+			for (const change of series.changes ?? []) {
+				if (change.rule === undefined) continue;
+				const from = toDay(change.from, "from");
+				if (from <= day) current = change.rule;
+				else nextRule = Math.min(nextRule, from);
+			}
+			// A counted rule keeps its count: what is left of it from this occurrence on.
+			let next = rule;
+			if (current?.count != null && rule.count == null && rule.until == null) {
+				let left = 0;
+				for (const original of compiled.originals(originalDate)) {
+					if (toDay(original, "date") >= nextRule) break;
+					left++;
+				}
+				next = { ...rule, count: left };
+			}
+
+			// Where the new rule puts this occurrence: its first date in the occurrence's own
+			// period (anchored on the occurrence, so the phase of an interval holds), after
+			// the occurrence before. Earlier than the occurrence: the change starts there.
+			const { year, month } = fromEpochDay(day);
+			const period = {
+				daily: day,
+				weekly: startOfWeek(day),
+				monthly: toEpochDay(year, month, 1),
+				yearly: toEpochDay(year, 1, 1),
+			}[rule.freq];
+			const before = compiled.previousOriginal(originalDate);
+			const lower = Math.max(
+				period,
+				before === null
+					? toDay(series.start, "start")
+					: toDay(before, "date") + 1,
+			);
+			const first = compile({
+				start: adapter.fromParts(fromEpochDay(lower)),
+				calendar: series.calendar ?? null,
+				changes: [
+					{
+						from: adapter.fromParts(fromEpochDay(lower)),
+						rule: { ...next, count: null },
+						start: originalDate,
+					},
+				],
+			}).nextOriginal(adapter.fromParts(fromEpochDay(lower)), {
+				inclusive: true,
+			});
+			const from =
+				first !== null && toDay(first, "date") < day ? first : originalDate;
+			return engine.editFollowing(series, from, {
+				rule: next,
+				...(from === originalDate ? {} : { start: copy(originalDate) }),
+			});
 		},
 	};
+	return engine;
+
+	/** A date of the caller's as one of the engine's own, so a mutable one isn't shared. */
+	function copy(date: D): D {
+		return adapter.fromParts(adapter.toParts(date));
+	}
+
+	/** The records of one day, and the rest. */
+	function split<T>(
+		items: readonly T[] | null | undefined,
+		date: (item: T) => D,
+		day: EpochDay,
+	): { same: T[]; others: T[] } {
+		const same: T[] = [];
+		const others: T[] = [];
+		for (const item of items ?? [])
+			(toDay(date(item), "date") === day ? same : others).push(item);
+		return { same, others };
+	}
+
+	/** Throws unless the rule gives `date`, naming the occurrence shown on it if there is one. */
+	function requireOriginal<P>(compiled: CompiledSeries<D, P>, date: D): void {
+		if (compiled.isOriginal(date)) return;
+		const shown = compiled.between(date, date, { includeCancelled: true })[0];
+		const iso = isoDateAdapter.fromParts(adapter.toParts(date));
+		throw new PayruleError(
+			shown
+				? `${iso} is not an original date: it is where the occurrence of ${isoDateAdapter.fromParts(adapter.toParts(shown.originalDate))} was moved or shifted to; pass its originalDate`
+				: `${iso} is not an original date of the series`,
+		);
+	}
 
 	/** Sorted by date, the order they are stored and read in. */
 	function byDay<T>(items: T[], date: (item: T) => D): T[] {
