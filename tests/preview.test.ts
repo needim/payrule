@@ -84,6 +84,18 @@ describe("issues", () => {
 		expect(engine.issues([] as never)).toEqual([
 			{ path: "", code: "shape", message: "must be an object" },
 		]);
+		// A field's name may have dots and quotes of its own: the message names its record.
+		expect(
+			engine.validate({
+				start: "2026-01-01",
+				"a.b": 1,
+				payment: { 'my "x.y"': 1, "": 2 },
+			} as never),
+		).toEqual([
+			'Invalid series: unknown field "a.b"',
+			'Invalid payment: unknown field "my \\"x.y\\""',
+			'Invalid payment: unknown field ""',
+		]);
 		expect(() => engine.compile([] as never)).toThrow(
 			"Invalid series: must be an object",
 		);
@@ -444,7 +456,7 @@ describe("describeRule", () => {
 		[
 			{ freq: "yearly", byDayType: "weekend", bySetPos: [1, -3] },
 			"2026-05-05",
-			"Yearly on the first and third-to-last weekend day",
+			"Yearly on the first and third-to-last weekend day of the year",
 		],
 		[
 			{ freq: "daily", byDayType: "businessDay" },
@@ -481,7 +493,7 @@ describe("describeRule", () => {
 		[
 			{ freq: "monthly", byWeekday: ["MO", "TU"], bySetPos: [6] },
 			undefined,
-			"Monthly on the 6th of every Monday and every Tuesday",
+			"Monthly on the 6th Monday or Tuesday",
 		],
 		[
 			{
@@ -493,6 +505,99 @@ describe("describeRule", () => {
 			},
 			undefined,
 			"Monthly on the first business day that is a Friday among the 1st and the 2nd",
+		],
+		// A yearly rule that picks its own days runs through the whole year.
+		[
+			{ freq: "yearly", byMonthDay: [10] },
+			"2026-03-05",
+			"Yearly on the 10th of every month",
+		],
+		[
+			{ freq: "yearly", byMonthDay: [31] },
+			"2026-03-05",
+			"Yearly on the 31st of every month (or the month's last day)",
+		],
+		[
+			{ freq: "yearly", byWeekday: ["1MO"] },
+			"2026-03-05",
+			"Yearly on the first Monday of the year",
+		],
+		[
+			{ freq: "yearly", byWeekday: ["FR"], bySetPos: [-1] },
+			undefined,
+			"Yearly on the last Friday of the year",
+		],
+		[
+			{
+				freq: "yearly",
+				byWeekday: ["FR"],
+				bySetPos: [-1],
+				setPosScope: "month",
+			},
+			undefined,
+			"Yearly on the last Friday of each month",
+		],
+		[
+			{
+				freq: "yearly",
+				byMonth: [9],
+				byDayType: "businessDay",
+				bySetPos: [-1],
+			},
+			undefined,
+			"Yearly in September, on the last business day",
+		],
+		// Positions that no single phrase says: which of the days listed.
+		[
+			{ freq: "yearly", byMonth: [3, 9], byWeekday: ["FR"], bySetPos: [-1] },
+			undefined,
+			"Yearly in March and September, on every Friday, the last of these each year",
+		],
+		[
+			{
+				freq: "yearly",
+				byMonth: [3, 9],
+				byDayType: "businessDay",
+				bySetPos: [1],
+			},
+			undefined,
+			"Yearly in March and September, on every business day, the first of these each year",
+		],
+		[
+			{ freq: "yearly", byMonth: [3, 9], bySetPos: [-1] },
+			"2026-03-05",
+			"Yearly in March and September, on the 5th, the last of these each year",
+		],
+		[
+			{ freq: "monthly", byMonthDay: [1, 15], bySetPos: [-1] },
+			undefined,
+			"Monthly on the 1st and the 15th, the last of these each month",
+		],
+		[
+			{ freq: "monthly", byWeekday: ["1MO", "-1FR"], bySetPos: [1] },
+			undefined,
+			"Monthly on the first Monday and the last Friday, the first of these each month",
+		],
+		[
+			{ freq: "weekly", byWeekday: ["MO", "FR"], bySetPos: [-1] },
+			undefined,
+			"Weekly on Monday and Friday, the last of these each week",
+		],
+		[
+			{
+				freq: "yearly",
+				byMonthDay: [1, 15],
+				bySetPos: [1],
+				setPosScope: "month",
+			},
+			undefined,
+			"Yearly on the 1st and the 15th of every month, the first of these each month",
+		],
+		[{ freq: "monthly", bySetPos: [1] }, undefined, "Monthly"],
+		[
+			{ freq: "monthly", byDayType: "businessDay", byMonthDay: [31] },
+			undefined,
+			"Monthly on the 31st when it is a business day (or the month's last day)",
 		],
 	];
 	it("names what makes a missing day possible, and only then", () => {
@@ -506,7 +611,21 @@ describe("describeRule", () => {
 			describeRule({ freq: "monthly", byMonth: [1, 3], byMonthDay: [31] }),
 		).toBe("Monthly on the 31st in January and March");
 		expect(describeRule({ freq: "monthly", byMonthDay: [-31] })).toBe(
-			"Monthly on the 31st-to-last day (or the month's last day)",
+			"Monthly on the 31st-to-last day (or the month's first day)",
+		);
+		expect(
+			describeRule({ freq: "monthly", byMonthDay: [-31, 31], skip: "forward" }),
+		).toBe(
+			"Monthly on the 31st-to-last day and the 31st (or the month's first day, or the 1st of the next month)",
+		);
+		expect(
+			describeRule({ freq: "monthly", byMonthDay: [-31, 31], skip: "omit" }),
+		).toBe(
+			"Monthly on the 31st-to-last day and the 31st (only in months that have it)",
+		);
+		// Only monthly and yearly rules take a day from the start.
+		expect(describeRule({ freq: "daily" }, { start: "2026-01-31" })).toBe(
+			"Daily",
 		);
 	});
 
