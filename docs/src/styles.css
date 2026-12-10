@@ -1778,26 +1778,11 @@ pre.code.small {
 /* The pane scrolls the table both ways, so its head can stick to the pane's top. */
 :where(table.ledger-table) thead th {
 	position: sticky;
-	/* A pixel above the pane's top, with a pixel of its own ground above it: Safari leaves a
-	   hairline gap over a stuck head, and the rows scrolling under showed through it. */
-	top: -1px;
+	top: 0;
 	z-index: 2; /* over the rows and the Today chip on its line */
 	background: var(--background);
 	box-shadow: inset 0 -1px 0 var(--border);
 	text-align: left;
-}
-
-/* WebKit leaves a hairline or two between a stuck head and the pane's top (the collapsed
-   border's share), and the rows scrolling under show through it: a strip of the ground above
-   each head cell covers it. */
-:where(table.ledger-table) thead th::before {
-	content: "";
-	position: absolute;
-	right: 0;
-	bottom: 100%;
-	left: 0;
-	height: 4px;
-	background: var(--background);
 }
 
 .ledger-pane .pane-scroll > :not(.table-wrap) {
@@ -2861,7 +2846,27 @@ tr.today-line td::before {
 	justify-content: space-between;
 	gap: 8px 12px;
 	padding: 10px 16px;
-	border-bottom: 1px solid var(--border);
+	/* Over the list that scrolls under it. On iOS this bar's bottom edge can fall on a fraction
+	   of a pixel, and the list's stuck head then starts a device pixel lower: the rows showed
+	   through that seam. The bar's bottom line is drawn by the strip below instead of a border,
+	   so the line and the ground under it are one piece with no seam, and the strip covers the
+	   list's first pixels (the head's own padding when nothing is scrolled). */
+	position: relative;
+	z-index: 3;
+	margin-bottom: 1px; /* where the border was */
+	background: var(--background);
+}
+
+.ledger-bar::after {
+	content: "";
+	position: absolute;
+	top: 100%;
+	right: 0;
+	left: 0;
+	height: 3px;
+	border-top: 1px solid var(--border);
+	background: var(--background);
+	pointer-events: none;
 }
 
 .today-control {
