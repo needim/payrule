@@ -358,6 +358,23 @@ describe("diff", () => {
 		expect(moves(year(rent, into).changed)).toEqual(["2027-01-15>2026-12-30"]);
 	});
 
+	it("lists changes by their new date, then by their old one", () => {
+		let together = engine.editOccurrence(rent, "2026-04-15", {
+			moveTo: "2026-04-01",
+		});
+		together = engine.editOccurrence(together, "2026-03-15", {
+			moveTo: "2026-04-01",
+		});
+		together = engine.editOccurrence(together, "2026-02-15", {
+			moveTo: "2026-05-01",
+		});
+		expect(moves(year(rent, together).changed)).toEqual([
+			"2026-03-15>2026-04-01",
+			"2026-04-15>2026-04-01",
+			"2026-02-15>2026-05-01",
+		]);
+	});
+
 	it("pairs across the edge of the range", () => {
 		const later = engine.rescheduleFrom(rent, "2026-06-15", {
 			freq: "monthly",
@@ -386,6 +403,43 @@ describe("diff", () => {
 			"2026-07-15>2026-07-30",
 			"2026-08-15>2026-08-30",
 		]);
+	});
+
+	it("of several occurrences on a day, pairs the one with the earliest original date", () => {
+		// Two new ones on 5 June: July's was moved onto it.
+		const first: Series<string, Bill> = {
+			start: "2026-01-01",
+			rule: { freq: "monthly" },
+		};
+		const fifth = engine.editOccurrence(
+			engine.rescheduleFrom(first, "2026-06-01", {
+				freq: "monthly",
+				byMonthDay: [5],
+			}),
+			"2026-07-05",
+			{ moveTo: "2026-06-05" },
+		);
+		const twoNew = engine.diff(first, fifth, "2026-06-01", "2026-07-31");
+		expect(
+			twoNew.changed.map((c) => [c.before.date, c.after.originalDate]),
+		).toEqual([["2026-06-01", "2026-06-05"]]);
+		expect(twoNew.added.map((o) => o.originalDate)).toEqual(["2026-07-05"]);
+		expect(twoNew.removed.map((o) => o.date)).toEqual(["2026-07-01"]);
+
+		// Two old ones on 15 June: July's had been moved onto it.
+		const doubled = engine.editOccurrence(rent, "2026-07-15", {
+			moveTo: "2026-06-15",
+		});
+		const later = engine.rescheduleFrom(doubled, "2026-06-15", {
+			freq: "monthly",
+			byMonthDay: [25],
+		});
+		const twoOld = engine.diff(doubled, later, "2026-06-01", "2026-07-31");
+		expect(
+			twoOld.changed.map((c) => [c.before.originalDate, c.after.date]),
+		).toEqual([["2026-06-15", "2026-06-25"]]);
+		expect(twoOld.removed.map((o) => o.originalDate)).toEqual(["2026-07-15"]);
+		expect(twoOld.added.map((o) => o.date)).toEqual(["2026-07-25"]);
 	});
 
 	it("a range gives what a wider one gives for its days", () => {
