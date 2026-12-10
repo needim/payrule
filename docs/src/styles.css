@@ -1779,7 +1779,7 @@ pre.code.small {
 :where(table.ledger-table) thead th {
 	position: sticky;
 	top: 0;
-	z-index: 1;
+	z-index: 2; /* over the rows and the Today chip on its line */
 	background: var(--background);
 	box-shadow: inset 0 -1px 0 var(--border);
 	text-align: left;
