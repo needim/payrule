@@ -101,7 +101,9 @@ function naive(s: Series, until: string) {
 	return result;
 }
 
-describe("properties", () => {
+// Hundreds of random series each: on a shared CI runner with coverage, a run can take more
+// than Vitest's default 5s while taking under 2s locally. The limit catches a hang, not speed.
+describe("properties", { timeout: 30_000 }, () => {
 	it("a range query equals walking from the start and filtering", () => {
 		fc.assert(
 			fc.property(series, isoDate(), isoDate(), (s, a, b) => {
