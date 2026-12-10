@@ -1497,7 +1497,9 @@ function OccurrenceTable({
 					<tr>
 						<th scope="col">#</th>
 						<th scope="col">Date</th>
-						<th scope="col">Due</th>
+						<th scope="col" className="cell-due">
+							Due
+						</th>
 						<th scope="col" className="num">
 							Amount
 						</th>
@@ -1636,7 +1638,7 @@ function OccurrenceTable({
 											<span className="date">{formatDate(date, true)}</span>
 										)}
 									</td>
-									<td>
+									<td className="cell-due">
 										{occurrence ? (
 											<>
 												{occurrence.dueDate !== occurrence.date ? (

@@ -2215,13 +2215,19 @@ tr.divider .from {
 		grid-template-columns: minmax(0, 1fr);
 	}
 	/* The ledger drops Due on a phone (the details dialog has it), so the amount and status fit.
-	   A collapsed column keeps the cells in place, unlike hiding them. */
+	   The column gets no width and its cells no content: they stay in place, so the other
+	   columns keep theirs. (Safari ignores `visibility: collapse` on a column.) */
 	:where(table.ledger-table) {
 		min-width: 0;
 	}
 	.col-due {
 		width: 0;
-		visibility: collapse;
+	}
+	.cell-due {
+		max-width: 0;
+		padding: 0 !important;
+		overflow: hidden;
+		visibility: hidden;
 	}
 	.col-n {
 		width: 48px;
