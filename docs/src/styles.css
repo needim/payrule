@@ -3595,6 +3595,21 @@ table.flow .running {
 	.wide-only {
 		display: none;
 	}
+	/* The ledger's bar on one line: the view switch and the simulated today's date, whose
+	   label gives way (the field keeps its name for assistive tech, and the list marks Today). */
+	.ledger-bar {
+		gap: 8px;
+		padding-block: 8px;
+	}
+	.today-control > .label {
+		display: none;
+	}
+	.today-control [data-slot="date-picker"] {
+		width: 8.75rem;
+	}
+	.ledger-bar [data-slot="segmented-control-item"] {
+		padding-inline: 8px;
+	}
 	.narrow-only {
 		display: inline;
 	}
