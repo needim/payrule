@@ -42,35 +42,22 @@ A rule's `count` and `until` end that rule; a series also has an `until` of its 
 - `"forward"`: the first day of the next month (Jan 31 → Mar 1).
 - `"omit"`: no occurrence that month, as in RRULE.
 
-```ts twoslash
-import type { Series } from "payrule";
-const series: Series =
-// ---cut---
-{ start: "2026-01-31", rule: { freq: "monthly", byMonthDay: [31] } } // skip: "backward"
-```
+Pick a value and the dates follow:
 
-<Example
-	series={{ start: "2026-01-31", rule: { freq: "monthly", byMonthDay: [31] } }}
+<TryIt
+	series={{ start: "2026-01-31", rule: { freq: "monthly", byMonthDay: [31], skip: "backward" } }}
 	holidays={false}
-/>
-
-```ts twoslash
-import type { Series } from "payrule";
-const series: Series =
-// ---cut---
-{
-	start: "2026-01-31",
-	rule: { freq: "monthly", byMonthDay: [31], skip: "omit" },
-}
-```
-
-<Example
-	series={{
-		start: "2026-01-31",
-		rule: { freq: "monthly", byMonthDay: [31], skip: "omit" },
-	}}
-	holidays={false}
-	count={4}
+	controls={[
+		{
+			path: ["rule", "skip"],
+			options: ["backward", "forward", "omit"],
+			notes: {
+				backward: "the default: the month's last day instead",
+				forward: "the first day of the next month instead",
+				omit: "no occurrence in a month without a 31st",
+			},
+		},
+	]}
 />
 
 The same holds for 29 February in yearly rules: `skip: "backward"` gives 28 February in other years.
@@ -150,7 +137,22 @@ formatRRule({ freq: "monthly", byMonthDay: [31] });
 // "RSCALE=GREGORIAN;FREQ=MONTHLY;BYMONTHDAY=31;SKIP=BACKWARD"
 ```
 
-Both keep the meaning, not just the fields. An RRULE without `SKIP` leaves out a day a month doesn't have, so `parseRRule` sets `skip: "omit"`; PayRule's own default, `"backward"`, is written out as `SKIP=BACKWARD` (RFC 7529) where a day of the month can be missing, and left out elsewhere, so most rules come out as plain RFC 5545. PayRule's rules are in days: an `UNTIL` with a time is read as its date, which is a day too many when the event's own time of day is later than that time. What the other side can't say is an error, not a silent loss: `BYYEARDAY`, `BYWEEKNO`, times and week starts other than Monday when reading; `byDayType` and `setPosScope` when writing. Dates are ISO strings.
+Both keep the **meaning**, not just the fields, so a rule gives the same dates on both sides:
+
+- **Reading: no `SKIP` means omit.** An RRULE leaves out a day a month doesn't have (no 31 April), so `parseRRule` sets `skip: "omit"`, and the dates match what the calendar shows.
+- **Writing: PayRule's default is spelled out.** `skip: "backward"` is written as `SKIP=BACKWARD` (RFC 7529), but only when the rule names a day some months don't have, like the 31st. Everywhere else it is left out, so most rules come out as plain RFC 5545 that any calendar reads.
+- **What the other side can't say throws.** It is an error, never a silently dropped part:
+
+| Direction | Not supported |
+| --- | --- |
+| Reading | `BYYEARDAY`, `BYWEEKNO`, times (`BYHOUR` and smaller), a frequency under a day (`HOURLY`…), a `WKST` other than Monday, an `RSCALE` other than Gregorian |
+| Writing | `byDayType`, `setPosScope` |
+
+<Callout tone="warning">
+**`UNTIL` with a time is read as its date.** PayRule's rules are in days. For an event at 18:00, `UNTIL=20261231T090000Z` ends on 30 December in a calendar (18:00 on the 31st is after 09:00), but PayRule still includes 31 December. When an imported `UNTIL` has a time and you know the date of the last occurrence, set `until` to that date.
+</Callout>
+
+Dates on both sides are ISO strings (`"2026-12-31"`).
 
 ## Differences from RRULE
 

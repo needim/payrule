@@ -1,7 +1,13 @@
 // The site: a docs page, the API reference or the playground, by path. The same tree renders
 // on the server (scripts/prerender.ts) and hydrates in the browser.
 import type { MDXComponents } from "mdx/types";
-import { lazy, type ReactNode, Suspense, useEffect } from "react";
+import {
+	type ComponentProps,
+	lazy,
+	type ReactNode,
+	Suspense,
+	useEffect,
+} from "react";
 import { ApiPage, apiHeadings } from "./ApiPage";
 import { CodeBlock } from "./CodeBlock";
 import { OrphanedEdit, RowsVsRule, SyncChecklist, Timings } from "./Design";
@@ -10,6 +16,8 @@ import { Anatomy, Install, Steps } from "./GettingStarted";
 import { Card, Feature, Grid, Hero, HomeSection } from "./Home";
 import type { Mark } from "../marks";
 import { Layout } from "./Layout";
+import { Output } from "./Output";
+import { TryIt } from "./TryIt";
 import { API_PATH, apiPage, pages, PLAYGROUND_PATH } from "./pages";
 import { RouterProvider, useRouter } from "./router";
 
@@ -62,6 +70,8 @@ function Callout({
 
 const components: MDXComponents = {
 	Example,
+	Output,
+	TryIt,
 	HoverOrTap,
 	Household,
 	Callout,
@@ -75,6 +85,13 @@ const components: MDXComponents = {
 	Steps,
 	Anatomy,
 	pre: CodeBlock,
+	// A Markdown table scrolls on its own when it can't fit, never the page (site.css stacks a
+	// two-column one on a phone instead).
+	table: (props: ComponentProps<"table">) => (
+		<div className="table-scroll">
+			<table {...props} />
+		</div>
+	),
 	Hero,
 	HomeSection,
 	Grid,

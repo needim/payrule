@@ -124,9 +124,9 @@ const COMPONENT_TEXT: Record<string, string> = {
 		"- **The holiday calendar: must match.** It's an input to every due date. Sync it as data, not baked into each app build, or two devices roll the same payment to different days.\n- **The PayRule version: must match.** Or versions whose release check found no moved dates.\n- **The clock: can differ.** \"Today\" never comes from PayRule. A device with a wrong clock shows the same dates; only your app's idea of overdue differs.",
 	Timings: `| Operation | Time |\n| --- | --- |\n${timings.join("\n")}\n\nMedian of repeated runs, Node 26 on an Apple-silicon laptop: a rough order of magnitude. Run it with \`pnpm bench\`.`,
 	OrphanedEdit:
-		"Example: paid on the 15th, with March marked paid and June set to 1,250 ahead of time. From April on the schedule moves to the 26th. March is before the change, so its edit stays. 15 June is no longer a date the rule gives, so June's edit is kept but applies to nothing, and 26 June comes out at the old amount.",
+		"Example: paid on the 15th, with March marked paid and June set to 1,250 ahead of time. From April on the schedule moves to the 26th. March is before the change, so its edit stays. 15 June is no longer a date the rule gives, so June's edit is kept but applies to nothing, and 26 June comes out at the old amount. Your app decides: carry it to 26 June (26 June pays 1,250), drop it (26 June pays 1,000), or ask the user.",
 	RowsVsRule:
-		"Rows ahead: 12 rows stored and growing; a raise from April rewrites 9 of them, and month 13 doesn't exist yet. PayRule: 1 rule and 3 edits stored, whatever the range; any month is computed when it's asked for.",
+		"Example: a salary of 1,000 a month, with a bonus in February, a raise to 1,100 from April and June's payment moved. Stored as rows: 12 rows, more every month; the edits write 11 rows (the bonus one, the move one, the raise nine) and January 2027 doesn't exist until a job writes it. Stored with PayRule: 4 records (the rule and three edits) for any range; the same amounts are computed from them when a month is asked for, 2027 included.",
 	HoverOrTap: "hover",
 };
 
@@ -157,7 +157,15 @@ function toMarkdown(mdx: string): string {
 				return `@@code${blocks.length - 1}@@`;
 			},
 		)
+		.replace(/^export const \w+ = [[{][\s\S]*?\n[\]}];\n/gm, "")
 		.replace(/^(import|export) .*\n/gm, "")
+		// A live example the reader can switch: its series as code, which the site lets them change.
+		.replace(
+			/<TryIt\s+series=\{(\{[^\n]*\})\}[\s\S]*?\n\/>/g,
+			(_, series: string) =>
+				`\`\`\`ts\n${series}\n\`\`\`\n\n(On the site, switches for its fields rerun this example live.)`,
+		)
+		.replace(/<Output\s[\s\S]*?\n\/>\n?/g, "")
 		.replace(
 			/<(?:Example|Household)\s[\s\S]*?\n\/>/g,
 			"(On the site, a table of this example's occurrences, computed live.)",
