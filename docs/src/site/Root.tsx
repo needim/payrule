@@ -4,8 +4,11 @@ import type { MDXComponents } from "mdx/types";
 import { lazy, type ReactNode, Suspense, useEffect } from "react";
 import { ApiPage, apiHeadings } from "./ApiPage";
 import { CodeBlock } from "./CodeBlock";
-import { Example } from "./Example";
+import { OrphanedEdit, RowsVsRule, SyncChecklist, Timings } from "./Design";
+import { Example, HoverOrTap, Household } from "./Example";
+import { Anatomy, Install, Steps } from "./GettingStarted";
 import { Card, Feature, Grid, Hero, HomeSection } from "./Home";
+import type { Mark } from "../marks";
 import { Layout } from "./Layout";
 import { API_PATH, apiPage, pages, PLAYGROUND_PATH } from "./pages";
 import { RouterProvider, useRouter } from "./router";
@@ -16,6 +19,35 @@ const loadPlayground = () => import("../App");
 const Playground = lazy(async () => ({
 	default: (await loadPlayground()).App,
 }));
+
+/**
+ * A word in the text in its mark's colour (src/marks.ts): `<Term mark="moved">late</Term>`. The
+ * text then reads as a legend for the tables and dots around it, so use it only where the word
+ * names that action.
+ */
+function Term({ mark, children }: { mark: Mark; children: ReactNode }) {
+	return (
+		<span className="term" data-mark={mark}>
+			{children}
+		</span>
+	);
+}
+
+/** A person of an example, in the text: their avatar (public/avatars) and name. */
+function Person({ name }: { name: string }) {
+	return (
+		<span className="person">
+			<img
+				className="avatar"
+				src={`/avatars/${name.toLowerCase()}.svg`}
+				width={20}
+				height={20}
+				alt=""
+			/>
+			{name}
+		</span>
+	);
+}
 
 /** A note beside the text: `<Callout>` in MDX. */
 function Callout({
@@ -30,7 +62,18 @@ function Callout({
 
 const components: MDXComponents = {
 	Example,
+	HoverOrTap,
+	Household,
 	Callout,
+	Term,
+	Person,
+	RowsVsRule,
+	SyncChecklist,
+	OrphanedEdit,
+	Timings,
+	Install,
+	Steps,
+	Anatomy,
 	pre: CodeBlock,
 	Hero,
 	HomeSection,

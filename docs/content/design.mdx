@@ -1,0 +1,227 @@
+export const meta = {
+	title: "Design and trade-offs",
+	description:
+		"Why PayRule stores rules and edits instead of rows: what that buys for endless recurring entries, what it costs, and how it scales.",
+	section: "Start",
+	order: 2,
+};
+
+# Design and trade-offs
+
+A recurring entry in a budget app (rent, a salary, a subscription) usually has no end, and people edit it all the time: one payment is late, the amount goes up from March, the day of the month changes. PayRule's whole design follows from taking both facts seriously.
+
+## Rules, not rows
+
+The obvious way to store a recurring entry is to write its payments as rows, say twelve months ahead, and extend them as time passes. It works until the first edit:
+
+- **A raise from March on** has to rewrite every later row, and the rows written next month have to know about it too.
+- **A new day of the month** means deleting future rows and generating new ones, while keeping the ones the person already edited or marked paid.
+- **An edit keyed by position** ("the 4th payment") lands on the wrong payment once the schedule changes; keyed by row id, it disappears with the row.
+- **An endless entry** never has all its rows. Someone always opens month thirteen, or asks for next year's forecast.
+
+<RowsVsRule />
+
+## Like a calendar event
+
+Calendars solved this long ago. Your weekly meeting isn't stored as a row per Monday until the end of time: Google Calendar, Apple Calendar and Outlook keep one event with an iCalendar recurrence rule, and an edit to "this event" or "this and following events" is stored next to it. PayRule applies the same model to payments and adds what money needs: business days, due dates and month ends.
+
+| iCalendar (RFC 5545)                       | PayRule                                        |
+| ------------------------------------------ | ---------------------------------------------- |
+| `DTSTART`                                  | `start`                                        |
+| `RRULE`                                    | `rule`                                         |
+| `UNTIL`, `COUNT`                           | `until`, `rule.count`                          |
+| An overridden instance, by `RECURRENCE-ID` | An exception, by the original `date`           |
+| `EXDATE`                                   | An exception with `cancelled: true`            |
+| "This and following events"                | A change, `from` that date on                  |
+
+So PayRule stores what the person said, and nothing else:
+
+- the <Term mark="schedule">**rule**</Term> ("the last business day of each month", from a start date),
+- the <Term mark="schedule">**changes**</Term> ("from 30 April on, 220.000"), each one a segment of the timeline,
+- the <Term mark="edited">**exceptions**</Term> ("the payment due 27 February: 300.000", "the one due 30 June: <Term mark="moved">moved to 3 July</Term>"), keyed by the date the rule gave that payment,
+- and an optional **`until`**.
+
+Occurrences are computed from that when they are asked for, for any range. An entry with no end is just a series without `until`.
+
+## What it buys
+
+<Grid>
+<Feature label="Storage" title="Endless entries cost nothing">
+
+Storage grows with the number of edits, not with time: a series started in 1990 is as small as one started today.
+
+</Feature>
+<Feature label="Edits" title="Edits keep their meaning">
+
+"This one" is an exception, "this one and every later one" a change, "all of them" an edit to the series. Nothing else is rewritten, and undo is removing one record.
+
+</Feature>
+<Feature label="Keys" title="Edits stay on their payment">
+
+An exception names the date the rule gave its payment, like `RECURRENCE-ID`, so a later schedule change can't shift it onto a neighbour.
+
+</Feature>
+<Feature label="Queries" title="Any range, any time">
+
+Next month, last year or a ten-year forecast are the same call, and nothing has to be generated ahead.
+
+</Feature>
+<Feature label="Pure" title="The same answer everywhere">
+
+No clock, no I/O, no dependencies: the same series gives the same dates on the server, in the browser and in a test, so devices never disagree ([below](#sync-across-devices)).
+
+</Feature>
+<Feature label="Data" title="Small, readable data">
+
+A series is a few hundred bytes of JSON that a person can read in a diff, sync between devices or put in a URL, as the [playground](/playground) does.
+
+</Feature>
+</Grid>
+
+## Sync across devices
+
+A common plan for several devices: generate twelve months locally, extend the window when the user logs in. Every step of it is a place for devices to disagree.
+
+<Grid>
+<Feature label="Rows ahead" title="Generate, then extend at login" side="against">
+
+- Two devices extend the same window: every payment twice
+- A stale phone syncs back rows from the old schedule
+- An offline edit points at a row that was regenerated
+- Each device has its own horizon, so totals differ
+- Someone has to run the extension job, forever
+
+</Feature>
+<Feature label="PayRule" title="Sync what the person did" side="for">
+
+- The series: rule, `start`, `until`, changes
+- One record per exception, keyed by entry and date
+- The same records give the same dates everywhere
+- No window to extend, no job to run
+
+</Feature>
+</Grid>
+
+### Keys that need no coordination
+
+An exception's key, entry id plus original date, is the same on every device without asking anyone. Two devices editing different payments never conflict; two editing the same payment conflict on one small record, which last-write-wins or a field merge settles. Store exceptions as their own rows and assemble `exceptions` when you compile.
+
+A stale device shows exactly what its records say, and catches up the moment they sync. An edit made offline stays on its payment, because it names the payment's date, not a row.
+
+### What still has to match
+
+Devices agree on dates when they compute from the same records, the same calendar and the same rules. Two of those are easy to forget:
+
+<SyncChecklist />
+
+## What it costs
+
+Computing on read is the whole idea, and it has a price. Each cost below comes with its way out.
+
+### Edits outlive their dates
+
+The one to plan for. Edits before a schedule change are safe: the old rule still gives their dates. But an edit made ahead of time, after the change, can name a date the new rule doesn't give. Set June's payment to 1,250, then move the schedule from the 15th to the 26th from April on, and nothing is on 15 June any more: 26 June comes out at the old 1,000.
+
+<OrphanedEdit />
+
+PayRule keeps such an exception and gives it **no effect**. It doesn't delete it, and it doesn't carry it to a nearby date, because whether "1,250 on 15 June" means "1,250 on 26 June" is a decision about money, not about dates. If the rule gives that date again later, the edit applies again.
+
+Find them when you save the new schedule, with `isOriginal`:
+
+```ts twoslash
+import { createEngine, type Series } from "payrule";
+const engine = createEngine();
+declare const updated: Series;
+// ---cut---
+const compiled = engine.compile(updated);
+const orphans = (updated.exceptions ?? []).filter((e) => !compiled.isOriginal(e.date));
+```
+
+Then carry each over to the date the rule gives now, drop it, or ask. Rewriting the rule of the whole series, rather than from a date on, can orphan past edits too; a "paid" there usually deserves the question. [Editing a series](/editing#when-the-schedule-changes-under-existing-edits) has the full recipe.
+
+### The rest
+
+<Grid>
+<Feature label="Queries" title="Your database doesn't see payments">
+
+"Every payment in March" isn't a SQL query: the app picks the entries that can have one and expands them. **What to do:** filter by `start` and `until` columns first ([below](#scaling)); for reports over years of history, keep a materialized table rebuilt when a series changes.
+
+</Feature>
+<Feature label="Inputs" title="Due dates follow the calendar you pass in">
+
+Holidays are an input, not stored with the series. Fix a wrong holiday or add one announced late, and every due date it touches is computed again, past ones included. **What to do:** keep what actually happened, the day a payment was made, in your payment record; the computed due date is the plan, not the history.
+
+</Feature>
+<Feature label="Size" title="Edits accumulate">
+
+Marking a payment paid is an exception too: ten years paid monthly is about 120 of them. Compiling grows with them, still well under a millisecond; queries don't (only moved payments and exact due dates are looked up on each one). **What to do:** keep the compiled series and reuse it until the series changes. PayRule doesn't cache it for you; a `Map` keyed by entry id and version is enough ([below](#scaling)).
+
+</Feature>
+<Feature label="Limits" title="Days, and counted rules">
+
+Rules work on calendar dates: no hourly rules, no time zones. A rule that ends after its _n_-th date counts from the start. **What to do:** keep times in your data, and prefer `until` to `count` for long series.
+
+</Feature>
+</Grid>
+
+## Scaling
+
+A query costs what its range holds, not how old the series is. PayRule jumps straight to the period containing the start of the range (one period early, since `skip: "forward"` can spill a day over) and walks from there, so a month in 2026 and a month in 2500 cost the same. That jump is only an optimization: every range gives exactly what walking from the first occurrence and filtering would, and the test suite checks it on random series.
+
+<Timings />
+
+### Showing one month of a user's entries
+
+Say a user has 200 recurring entries and opens March. Three steps keep that fast:
+
+**1. Load only the entries that can have a payment in March.** An entry that starts well after March, or ended well before it, can't pay in March. Keep `start` and `until` in their own columns next to the series JSON, so the database can skip the rest:
+
+```sql
+select * from entries
+where user_id = $1
+  and start <= '2026-04-07'                      -- begun by the end of March, a week's margin
+  and (until is null or until >= '2026-02-22');  -- not ended before March, a week's margin
+```
+
+The margins are for payments that end up on another day than the rule's: a due date rolled before or past a weekend or holiday, or a payment moved by a few days. If your app lets people move a payment further, or uses a long grace period, widen them. Loading a few entries too many costs nothing: the query in step 3 decides what is in March.
+
+**2. Compile each entry once and keep it.** `engine.compile` checks the series and prepares it. The result never changes, so keep it in memory and reuse it until the entry is edited. Keying it by the entry's id and a version number that goes up on every edit means an edited entry is compiled again and an unchanged one never is.
+
+**3. Ask for March in one call.** `engine.between` takes the entries, each with your own key (its id), and returns every payment in March as one list, sorted by date or due date, each one tagged with that key.
+
+```ts twoslash
+import { createEngine, type CompiledSeries, type Series } from "payrule";
+const engine = createEngine();
+type Entry = { id: string; version: number; series: Series };
+declare function loadEntries(from: string, to: string): Promise<Entry[]>; // step 1: the query above
+// ---cut---
+const compiled = new Map<string, CompiledSeries>(); // step 2: kept between requests
+
+function compile(entry: Entry) {
+	const key = `${entry.id}@${entry.version}`; // a new version after every edit
+	let series = compiled.get(key);
+	if (!series) {
+		series = engine.compile(entry.series);
+		compiled.set(key, series);
+	}
+	return series;
+}
+
+async function payments(from: string, to: string) {
+	const entries = await loadEntries(from, to);
+	return engine.between( // step 3: one sorted list
+		entries.map((entry) => ({ key: entry.id, series: compile(entry) })),
+		from,
+		to,
+		{ by: "dueDate" },
+	);
+}
+
+await payments("2026-03-01", "2026-03-31");
+```
+
+## Guarantees
+
+- **Range queries never change results.** `between(a, b)` equals walking every occurrence from the start and keeping those in the range.
+- **Deterministic and pure.** No `Date.now()`, no randomness; input is never mutated.
+- **Releases don't move dates by accident.** Every release compares three years of a corpus of real-world series, occurrence by occurrence, against the previous one; a change that moves a date shows in review and in the release notes.

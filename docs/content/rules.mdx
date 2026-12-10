@@ -30,7 +30,7 @@ export const meta = {
 | Ten times                              | `{ freq: "weekly", count: 10 }`                                                                   |
 | Until the end of 2025                  | `{ freq: "monthly", until: "2025-12-31" }`                                                        |
 
-`start` anchors the rule: it gives the phase of `interval` and the default day, weekday and month. No occurrence comes before it, and `start` itself is not an occurrence unless the rule produces it.
+`start` anchors the rule: it gives the phase of `interval` and the default day, weekday and month. The rule gives no date before it (a negative `shift` or a `moveTo` can still put an occurrence earlier), and `start` itself is not an occurrence unless the rule produces it.
 
 ## Month ends
 

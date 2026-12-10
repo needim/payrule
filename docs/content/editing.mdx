@@ -9,9 +9,11 @@ export const meta = {
 # Editing a series
 
 <div className="lede">
-	People edit schedules: this month it was more, from now on it's on the 5th,
-	skip August. A series keeps every edit next to its rule, keyed by date, so the
-	history stays right whatever range you ask for.
+	People edit schedules: <Term mark="edited">this month it was more</Term>,{" "}
+	<Term mark="schedule">from now on it's on the 5th</Term>,{" "}
+	<Term mark="cancelled">skip August</Term>. A series keeps every edit next to its rule, keyed by date, so the
+	history stays right whatever range you ask for. The choices are the ones a
+	calendar offers for a repeating event: this one, this and following, all.
 </div>
 
 ```ts twoslash
@@ -30,19 +32,21 @@ interface Series<D, P> {
 
 | Edit                             | How                                                                                  |
 | -------------------------------- | ------------------------------------------------------------------------------------ |
-| Change one occurrence            | `exceptions: [{ date: "2024-04-01", patch: { amount: 1250 } }]`                      |
-| Skip one                         | `exceptions: [{ date: "2024-04-01", cancelled: true }]`                              |
-| Move one                         | `exceptions: [{ date: "2024-04-01", moveTo: "2024-04-03" }]`                         |
-| Set one due date exactly         | `exceptions: [{ date: "2024-04-01", dueDate: "2024-04-01" }]`                        |
-| Change data from here on         | `changes: [{ from: "2024-04-01", patch: { amount: 1100 } }]`                         |
-| Change the schedule from here on | `changes: [{ from: "2024-04-01", rule: { freq: "monthly", byMonthDay: [5] } }]`      |
-| Move everything later by N days  | `changes: [{ from: "2024-04-01", shift: 2 }]`                                        |
-| Pause, then resume               | `changes: [{ from: "2024-04-01", rule: null }, { from: "2024-08-01", rule, start }]` |
-| End after an occurrence          | `until: "2024-04-01"`                                                                |
+| <Term mark="edited">Change one occurrence</Term> | `exceptions: [{ date: "2024-04-01", patch: { amount: 1250 } }]`                      |
+| <Term mark="cancelled">Skip one</Term> | `exceptions: [{ date: "2024-04-01", cancelled: true }]`                              |
+| <Term mark="moved">Move one</Term> | `exceptions: [{ date: "2024-04-01", moveTo: "2024-04-03" }]`                         |
+| <Term mark="moved">Set one due date exactly</Term> | `exceptions: [{ date: "2024-04-01", dueDate: "2024-04-01" }]`                        |
+| <Term mark="edited">Change data from here on</Term> | `changes: [{ from: "2024-04-01", patch: { amount: 1100 } }]`                         |
+| <Term mark="schedule">Change the schedule from here on</Term> | `changes: [{ from: "2024-04-01", rule: { freq: "monthly", byMonthDay: [5] } }]`      |
+| <Term mark="moved">Move everything later by N days</Term> | `changes: [{ from: "2024-04-01", shift: 2 }]`                                        |
+| <Term mark="schedule">Pause, then resume</Term> | `changes: [{ from: "2024-04-01", rule: null }, { from: "2024-08-01", rule, start }]` |
+| <Term mark="cancelled">End after an occurrence</Term> | `until: "2024-04-01"`                                                                |
 
 ## Exceptions: only this one
 
 An exception names the **original date**, the date the rule gave the occurrence, before any shift or move. That key never changes, so the exception stays on its occurrence even after it's moved, and a range query finds an occurrence moved into it from outside.
+
+One exception can <Term mark="edited">patch</Term> the occurrence's data (`patch`), <Term mark="moved">move</Term> it (`moveTo`, `dueDate`) or <Term mark="cancelled">cancel</Term> it (`cancelled: true`). Below, February's is moved and March's cancelled.
 
 ```ts twoslash
 import type { Series } from "payrule";
@@ -138,9 +142,11 @@ Patches are shallow, and fields set to `undefined` are ignored. Merge them into 
 
 ## When the schedule changes under existing edits
 
-Rewriting the rule over dates that already have exceptions can leave some of them pointing at dates the rule no longer gives. Move a monthly payment from the 15th to the 26th, and the "paid" mark on 15 March matches nothing: 26 March comes out unpaid.
+Rewriting the rule over dates that already have exceptions can leave some of them pointing at dates the rule no longer gives. Edits before a change from a date on are safe, since the old rule still gives their dates; the ones at risk come after it. Set June's payment to 1,250, then move the schedule from the 15th to the 26th from April on: nothing is on 15 June any more, and 26 June comes out at the old 1,000. Rewriting the rule of the whole series does the same to past edits, a "paid" on 15 March included.
 
-PayRule leaves these exceptions alone. It doesn't delete them, and it doesn't carry them over to a nearby date, because whether "paid on 15 March" should become "paid on 26 March" is a decision about money, not about dates. They stay in the series and have no effect. If the rule later gives that date again, they apply again.
+<OrphanedEdit />
+
+PayRule leaves these exceptions alone. It doesn't delete them, and it doesn't carry them over to a nearby date, because whether "1,250 on 15 June" should become "1,250 on 26 June" is a decision about money, not about dates. They stay in the series and have no effect. If the rule later gives that date again, they apply again.
 
 Your app decides what happens to them, when it saves the new schedule:
 
@@ -155,9 +161,11 @@ const stale = (updated.exceptions ?? []).filter(
 );
 
 for (const e of stale) {
-	const nearest = compiled.originals(e.date).next().value; // the date the rule gives now
-	// Ask the user, carry the edit over to `nearest`, or drop it.
+	const after = compiled.next(e.date, { inclusive: true })?.originalDate;
+	const before = compiled.previous(e.date)?.originalDate;
+	// The dates the rule gives now around the lost one: ask the user, carry the edit
+	// over to the one that replaces it, or drop it.
 }
 ```
 
-The usual choices are to carry the edits over (copy each one to `nearest` with `date` replaced), to drop them, or to show them and let the user decide. Payment states like "paid" usually deserve the question. The [playground](/playground) lists such exceptions, with the date the rule now gives in place of each, under the stored data.
+The usual choices are to carry the edits over (copy each one with `date` replaced by the date that took its place: `before` when the day moved earlier in the month, `after` when it moved later), to drop them, or to show them and let the user decide. Payment states like "paid" usually deserve the question. The [playground](/playground) lists such exceptions, with the date the rule now gives in place of each, under the stored data.

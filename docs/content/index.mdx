@@ -8,34 +8,115 @@ export const meta = {
 };
 
 <Hero
-	title="Recurring payments, on the right day."
-	tail="Every edit kept by the date it belongs to."
+	title={<><span className="display-schedule">Recurring payments</span>, on the right day.</>}
+	tail="Like calendar events, for money."
 >
-	"Rent on the 1st", "salary on the last business day" or "gym every other
-	Monday and Thursday" become dated occurrences, with due dates and every edit a
-	person makes along the way.
+	<strong>“Rent on the 1st”</strong>,{" "}
+	<strong>“salary on the last business day”</strong> or{" "}
+	<strong>“gym every other Monday and Thursday”</strong> become dated
+	occurrences, with due dates and every edit a
+	person makes along the way, on the iCalendar model your calendar app uses.
 </Hero>
 
-<HomeSection title="A card due ten days after the 15th" intro="Never on a weekend or a public holiday. The table is computed by PayRule as this page loads; hover a due date to see how it was derived.">
+<HomeSection title="Entries that never end" intro={<>No last payment, and edited all the time: the hard part of a budget app. <a href="/design">Why rules beat rows</a>.</>} wide>
+<Grid>
+<Feature label="Rows ahead" title="Generate twelve months" side="against">
+
+- A raise rewrites every later row
+- Month thirteen doesn't exist yet
+- Two devices extend the same window
+- An offline edit hits a regenerated row
+
+</Feature>
+<Feature label="PayRule" title="Store it like a calendar event" side="for">
+
+- One rule and its edits, as iCalendar does
+- Any range, computed when asked
+- One small record per edit, keyed by date
+- Same records, same dates on every device
+
+</Feature>
+</Grid>
+</HomeSection>
+
+<HomeSection title="A household's income, through a layoff" intro={<><Person name="John" /> gets a <Term mark="edited">bonus</Term>, a <Term mark="edited">raise</Term> and one <Term mark="moved">late payroll</Term>, then a layoff ends the salary. <Person name="Jane" />'s is <Term mark="moved">paid early</Term> when the 15th is a weekend or holiday, and never ends. Both go into one call; <HoverOrTap /> a highlighted date or amount to see why.</>}>
 
 ```ts twoslash
-import { createEngine } from "payrule";
-const engine = createEngine();
+import { createEngine, type Series } from "payrule";
+const turkishHolidays = ["2026-01-01", "2026-03-20", "2026-03-21", "2026-03-22", "2026-04-23", "2026-05-01", "2026-05-19", "2026-05-27", "2026-05-28", "2026-05-29", "2026-05-30", "2026-07-15", "2026-08-30", "2026-10-29"];
+type Entry = { name: string; amount: number; series: Series<string, { amount?: number; note?: string }> };
 // ---cut---
-const card = engine.compile({
-	start: "2026-01-15",
-	rule: { freq: "monthly" },
-	payment: { grace: 10, roll: "following" }, // due 10 days later, never on a day off
-});
+const engine = createEngine({ calendars: { default: { holidays: turkishHolidays } } });
+
+// Two records, as your app stores them: its own data, plus a series.
+const john: Entry = {
+	name: "John",
+	amount: 200_000,
+	series: {
+		start: "2026-01-01",
+		// the last business day of each month
+		rule: { freq: "monthly", byDayType: "businessDay", bySetPos: [-1] },
+		changes: [{ from: "2026-04-30", patch: { amount: 220_000, note: "Raise" } }],
+		exceptions: [
+			{ date: "2026-02-27", patch: { amount: 300_000, note: "Bonus" } },
+			{ date: "2026-06-30", moveTo: "2026-07-03" }, // payroll ran late
+			{ date: "2026-08-31", patch: { amount: 600_000, note: "Severance" } },
+		],
+		until: "2026-08-31", // the layoff
+	},
+};
+
+const jane: Entry = {
+	name: "Jane",
+	amount: 120_000,
+	series: {
+		start: "2026-01-15",
+		rule: { freq: "monthly" }, // the 15th
+		payment: { roll: "preceding" }, // a weekend or holiday pays the day before
+		changes: [{ from: "2026-07-15", patch: { amount: 135_000, note: "Raise" } }],
+	},
+};
+
+// Every payment of both, January to September, in the order the money arrives.
+const payments = engine.between(
+	[john, jane].map((entry) => ({ key: entry, series: entry.series })),
+	"2026-01-01",
+	"2026-09-30",
+	{ by: "dueDate" },
+);
+
+for (const payment of payments) {
+	const { name, amount } = { ...payment.key, ...payment.patch }; // an edit wins
+	console.log(payment.dueDate, name, amount);
+}
 ```
 
-<Example
-	series={{
-		start: "2026-01-15",
-		rule: { freq: "monthly" },
-		payment: { grace: 10, roll: "following" },
-	}}
+<Household
+	from="2026-01-01"
+	to="2026-09-30"
+	caption="Computed in your browser from the two records above; nothing is stored."
+	records={[
+		{ name: "John", avatar: "/avatars/john.svg", amount: 200000, series: {
+			start: "2026-01-01",
+			rule: { freq: "monthly", byDayType: "businessDay", bySetPos: [-1] },
+			changes: [{ from: "2026-04-30", patch: { amount: 220000, note: "Raise" } }],
+			exceptions: [
+				{ date: "2026-02-27", patch: { amount: 300000, note: "Bonus" } },
+				{ date: "2026-06-30", moveTo: "2026-07-03" },
+				{ date: "2026-08-31", patch: { amount: 600000, note: "Severance" } },
+			],
+			until: "2026-08-31",
+		} },
+		{ name: "Jane", avatar: "/avatars/jane.svg", amount: 120000, series: {
+			start: "2026-01-15",
+			rule: { freq: "monthly" },
+			payment: { roll: "preceding" },
+			changes: [{ from: "2026-07-15", patch: { amount: 135000, note: "Raise" } }],
+		} },
+	]}
 />
+
+
 
 </HomeSection>
 
@@ -81,6 +162,11 @@ It powers [wageso.com](https://wageso.com), where a wrong date is a wrong number
 Install it and compile a first series.
 
 </Card>
+<Card href="/design" title="Design and trade-offs">
+
+Why rules instead of rows, what it costs, and how it scales.
+
+</Card>
 <Card href="/rules" title="Rules">
 
 Every schedule, from "the 1st" to "the last weekday of March and September".
@@ -94,11 +180,6 @@ Due dates, grace periods and holidays.
 <Card href="/editing" title="Editing a series">
 
 One occurrence, this one and every later one, pauses and moves.
-
-</Card>
-<Card href="/api" title="API reference">
-
-Every export, generated from the source.
 
 </Card>
 <Card href="/playground" title="Playground">

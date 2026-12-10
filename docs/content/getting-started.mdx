@@ -8,60 +8,96 @@ export const meta = {
 
 # Getting started
 
+<div className="lede">
+	From install to a list of dated payments: an <strong>engine</strong> that knows
+	your calendar, a <strong>series</strong> that describes one schedule with its edits, and a
+	query for any range.
+</div>
+
+<Steps>
+
 ## Install
 
-```bash
-npm install payrule
-```
+<Install />
 
-PayRule is published as ESM only. It runs in browsers, Deno, Bun and Node.js 22.12 or later, where `require("payrule")` works too. It has no dependencies.
+ESM only, no dependencies. It runs in browsers, Deno, Bun and Node.js 22.12 or later, where `require("payrule")` works too.
 
-## A first series
+## Create an engine
 
-An **engine** holds the date type and the business calendars; a **series** is one schedule with its edits. Compile a series once and query it as often as you like.
+An engine holds the date type (ISO strings unless you pass an [adapter](/date-libraries)) and the business calendars due dates are rolled by. Create it once.
 
 ```ts twoslash
-import { createEngine, mergePatch } from "payrule";
-
+import { createEngine } from "payrule";
+// ---cut---
 const engine = createEngine({
 	calendars: {
-		default: { weekendDays: [6, 7], holidays: ["2024-01-01", "2024-04-23"] },
+		default: { weekendDays: [6, 7], holidays: ["2026-01-01", "2026-05-01"] },
 	},
 });
-
-const rent = engine.compile({
-	start: "2024-01-01",
-	rule: { freq: "monthly" },
-	payment: { roll: "following" },
-	changes: [{ from: "2024-03-01", patch: { amount: 1100 } }], // from March on
-	exceptions: [{ date: "2024-05-01", cancelled: true }], // May skipped
-});
-
-rent.between("2024-01-01", "2024-06-30");
-// [
-//   { originalDate: "2024-01-01", date: "2024-01-01", dueDate: "2024-01-02", patch: undefined, moved: false },
-//   { originalDate: "2024-02-01", date: "2024-02-01", dueDate: "2024-02-01", patch: undefined, moved: false },
-//   { originalDate: "2024-03-01", date: "2024-03-01", dueDate: "2024-03-01", patch: { amount: 1100 }, moved: false },
-//   …
-// ]
-
-rent.next("2024-04-15"); // { date: "2024-06-01", dueDate: "2024-06-03", … }
 ```
 
-Each occurrence has its **original date** (what the rule gave), its **date** (after shifts and moves) and its **due date** (after the payment policy). `patch` carries the data the changes and exceptions set; merge it into your own record:
+## Compile a series
+
+A series is one schedule and everything a person did to it. This one is rent on the 1st, due the next business day when the 1st isn't one, <Term mark="edited">1,100 from March on</Term>, and <Term mark="cancelled">May skipped</Term>.
+
+```ts twoslash
+import { createEngine } from "payrule";
+const engine = createEngine();
+// ---cut---
+const rent = engine.compile({
+	start: "2026-01-01",
+	rule: { freq: "monthly" },
+	payment: { roll: "following" },
+	changes: [{ from: "2026-03-01", patch: { amount: 1100 } }], // from March on
+	exceptions: [{ date: "2026-05-01", cancelled: true }], // May skipped
+});
+```
+
+`compile` validates the series and throws a `PayruleError` naming the field when something is off. Keep the result: queries on it are cheap.
+
+## Ask for a range
+
+```ts twoslash
+import { createEngine } from "payrule";
+const engine = createEngine();
+const rent = engine.compile({ start: "2026-01-01", rule: { freq: "monthly" } });
+// ---cut---
+rent.between("2026-01-01", "2026-06-30"); // every occurrence in the range
+rent.next("2026-04-15"); // the next one after a date
+```
+
+These are the series' first six occurrences, computed here by the same engine, with the entry's own amount (1,000) merged in. `between` returns five of them: it leaves the cancelled one out.
+
+<Example
+	amount={1000}
+	count={6}
+	series={{
+		start: "2026-01-01",
+		rule: { freq: "monthly" },
+		payment: { roll: "following" },
+		changes: [{ from: "2026-03-01", patch: { amount: 1100 } }],
+		exceptions: [{ date: "2026-05-01", cancelled: true }],
+	}}
+/>
+
+Every occurrence carries three dates. Edits are keyed by the first, so they stay on their payment whatever happens to the other two:
+
+<Anatomy />
+
+`patch` carries the data the changes and exceptions set. Merge it into your own record:
 
 ```ts twoslash
 import { type CompiledSeries, mergePatch } from "payrule";
 declare const rent: CompiledSeries<string, { amount: number }>;
 // ---cut---
 const entry = { label: "Rent", amount: 1000 };
-const [first] = rent.between("2024-03-01", "2024-03-31");
-mergePatch(entry, first.patch); // { label: "Rent", amount: 1100 }
+const [march] = rent.between("2026-03-01", "2026-03-31");
+mergePatch(entry, march?.patch); // { label: "Rent", amount: 1100 }
 ```
 
-## Several series at once
+## Many entries at once
 
-`engine.between` merges many series by date and tags each occurrence with your key, for a ledger or a cash flow:
+`engine.between` merges many series by date and tags each occurrence with your key, for a ledger, a calendar or a cash flow. The [home page](/#a-household-s-income-through-a-layoff) has it running on two salaries.
 
 ```ts twoslash
 import { type CompiledSeries, createEngine } from "payrule";
@@ -74,16 +110,39 @@ engine.between(
 		{
 			key: "salary",
 			series: {
-				start: "2024-01-01",
+				start: "2026-01-01",
 				rule: { freq: "monthly", byDayType: "businessDay", bySetPos: [-1] },
 			},
 		},
 	],
-	"2024-01-01",
-	"2024-12-31",
-); // [{ key: "rent", date: "2024-01-01", … }, { key: "salary", date: "2024-01-31", … }, …]
+	"2026-01-01",
+	"2026-12-31",
+); // [{ key: "rent", date: "2026-01-01", … }, { key: "salary", date: "2026-01-30", … }, …]
 ```
+
+</Steps>
 
 ## Next
 
-The [rules](/rules) page lists every schedule PayRule understands; [business days](/business-days) covers due dates.
+<Grid>
+<Card href="/rules" title="Rules">
+
+Every schedule, from "the 1st" to "the last weekday of March and September".
+
+</Card>
+<Card href="/editing" title="Editing a series">
+
+This one, this one and every later one, pauses and moves.
+
+</Card>
+<Card href="/business-days" title="Business days">
+
+Due dates, grace periods and holidays.
+
+</Card>
+<Card href="/playground" title="Playground">
+
+Edit a series every way and watch the dates and what PayRule stores.
+
+</Card>
+</Grid>

@@ -64,8 +64,11 @@ export function Hero({
 				<Install />
 			</div>
 			<p className="home-aside">
-				Rather see it first? <a href={PLAYGROUND_PATH}>Open the playground</a> ·{" "}
-				<a href="/api">API reference</a>
+				Rather see it first?{" "}
+				<a className="home-playground" href={PLAYGROUND_PATH}>
+					<span className="shimmer">Open the playground</span>
+				</a>{" "}
+				· <a href="/api">API reference</a>
 			</p>
 		</section>
 	);
@@ -85,7 +88,7 @@ export function HomeSection({
 	children,
 }: {
 	title: string;
-	intro?: string;
+	intro?: ReactNode;
 	/** Content as wide as the column (grids); otherwise at a reading measure. */
 	wide?: boolean;
 	children: ReactNode;
@@ -117,14 +120,17 @@ export function Grid({
 export function Feature({
 	label,
 	title,
+	side,
 	children,
 }: {
 	label: string;
 	title: string;
+	/** In a comparison: the way that fails (× before each point) or PayRule's (✓, brighter). */
+	side?: "against" | "for";
 	children: ReactNode;
 }) {
 	return (
-		<div className="home-cell">
+		<div className={side ? `home-cell is-${side}` : "home-cell"}>
 			<h3>{title}</h3>
 			<div className="home-cell-body">{children}</div>
 			<span className="tag">{label}</span>
