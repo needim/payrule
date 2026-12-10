@@ -438,7 +438,7 @@ export const SCENARIOS: Scenario[] = [
 				{ type: "paid", date: s.at(5), paid: true },
 				"marked as paid",
 				"paid",
-				"26 May: the Sacrifice Feast takes the rest of the month",
+				"the last business day of May: the 26th, with the Sacrifice Feast after it",
 			);
 			s.add(
 				{ type: "editFollowing", date: s.at(7), patch: { amount: 41_400 } },

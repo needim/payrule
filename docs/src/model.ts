@@ -111,9 +111,14 @@ export function addChange(
 	const index = changes.findIndex((c) => c.from === change.from);
 	if (index >= 0) {
 		const existing = changes[index];
+		// Only what this change sets: a field it leaves out keeps the existing one (a shift
+		// stays when only the amount is edited).
+		const set = Object.fromEntries(
+			Object.entries(change).filter(([, value]) => value !== undefined),
+		) as Change<string, Patch>;
 		changes[index] = {
 			...existing,
-			...change,
+			...set,
 			patch: change.patch
 				? { ...existing.patch, ...change.patch }
 				: existing.patch,
@@ -134,7 +139,8 @@ export const editOnly = (
 	updateException(state, original, (e) => ({
 		...e,
 		patch: { ...e.patch, ...patch },
-		moveTo: moveTo && moveTo !== original ? moveTo : e.moveTo,
+		// A date given: the move, or none when it is the original date again.
+		moveTo: moveTo ? (moveTo !== original ? moveTo : undefined) : e.moveTo,
 	}));
 
 /** "This and following": data goes into a change; a new date shifts every later occurrence. */

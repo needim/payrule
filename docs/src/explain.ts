@@ -102,6 +102,16 @@ export function derive(
 		});
 	}
 
+	// A due date set exactly replaces the payment policy for this occurrence.
+	if (exception?.dueDate) {
+		steps.push({
+			label: "Due",
+			date: occurrence.dueDate,
+			why: "Set exactly for this occurrence, by an exception",
+		});
+		return steps;
+	}
+
 	const grace = payment?.grace ?? 0;
 	const roll = payment?.roll ?? "none";
 	let beforeRoll = occurrence.date;

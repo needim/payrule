@@ -1816,12 +1816,12 @@ function changeSummary(
 			);
 		else if (ruleLabel(start, rule) !== ruleLabel(nowStart, now))
 			parts.push(<Was key="rule" label="" now={ruleLabel(nowStart, now)} />);
-		else if ((rule.skip ?? "omit") !== (now.skip ?? "omit"))
+		else if ((rule.skip ?? "backward") !== (now.skip ?? "backward"))
 			parts.push(
 				<Was
 					key="skip"
 					label="Short months:"
-					now={SKIP_TEXT[now.skip ?? "omit"] ?? ""}
+					now={SKIP_TEXT[now.skip ?? "backward"] ?? ""}
 				/>,
 			);
 	}

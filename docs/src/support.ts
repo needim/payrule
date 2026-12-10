@@ -151,10 +151,13 @@ export function buildRows(
 		e.moveTo ? [e.moveTo] : [],
 	);
 	const bounds = [state.series.start, ...originals, ...moveTargets].sort();
-	// Shifts can push dates past the last original; look a little further.
+	// Shifts can push dates before the start or past the last original; look a little further.
 	const occurrences = new Map(
 		compiled
-			.between(bounds[0], addDays(bounds[bounds.length - 1], 400))
+			.between(
+				addDays(bounds[0], -400),
+				addDays(bounds[bounds.length - 1], 400),
+			)
 			.map((o) => [o.originalDate, o]),
 	);
 	const changes = state.series.changes ?? [];

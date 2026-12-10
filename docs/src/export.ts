@@ -40,12 +40,26 @@ function literal(value: unknown, indent: string): string {
 	return JSON.stringify(value);
 }
 
+const RESERVED = new Set(
+	"await break case catch class const continue debugger default delete do else enum export extends false finally for function if implements import in instanceof interface let new null package private protected public return static super switch this throw true try typeof var void while with yield engine".split(
+		" ",
+	),
+);
+
 const variable = (name: string) => {
 	const words = name.toLowerCase().match(/[a-z0-9]+/g) ?? ["series"];
 	const id = words
 		.map((w, i) => (i === 0 ? w : w.charAt(0).toUpperCase() + w.slice(1)))
 		.join("");
-	return /^[a-z]/.test(id) ? id : `series${id}`;
+	if (!/^[a-z]/.test(id)) return `series${id}`;
+	// A name that is a JavaScript word ("class", "new") can't be a variable.
+	return RESERVED.has(id) ? `${id}Series` : id;
+};
+
+const addDays = (iso: string, days: number) => {
+	const date = new Date(`${iso}T00:00:00Z`);
+	date.setUTCDate(date.getUTCDate() + days);
+	return date.toISOString().slice(0, 10);
 };
 
 /** The range, and the holidays that can matter in it: up to the last due date, which can pass `to`. */
@@ -57,8 +71,9 @@ const range = (input: ExportInput) => {
 	return {
 		from: input.from,
 		to: input.to,
+		// With a margin: a roll or a business-day rule looks at the days around the range.
 		holidays: [...new Set(input.holidays)].filter(
-			(h) => h >= input.from && h <= lastDue,
+			(h) => h >= addDays(input.from, -45) && h <= addDays(lastDue, 45),
 		),
 	};
 };

@@ -60,6 +60,8 @@ export interface Option<T extends string> {
 	label: string;
 	/** A colour mark (src/marks.ts) shown as a dot before the label in a list. */
 	mark?: string;
+	/** An image before the label in a segmented control (a person's avatar). */
+	image?: string;
 }
 
 /** One choice out of a few, always one checked. */
@@ -85,6 +87,15 @@ export function Segmented<T extends string>({
 			<SegmentedControlIndicator />
 			{options.map((o) => (
 				<SegmentedControlItem key={o.value} value={o.value}>
+					{o.image && (
+						<img
+							className="avatar"
+							src={o.image}
+							width={16}
+							height={16}
+							alt=""
+						/>
+					)}
 					{o.label}
 				</SegmentedControlItem>
 			))}

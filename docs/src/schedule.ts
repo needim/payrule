@@ -261,7 +261,7 @@ export function describe(
 			backward: ` (the day before in ${span} without it)`,
 			forward: ` (the day after in ${span} without it)`,
 			omit: ` (skipped in ${span} without it)`,
-		}[rule.skip ?? "omit"];
+		}[rule.skip ?? "backward"]; // the engine's default
 		if (rule.byMonthDay.some((d) => d > 28 || d < -28)) text += skip;
 	}
 	text += `, from ${formatDate(start)}`;

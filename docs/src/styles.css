@@ -652,6 +652,29 @@ code {
 	}
 }
 
+/* One pane at a time (a phone, a narrow window): the settings pane scrolls as one page, the
+   form, its summary and the stored data in turn, instead of splitting a short screen between
+   two scrolling halves with the form's foot pinned over what's left. */
+@media (max-width: 1023px) {
+	.inspector {
+		overflow-y: auto;
+		overscroll-behavior: contain;
+	}
+	.inspector .settings,
+	.inspector .data {
+		flex: none;
+		min-height: auto;
+	}
+	.inspector .settings [data-slot="tabs-panel"],
+	.inspector .data .pane-scroll {
+		flex: none;
+		overflow: visible;
+	}
+	.inspector .sheet-foot {
+		position: static;
+	}
+}
+
 /* Inspector: settings on top, the stored data under them, each scrolling on its own. */
 .settings {
 	display: flex;
@@ -3446,6 +3469,17 @@ table.flow .running {
 	--d: var(--amber);
 }
 
+/* An amount's steps: a change or an exception that set it, in the violet of an edit. */
+.derivation .d-changed,
+.derivation .d-edited {
+	--d: var(--violet);
+}
+
+.derivation .d-changed:last-child .d-mark::before,
+.derivation .d-edited:last-child .d-mark::before {
+	background: var(--d);
+}
+
 .derivation .d-grace {
 	--d: var(--muted-foreground); /* a policy's days, not a change: neutral */
 }
@@ -3538,6 +3572,8 @@ table.flow .running {
 	/* Its own type, wherever it opens: a table cell in the docs is mono. */
 	font-family: var(--font-sans);
 	letter-spacing: -0.013em;
+	text-align: left; /* and its own alignment: an amount cell is right-aligned */
+	white-space: normal; /* and its own wrapping: a phone's table cells don't wrap */
 	display: flex;
 	flex-direction: column;
 	gap: 10px;
@@ -3556,6 +3592,17 @@ table.flow .running {
 	font-size: 12px;
 	letter-spacing: 0;
 	color: var(--muted-foreground);
+}
+
+/* With an avatar (whose occurrence it is): the face beside the title's first line. */
+.date-card-title:has(> .avatar) {
+	display: flex;
+	align-items: flex-start;
+	gap: 8px;
+}
+
+.date-card-title > .avatar {
+	margin-top: -2px;
 }
 
 .date-card .derivation {

@@ -77,18 +77,52 @@ export function Derivations({ items }: { items: Derivation[] }) {
 export function DateCard({
 	trigger,
 	title,
+	avatar,
 	explain,
 }: {
 	trigger: ReactElement;
 	title: string;
+	/** Whose occurrence it is, when a list mixes people (the docs' household): an avatar. */
+	avatar?: string | undefined;
 	/** Called when the card opens, so closed cards cost nothing. */
 	explain: () => Derivation[];
 }) {
+	// A touch screen has no hover, and ui-sdk's hover card ignores taps: a tap toggles the card
+	// here (a press outside or Escape closes it, as on desktop). The tap stays on the date, so
+	// the ledger row around it doesn't open its details too.
+	const [open, setOpen] = useState(false);
 	return (
-		<HoverCard delay={250} closeDelay={120}>
-			<HoverCardTrigger render={trigger} aria-label={title} />
-			<HoverCardContent className="date-card" side="top" sideOffset={8}>
+		<HoverCard
+			delay={250}
+			closeDelay={120}
+			open={open}
+			onOpenChange={(next) => setOpen(next)}
+		>
+			<HoverCardTrigger
+				render={trigger}
+				aria-label={title}
+				onClick={(event) => {
+					if (!window.matchMedia("(hover: none)").matches) return;
+					event.stopPropagation();
+					setOpen((now) => !now);
+				}}
+			/>
+			<HoverCardContent
+				className="date-card"
+				side="top"
+				sideOffset={8}
+				collisionPadding={16}
+			>
 				<p className="date-card-title">
+					{avatar && (
+						<img
+							className="avatar"
+							src={avatar}
+							width={20}
+							height={20}
+							alt=""
+						/>
+					)}
 					{/^#\d+/.test(title) ? (
 						<>
 							<span className="date-card-n">{/^#\d+/.exec(title)?.[0]}</span>
@@ -466,7 +500,11 @@ const monthKey = (date: string) => date.slice(0, 7);
 interface Share {
 	key: string;
 	name: string;
+	/** Net of the month: income less expenses. */
 	amount: number;
+	/** Income and expenses apart: one entry can have both (a patch can change the type). */
+	inflow: number;
+	outflow: number;
 	count: number;
 }
 
@@ -516,9 +554,13 @@ export function CashFlow({
 				key: o.key,
 				name: entry.name,
 				amount: 0,
+				inflow: 0,
+				outflow: 0,
 				count: 0,
 			};
 			share.amount += signed;
+			if (signed > 0) share.inflow += signed;
+			else share.outflow -= signed;
 			share.count += 1;
 			shares.set(o.key, share);
 			byMonth.set(month, shares);
@@ -531,12 +573,8 @@ export function CashFlow({
 	let running = 0;
 	const rows = months.map((month) => {
 		const shares = [...(byMonth.get(month)?.values() ?? [])];
-		const inflow = shares
-			.filter((s) => s.amount > 0)
-			.reduce((a, s) => a + s.amount, 0);
-		const outflow = shares
-			.filter((s) => s.amount < 0)
-			.reduce((a, s) => a - s.amount, 0);
+		const inflow = shares.reduce((a, s) => a + s.inflow, 0);
+		const outflow = shares.reduce((a, s) => a + s.outflow, 0);
 		running += inflow - outflow;
 		return { month, shares, inflow, outflow, net: inflow - outflow, running };
 	});
