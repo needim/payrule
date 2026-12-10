@@ -39,7 +39,7 @@ export const meta = {
 </Grid>
 </HomeSection>
 
-<HomeSection title="A household's income, through a layoff" intro={<><Person name="Can" /> gets a <Term mark="edited">bonus</Term>, a <Term mark="edited">raise</Term> and one <Term mark="moved">late payroll</Term>, then a layoff ends the salary. <Person name="Zeynep" />'s is <Term mark="moved">paid early</Term> when the 15th is a weekend or holiday, and never ends. Both go into one call; <HoverOrTap /> a highlighted date or amount to see why.</>}>
+<HomeSection title="A household's income, through a layoff" intro={<><Person name="Can" />, a developer, gets a <Term mark="edited">bonus</Term>, a <Term mark="edited">raise</Term> and one <Term mark="moved">late payroll</Term>, then a layoff ends the salary. <Person name="Zeynep" />'s is <Term mark="moved">paid early</Term> when the 15th is a weekend or holiday, and never ends. Both go into one call; <HoverOrTap /> a highlighted date or amount to see why.</>}>
 
 ```ts twoslash
 import { createEngine, type Series } from "payrule";
@@ -72,7 +72,7 @@ const zeynep: Entry = {
 	series: {
 		start: "2026-01-15",
 		rule: { freq: "monthly" }, // the 15th
-		payment: { roll: "preceding" }, // a weekend or holiday pays the day before
+		payment: { roll: "preceding" }, // a weekend or holiday pays the business day before
 		changes: [{ from: "2026-07-15", patch: { amount: 135_000, note: "Raise" } }],
 	},
 };

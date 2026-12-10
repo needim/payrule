@@ -20,12 +20,12 @@ An engine has named calendars, each with its weekend days (ISO weekdays, Monday 
 ```ts twoslash
 import { createEngine } from "payrule";
 declare const trHolidays: string[];
-declare const aeHolidays: string[];
+declare const saHolidays: string[];
 // ---cut---
 createEngine({
 	calendars: {
 		default: { weekendDays: [6, 7], holidays: trHolidays },
-		ae: { weekendDays: [6, 7], holidays: aeHolidays },
+		sa: { weekendDays: [5, 6], holidays: saHolidays }, // a Friday–Saturday weekend
 	},
 });
 ```
@@ -42,7 +42,7 @@ payment: { grace: 3, graceUnit: "businessDays", roll: "modifiedFollowing" }
 }
 ```
 
-`grace` is added first, in calendar days (the default) or business days. Then `roll` moves a due date that lands on a day off:
+`grace` is added first, in calendar days (the default) or business days. Then `roll` moves a due date that lands on a day off. Without a `roll` (the default, `"none"`) the due date stays where it lands, weekend or not:
 
 | `roll`              | A due date on a non-business day moves to…                                     |
 | ------------------- | ------------------------------------------------------------------------------ |

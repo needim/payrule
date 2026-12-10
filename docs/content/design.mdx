@@ -29,7 +29,7 @@ Calendars solved this long ago. Your weekly meeting isn't stored as a row per Mo
 | ------------------------------------------ | ---------------------------------------------- |
 | `DTSTART`                                  | `start`                                        |
 | `RRULE`                                    | `rule`                                         |
-| `UNTIL`, `COUNT`                           | `until`, `rule.count`                          |
+| `UNTIL`, `COUNT`                           | `rule.until`, `rule.count` (and `until` for the whole series) |
 | An overridden instance, by `RECURRENCE-ID` | An exception, by the original `date`           |
 | `EXDATE`                                   | An exception with `cancelled: true`            |
 | "This and following events"                | A change, `from` that date on                  |
@@ -53,7 +53,7 @@ Storage grows with the number of edits, not with time: a series started in 1990 
 </Feature>
 <Feature label="Edits" title="Edits keep their meaning">
 
-"This one" is an exception, "this one and every later one" a change, "all of them" an edit to the series. Nothing else is rewritten, and undo is removing one record.
+"This one" is an exception, "this one and every later one" a change, "all of them" an edit to the series. Nothing else is rewritten, and undo is putting one record back as it was.
 
 </Feature>
 <Feature label="Keys" title="Edits stay on their payment">

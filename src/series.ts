@@ -48,7 +48,7 @@ export interface Exception<D = string, P = Record<string, unknown>> {
 	 * your app whether to carry it over, drop it or ask.
 	 */
 	date: D;
-	/** Removes the occurrence. */
+	/** Cancels the occurrence: it is left out of queries unless they ask for cancelled ones. */
 	cancelled?: boolean | null;
 	/** Moves the occurrence to another date. */
 	moveTo?: D | null;

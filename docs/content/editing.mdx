@@ -162,6 +162,12 @@ const series: Series =
 
 Patches are shallow, and fields set to `undefined` are ignored. Merge them into your data with `mergePatch(data, occurrence.patch)`.
 
+A change doesn't reach past the next one: an amount set from March applies until a later change sets another, and stays in effect after one that doesn't. `endBefore` only sets `until`: exceptions and changes after the end stay stored, without effect, and those exceptions show in `orphans()`.
+
+## All of them
+
+An edit to every occurrence isn't a change or an exception: it is an edit to the series itself (its `rule`, `start` or `payment`) or to your own record (the amount, the name). Patches that changes and exceptions already set still win over the record, so an app usually asks whether "all of them" should also clear those.
+
 ## When the schedule changes under existing edits
 
 Rewriting the rule over dates that already have exceptions can leave some of them pointing at dates the rule no longer gives. Edits before a change from a date on are safe, since the old rule still gives their dates; the ones at risk come after it. Set June's payment to 1,250, then move the schedule from the 15th to the 26th from April on: nothing is on 15 June any more, and 26 June comes out at the old 1,000. Rewriting the rule of the whole series does the same to past edits, a "paid" on 15 March included.

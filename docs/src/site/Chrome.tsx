@@ -3,7 +3,7 @@
 // sections as a mono index, and the author's card at the foot), a bar in its place on a phone,
 // and a one-line footer under the content. Docs pages and the home page share it; Layout.tsx puts it together.
 import { ArrowUpRight, Menu, X } from "lucide-react";
-import type { CSSProperties } from "react";
+import { type CSSProperties, useEffect, useState } from "react";
 import {
 	API_PATH,
 	apiPage,
@@ -264,12 +264,41 @@ const FOOTER: [string, string][] = [
 	["npm", NPM],
 ];
 
+/**
+ * The version these docs describe: the latest on npm, asked for when the page is open, so it
+ * is right the moment a release is out (the site is built before the release is).
+ */
+function Version() {
+	const [version, setVersion] = useState<string>();
+	useEffect(() => {
+		fetch("https://registry.npmjs.org/payrule/latest")
+			.then((response) => response.json())
+			.then((latest: { version?: unknown }) => {
+				if (typeof latest.version === "string") setVersion(latest.version);
+			})
+			.catch(() => {
+				// Offline or blocked: the footer goes without it.
+			});
+	}, []);
+	return version ? (
+		<a
+			className="site-footer-version"
+			href={`${REPO}/releases/tag/v${version}`}
+			target="_blank"
+			rel="noreferrer"
+		>
+			v{version}
+		</a>
+	) : null;
+}
+
 export function SiteFooter() {
 	return (
 		<footer className="site-footer">
 			<div className="site-footer-about">
 				<Mark size={16} />
 				<span className="site-footer-name">PayRule</span>
+				<Version />
 				<span>
 					MIT · built for{" "}
 					<a href="https://wageso.com" rel="noreferrer">

@@ -1,6 +1,7 @@
 import {
 	type Change,
 	createEngine,
+	type Engine,
 	type OccurrenceEdit,
 	type PaymentPolicy,
 	type Rule,
@@ -261,17 +262,36 @@ export function setSchedule(
 }
 
 /** Switches to a new schedule from this original date on. */
-export const scheduleFrom = (
+export function scheduleFrom(
 	state: PlaygroundState,
 	original: string,
 	start: string,
 	rule: Rule | null,
 	payment: PaymentPolicy | undefined,
-) =>
-	addChange(state, {
-		from: original,
-		rule,
-		...(start !== original ? { start } : {}),
-		payment: { grace: 0, ...payment },
-		shift: 0,
-	});
+	/** The engine with the calendar in use: it finds where the new rule puts this occurrence. */
+	real: Engine<string>,
+): PlaygroundState {
+	const policy = { payment: { grace: 0, ...payment }, shift: 0 };
+	// A start the user chose, a pause, or a date the rule doesn't give (after a pause, say):
+	// the change is written as given.
+	if (
+		rule === null ||
+		start !== original ||
+		!real.compile(state.series).isOriginal(original)
+	)
+		return addChange(state, {
+			from: original,
+			rule,
+			...(start !== original ? { start } : {}),
+			...policy,
+		});
+	// "From this one on": PayRule's own, which keeps the occurrence's period paid when the
+	// new day comes earlier in it, and what is left of a count.
+	const before = state.series.changes ?? [];
+	const series = real.rescheduleFrom(state.series, original, rule);
+	const written = (series.changes ?? []).find((c) => !before.includes(c));
+	return addChange(
+		{ ...state, series },
+		{ from: written?.from ?? original, ...policy },
+	);
+}

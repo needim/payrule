@@ -2602,3 +2602,14 @@ button.btn-dashed {
 	color: var(--foreground);
 	font-weight: 500;
 }
+
+/* The released version beside the name in the footer, in mono like anything machine. */
+.site-footer-version {
+	color: var(--muted-foreground);
+	font: 400 12px / 1.5 var(--font-mono);
+	text-decoration: none;
+}
+
+.site-footer-version:hover {
+	color: var(--foreground);
+}

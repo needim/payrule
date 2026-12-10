@@ -75,7 +75,7 @@ const zeynep: Entry = {
 	series: {
 		start: "2026-01-15",
 		rule: { freq: "monthly" }, // the 15th
-		payment: { roll: "preceding" }, // a weekend or holiday pays the day before
+		payment: { roll: "preceding" }, // a weekend or holiday pays the business day before
 		changes: [
 			{ from: "2026-07-15", patch: { amount: 135_000, note: "Raise" } },
 		],

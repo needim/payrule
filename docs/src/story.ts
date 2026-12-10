@@ -146,7 +146,14 @@ export function applyOp(
 		case "scheduleFrom":
 			if (op.date < state.series.start)
 				throw new Error("it starts before the series");
-			return scheduleFrom(state, op.date, op.start, op.rule, op.payment);
+			return scheduleFrom(
+				state,
+				op.date,
+				op.start,
+				op.rule,
+				op.payment,
+				engine,
+			);
 		case "removeOrphans": {
 			const compiled = engine.compile(state.series);
 			return (state.series.exceptions ?? [])

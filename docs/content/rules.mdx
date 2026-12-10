@@ -28,7 +28,9 @@ export const meta = {
 | March and September, on the start day  | `{ freq: "yearly", byMonth: [3, 9] }`                                                             |
 | Last weekday of March and of September | `{ freq: "yearly", byMonth: [3, 9], byDayType: "weekday", bySetPos: [-1], setPosScope: "month" }` |
 | Ten times                              | `{ freq: "weekly", count: 10 }`                                                                   |
-| Until the end of 2025                  | `{ freq: "monthly", until: "2025-12-31" }`                                                        |
+| Until the end of 2026                  | `{ freq: "monthly", until: "2026-12-31" }`                                                        |
+
+A rule's `count` and `until` end that rule; a series also has an `until` of its own, which ends the whole series whatever rule is in effect, and is what "cancel from here on" sets. When a [change](/editing#changes-this-one-and-every-later-one) sets a new `rule`, its `count` starts again there.
 
 `start` anchors the rule: it gives the phase of `interval` and the default day, weekday and month. The rule gives no date before it (a negative `shift` or a `moveTo` can still put an occurrence earlier), and `start` itself is not an occurrence unless the rule produces it.
 
@@ -36,7 +38,7 @@ export const meta = {
 
 "The 31st" doesn't exist in every month. `skip` decides what it becomes:
 
-- `"backward"`, the default: the last day of the month (Jan 31 → Feb 28 → Mar 31). What people mean by "end of the month" rent.
+- `"backward"`, the default: the last day of the month (Jan 31 → Feb 28 → Mar 31). This is what people mean by rent due "at the end of the month".
 - `"forward"`: the first day of the next month (Jan 31 → Mar 1).
 - `"omit"`: no occurrence that month, as in RRULE.
 
@@ -95,7 +97,7 @@ const series: Series =
 
 ## Business days
 
-`byDayType` keeps only `"weekday"`, `"weekend"` or `"businessDay"` days, the last one by the series' [business calendar](/business-days), and `bySetPos` picks from what's left in each period. "The last business day" moves with holidays: in May 2026 the Sacrifice Feast takes the last days of the month.
+`byDayType` keeps only `"weekday"`, `"weekend"` or `"businessDay"` days, by the series' [business calendar](/business-days): weekdays and weekends follow its `weekendDays` (on a Friday–Saturday weekend, the weekdays are Sunday to Thursday), and business days also leave out its holidays. Then `bySetPos` picks from what's left in each period. "The last business day" moves with holidays: in May 2026 the Sacrifice Feast takes the last days of the month.
 
 ```ts twoslash
 import type { Series } from "payrule";
