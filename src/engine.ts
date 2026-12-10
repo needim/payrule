@@ -449,28 +449,41 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 					.filter((o) => !other.occurrence(o.originalDate));
 			const gone = lone(old, now);
 			const come = lone(now, old);
-			// The nearest of `among` to `o`; of two as near, the later one when `later`.
-			const nearest = (o: Any, among: Any[], later: boolean) => {
-				let best: Any | undefined;
-				for (const candidate of among) {
-					const gap = Math.abs(day(candidate.date) - day(o.date));
-					const bestGap = best
-						? Math.abs(day(best.date) - day(o.date))
-						: PAIR_DAYS + 1;
-					if (gap < bestGap || (later && best && gap === bestGap))
-						best = candidate;
+			// Both lists are in date order. The nearest of `among` to a day, at most PAIR_DAYS
+			// away: its place in the list, or -1. Of two as near, the later one when `later`.
+			const goneDays = gone.map((o) => day(o.date));
+			const comeDays = come.map((o) => day(o.date));
+			const nearest = (d: EpochDay, among: EpochDay[], later: boolean) => {
+				let lo = 0;
+				for (let hi = among.length; lo < hi;) {
+					const mid = (lo + hi) >> 1;
+					if ((among[mid] as EpochDay) < d) lo = mid + 1;
+					else hi = mid;
 				}
-				return best;
+				// The first at or after the day, and the one before it.
+				const after = among[lo] ?? Number.POSITIVE_INFINITY;
+				const before = among[lo - 1] ?? Number.NEGATIVE_INFINITY;
+				const takeAfter = later
+					? after - d <= d - before
+					: after - d < d - before;
+				const found = takeAfter ? after : before;
+				if (Math.abs(found - d) > PAIR_DAYS) return -1;
+				// Several on one day: the first of them, the one with the earliest original date.
+				let k = takeAfter ? lo : lo - 1;
+				while (among[k - 1] === found) k--;
+				return k;
 			};
 			const paired = new Set<Any>();
-			for (const o of gone) {
+			gone.forEach((o, k) => {
 				// A tie reads as a payment that moved later: the 15th becomes the 30th.
-				const match = nearest(o, come, true);
-				if (!match || nearest(match, gone, false) !== o) continue;
+				const at = nearest(goneDays[k] as EpochDay, comeDays, true);
+				const match = come[at];
+				if (!match || nearest(comeDays[at] as EpochDay, goneDays, false) !== k)
+					return;
 				paired.add(o).add(match);
 				if (inRange(o) || inRange(match))
 					result.changed.push({ before: o, after: match });
-			}
+			});
 			result.removed = gone.filter((o) => inRange(o) && !paired.has(o));
 			result.added = come.filter((o) => inRange(o) && !paired.has(o));
 			const by = (o: Any) => day(o.date);
