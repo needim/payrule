@@ -89,11 +89,16 @@ export function issueTexts(issues: readonly SeriesIssue[]): string[] {
 		else if (code === "compile") texts.push(message);
 		else if (code === "before-start" || code === "integer")
 			texts.push(`${path} ${message}`);
-		else if (code === "unknown-field")
-			texts.push(
-				`Invalid ${path.replace(/\.?[^.]+$/, "") || "series"}: ${message}`,
-			);
-		else texts.push(`Invalid ${path || "series"}: ${message}`);
+		else if (code === "unknown-field") {
+			// The record the field is on: the path without the field's name, which the message
+			// quotes (a name may have dots of its own).
+			const [, quoted] = /^unknown field ("(?:[^"\\]|\\.)*")/.exec(
+				message,
+			) as RegExpExecArray;
+			const name = JSON.parse(quoted as string) as string;
+			const owner = path.slice(0, path.length - name.length).replace(/\.$/, "");
+			texts.push(`Invalid ${owner || "series"}: ${message}`);
+		} else texts.push(`Invalid ${path || "series"}: ${message}`);
 	});
 	return texts;
 }

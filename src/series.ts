@@ -619,7 +619,7 @@ export function compileSeries<D, P>(
 
 	// The span match days can be in. A due date is never earlier for a later date, so a
 	// segment's due dates lie between those of its first and last possible dates.
-	const lastPossibleDay = (byDue: boolean): EpochDay => {
+	const findLastPossibleDay = (byDue: boolean): EpochDay => {
 		let last = Number.NEGATIVE_INFINITY;
 		for (const segment of segments) {
 			if (segment.single === null && !segment.rule) continue;
@@ -638,7 +638,7 @@ export function compileSeries<D, P>(
 		return last;
 	};
 
-	const firstPossibleDay = (byDue: boolean): EpochDay => {
+	const findFirstPossibleDay = (byDue: boolean): EpochDay => {
 		let first = Number.POSITIVE_INFINITY;
 		for (const segment of segments) {
 			const day = segment.from + Math.min(segment.shift, 0);
@@ -651,6 +651,22 @@ export function compileSeries<D, P>(
 			first = Math.min(first, placedDay(original, exception, byDue) ?? first);
 		return first;
 	};
+
+	// Found once, on first use: they read every moved occurrence and exact due date, and a
+	// compiled series never changes.
+	const spans = new Map<string, EpochDay>();
+	const once = (key: string, find: () => EpochDay): EpochDay => {
+		let day = spans.get(key);
+		if (day === undefined) {
+			day = find();
+			spans.set(key, day);
+		}
+		return day;
+	};
+	const lastPossibleDay = (byDue: boolean): EpochDay =>
+		once(`last ${byDue}`, () => findLastPossibleDay(byDue));
+	const firstPossibleDay = (byDue: boolean): EpochDay =>
+		once(`first ${byDue}`, () => findFirstPossibleDay(byDue));
 
 	const nextOriginalDay = (from: EpochDay): EpochDay | null => {
 		for (const segment of segments) {

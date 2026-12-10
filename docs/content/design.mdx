@@ -144,7 +144,7 @@ Then carry each over to the date the rule gives now, drop it, or ask. Rewriting 
 <Grid>
 <Feature label="Queries" title="Your database doesn't see payments">
 
-"Every payment in March" isn't a SQL query: the app picks the entries that can have one and expands them. **What to do:** filter by `start` and `until` columns first ([below](#scaling)); for reports over years of history, keep a materialized table rebuilt when a series changes.
+"Every payment in March" isn't a SQL query: the app picks the entries that can have one and expands them. **What to do:** filter by each series' `bounds()`, kept in two columns, first ([below](#scaling)); for reports over years of history, keep a materialized table rebuilt when a series changes.
 
 </Feature>
 <Feature label="Inputs" title="Due dates follow the calendar you pass in">
