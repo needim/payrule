@@ -53,7 +53,8 @@
 		"docs:dev": "pnpm --filter payrule-docs dev",
 		"docs:build": "pnpm --filter payrule-docs build",
 		"release:facts": "vp pack && node scripts/release/facts.ts",
-		"release:check": "node scripts/release/check.ts"
+		"release:check": "node scripts/release/check.ts",
+		"bench": "vp pack && node scripts/bench.ts"
 	},
 	"devDependencies": {
 		"@arethetypeswrong/core": "0.18.5",

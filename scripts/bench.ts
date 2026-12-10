@@ -1,0 +1,117 @@
+// Timings for the Design and trade-offs page: `pnpm bench` builds, then runs each case in
+// rounds against dist/ and prints the median time per call. Every result is consumed, so the
+// JIT can't drop the work; a warm-up round runs first. The numbers are for a rough order of
+// magnitude on one machine, not a comparison between machines.
+import type { Series } from "../src";
+
+// The build, loaded by path so type-checking doesn't need dist/ to exist.
+const { createEngine } = (await import(
+	new URL("../dist/index.js", import.meta.url).href
+)) as typeof import("../src");
+
+const engine = createEngine({
+	calendars: { default: { weekendDays: [6, 7] } },
+});
+
+let sink = 0;
+const consume = (value: unknown) => {
+	sink += Array.isArray(value) ? value.length : value ? 1 : 0;
+};
+
+/** Median microseconds per call over `rounds` rounds of a time budget each. */
+function measure(fn: () => unknown, rounds = 15, budgetMs = 60): number {
+	const perCall: number[] = [];
+	for (let round = -1; round < rounds; round++) {
+		let calls = 0;
+		const start = performance.now();
+		let now = start;
+		while (now - start < budgetMs) {
+			consume(fn());
+			calls++;
+			now = performance.now();
+		}
+		if (round >= 0) perCall.push(((now - start) * 1000) / calls);
+	}
+	perCall.sort((a, b) => a - b);
+	return perCall[Math.floor(perCall.length / 2)] ?? Number.NaN;
+}
+
+const salary: Series = {
+	start: "1990-01-01",
+	rule: { freq: "monthly", byDayType: "businessDay", bySetPos: [-1] },
+	payment: { roll: "following" },
+};
+const old = engine.compile(salary);
+const daily = engine.compile({ start: "1990-01-01", rule: { freq: "daily" } });
+
+// 36 years of monthly edits (one per occurrence) and a change every year.
+const heavy: Series = {
+	...salary,
+	exceptions: old
+		.between("1990-01-01", "2025-12-31")
+		.map((o, k) => ({ date: o.originalDate, patch: { amount: k } })),
+	changes: Array.from({ length: 35 }, (_, k) => ({
+		from: `${1991 + k}-01-01`,
+		patch: { amount: 1991 + k },
+	})),
+};
+const heavyCompiled = engine.compile(heavy);
+
+const day = (i: number) => String(1 + (i % 28)).padStart(2, "0");
+const raw = Array.from({ length: 10_000 }, (_, i) => ({
+	key: i,
+	series: { start: `2020-01-${day(i)}`, rule: { freq: "monthly" } } as Series,
+}));
+const compiled = raw.map(({ key, series }) => ({
+	key,
+	series: engine.compile(series),
+}));
+
+const cases: [string, () => unknown, number?][] = [
+	["Compile a simple series", () => engine.compile(salary)],
+	[
+		"One month of a monthly series started in 1990",
+		() => old.between("2026-03-01", "2026-03-31"),
+	],
+	[
+		"The same month in the year 2500",
+		() => old.between("2500-03-01", "2500-03-31"),
+	],
+	["next() from a date in 2026", () => old.next("2026-12-09")],
+	[
+		"One month of a daily series started in 1990",
+		() => daily.between("2026-03-01", "2026-03-31"),
+	],
+	[
+		`Compile a series with ${heavy.exceptions?.length} exceptions and ${heavy.changes?.length} changes`,
+		() => engine.compile(heavy),
+	],
+	[
+		"One month of that series",
+		() => heavyCompiled.between("2026-03-01", "2026-03-31"),
+	],
+	[
+		"One month of 10,000 compiled series, merged",
+		() => engine.between(compiled, "2026-03-01", "2026-03-31"),
+		7,
+	],
+	[
+		"The same, compiling all 10,000 in the call",
+		() => engine.between(raw, "2026-03-01", "2026-03-31"),
+		7,
+	],
+	[
+		"A whole year of 10,000 series",
+		() => engine.between(compiled, "2026-01-01", "2026-12-31"),
+		7,
+	],
+];
+
+console.log(`Node ${process.version}, ${process.platform} ${process.arch}\n`);
+for (const [label, fn, rounds] of cases) {
+	const us = measure(fn, rounds ?? 15, rounds ? 300 : 60);
+	const time =
+		us >= 1000 ? `${(us / 1000).toFixed(1)} ms` : `${us.toFixed(1)} µs`;
+	console.log(`${time.padStart(10)}  ${label}`);
+}
+if (sink < 0) console.log(sink);
