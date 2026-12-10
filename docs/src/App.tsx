@@ -1102,9 +1102,14 @@ export function App() {
 									</p>
 									<ul className="orphan-list">
 										{orphans.map((e) => {
-											const now = compiled.series
-												?.originals(e.date)
-												.next().value;
+											// The rule's dates on both sides: which one took its place is the
+											// user's call, so both are shown.
+											const before = compiled.series?.previousOriginal(e.date);
+											const after = compiled.series?.nextOriginal(e.date);
+											const around = [
+												before ? `before it ${formatDate(before)}` : "",
+												after ? `after it ${formatDate(after)}` : "",
+											].filter(Boolean);
 											return (
 												<li key={e.date}>
 													<span className="orphan-date">
@@ -1113,9 +1118,9 @@ export function App() {
 													<span className="orphan-what">
 														{describeException(e)}
 													</span>
-													{now && (
+													{around.length > 0 && (
 														<span className="orphan-now">
-															now {formatDate(now)}
+															now: {around.join(", ")}
 														</span>
 													)}
 												</li>

@@ -95,7 +95,7 @@ const payments = engine.between(
 - **Rules from iCalendar.** A subset of RFC 5545 `RRULE` (`freq`, `interval`, `byWeekday`, `byMonthDay`, `byMonth`, `bySetPos`, `count`, `until`), plus `skip` from RFC 7529 for month ends and a business-day filter.
 - **Edits keyed by date.** Exceptions name the date the rule gave an occurrence, like iCalendar's `RECURRENCE-ID`, so they stay attached to the right occurrence whatever the range, and "this and following" is a new segment of the series.
 - **Business days.** Named calendars with weekend days and holidays, and the standard conventions: following, preceding, modified following, modified preceding, with grace periods in calendar or business days.
-- **Edits as functions.** `engine.editOccurrence`, `editFollowing` and `endBefore` return a new series with "only this one", "this and following" or "cancel from here on" merged in; `orphans()` lists the edits a schedule change left without a date.
+- **Edits as functions.** `engine.editOccurrence`, `editFollowing`, `rescheduleFrom` and `endBefore` return a new series with "only this one", "this and following" or "cancel from here on" merged in; `orphans()` lists the edits a schedule change left without a date.
 - **Fast range queries.** Queries jump straight to the range instead of walking from the first occurrence; `next`, `previous` and `isOriginal` answer reminders and validation.
 - **Any date type, no dependencies.** ISO strings by default; adapters for Temporal, `Date`, or your own. The same input always gives the same output.
 

@@ -58,12 +58,13 @@ series = engine.editOccurrence(series, "2026-04-01", { moveTo: null }); // back 
 
 // This one and every later one
 series = engine.editFollowing(series, "2026-06-01", { patch: { amount: 1100 } });
+series = engine.rescheduleFrom(series, "2026-08-01", { freq: "monthly", byMonthDay: [5] });
 
 // Cancel this one and every later one
 series = engine.endBefore(series, "2026-10-01"); // September's is the last
 ```
 
-Every date here is an **original date**: the one the rule gave the occurrence. The sections below are what these functions write.
+Every date here is an **original date**: the one the rule gave the occurrence, `occurrence.originalDate`, not the `date` it was moved or shifted to. Pass the wrong one and the function throws, naming the one you meant. The sections below are what these functions write.
 
 ## Exceptions: only this one
 
@@ -101,21 +102,19 @@ const series: Series =
 
 A change applies to original dates from its `from` until the next change. Fields it leaves out (`rule`, `start`, `shift`, `payment`) carry over from the one before; `patch`es accumulate. A new `rule` is anchored at `start`, which defaults to `from`.
 
+"From April's payment on, on the 5th" takes some care: the 5th comes before the 15th, so a change that starts on 15 April would leave April without a payment. `rescheduleFrom` writes the change a person means: it starts on the new rule's day in that month, anchored on the occurrence it replaces. For a rule with a `count`, it also keeps what is left of the count, where a plain change with a `rule` starts counting again.
+
 ```ts twoslash
-import type { Series } from "payrule";
-const series: Series =
+import { createEngine, type Series } from "payrule";
+const engine = createEngine();
 // ---cut---
-{
-	start: "2026-01-15",
-	rule: { freq: "monthly" },
-	changes: [
-		{
-			from: "2026-04-15",
-			rule: { freq: "monthly", byMonthDay: [5] },
-			start: "2026-05-05",
-		},
-	],
-}
+let series: Series = { start: "2026-01-15", rule: { freq: "monthly" } };
+
+series = engine.rescheduleFrom(series, "2026-04-15", {
+	freq: "monthly",
+	byMonthDay: [5],
+});
+// changes: [{ from: "2026-04-05", rule: { freq: "monthly", byMonthDay: [5] }, start: "2026-04-15" }]
 ```
 
 <Example
@@ -124,9 +123,9 @@ const series: Series =
 		rule: { freq: "monthly" },
 		changes: [
 			{
-				from: "2026-04-15",
+				from: "2026-04-05",
 				rule: { freq: "monthly", byMonthDay: [5] },
-				start: "2026-05-05",
+				start: "2026-04-15",
 			},
 		],
 	}}

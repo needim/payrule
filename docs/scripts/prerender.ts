@@ -105,18 +105,87 @@ interface Doc {
 	markdown: string;
 }
 
-/** MDX to Markdown: no imports or exports, and live examples as their series. */
+// The timings the Design page draws as bars, read from the component that holds them.
+const timings = [
+	...readFileSync(join(docs, "src/site/Design.tsx"), "utf8").matchAll(
+		/label: "([^"]+)",\s*us: ([\d_.]+)/g,
+	),
+].map(([, label, us]) => {
+	const value = Number((us ?? "").replace(/_/g, ""));
+	return `| ${label} | ${value >= 1000 ? `~${value / 1000} ms` : `~${value} µs`} |`;
+});
+
+/** What each component of the pages says, as text: an agent reads this file, not the page. */
+const COMPONENT_TEXT: Record<string, string> = {
+	Install: "```bash\nnpm install payrule\n```",
+	Anatomy:
+		"| Field | Example | Meaning |\n| --- | --- | --- |\n| `originalDate` | Sun, 01 Feb 2026 | what the rule gives; edits are keyed by it |\n| `date` | Sun, 01 Feb 2026 | after moves and shifts: none here |\n| `dueDate` | Mon, 02 Feb 2026 | after the payment policy: Sunday rolls to the next business day |",
+	SyncChecklist:
+		"- **The holiday calendar: must match.** It's an input to every due date. Sync it as data, not baked into each app build, or two devices roll the same payment to different days.\n- **The PayRule version: must match.** Or versions whose release check found no moved dates.\n- **The clock: can differ.** \"Today\" never comes from PayRule. A device with a wrong clock shows the same dates; only your app's idea of overdue differs.",
+	Timings: `| Operation | Time |\n| --- | --- |\n${timings.join("\n")}\n\nMedian of repeated runs, Node 26 on an Apple-silicon laptop: a rough order of magnitude. Run it with \`pnpm bench\`.`,
+	OrphanedEdit:
+		"Example: paid on the 15th, with March marked paid and June set to 1,250 ahead of time. From April on the schedule moves to the 26th. March is before the change, so its edit stays. 15 June is no longer a date the rule gives, so June's edit is kept but applies to nothing, and 26 June comes out at the old amount.",
+	RowsVsRule:
+		"Rows ahead: 12 rows stored and growing; a raise from April rewrites 9 of them, and month 13 doesn't exist yet. PayRule: 1 rule and 3 edits stored, whatever the range; any month is computed when it's asked for.",
+	HoverOrTap: "hover",
+};
+
+/** A twoslash block as a reader can run it: its imports, then what the page shows. */
+function runnable(code: string): string {
+	const [hidden, shown] = code.includes("// ---cut---\n")
+		? (code.split("// ---cut---\n") as [string, string])
+		: ["", code];
+	const visible = (shown.split("// ---cut-after---")[0] ?? shown).trimEnd();
+	const imports = hidden
+		.split("\n")
+		.filter((line) => /^import .* from "payrule";$/.test(line))
+		// What the page shows may import again: one line per import is enough.
+		.filter((line) => !visible.includes(line));
+	return [...imports, ...(imports.length ? [""] : []), visible].join("\n");
+}
+
+/** MDX to Markdown: code with its imports, and every component as the text it stands for. */
 function toMarkdown(mdx: string): string {
-	return mdx
+	const blocks: string[] = [];
+	const text = mdx
 		.replace(/^export const meta = \{[\s\S]*?\n\};\n/m, "")
+		// Code first, kept aside so nothing below rewrites it.
+		.replace(
+			/```(\w+)[^\n]*\n([\s\S]*?)```/g,
+			(_, lang: string, code: string) => {
+				blocks.push(`\`\`\`${lang}\n${runnable(code)}\n\`\`\``);
+				return `@@code${blocks.length - 1}@@`;
+			},
+		)
 		.replace(/^(import|export) .*\n/gm, "")
 		.replace(
-			/<Example\s+series=\{([\s\S]*?)\}\s*(?:[\w]+=\{?[^/>]*\}?\s*)*\/>/g,
-			(_, series: string) =>
-				`Occurrences of this series (computed live on the site):\n\n\`\`\`ts\n${series.trim()}\n\`\`\``,
+			/<(?:Example|Household)\s[\s\S]*?\n\/>/g,
+			"(On the site, a table of this example's occurrences, computed live.)",
 		)
+		.replace(/<(\w+) \/>/g, (tag, name: string) => COMPONENT_TEXT[name] ?? tag)
+		.replace(/<Person name="(\w+)" \/>/g, "$1")
+		.replace(/<Term [^>]*>([\s\S]*?)<\/Term>/g, "$1")
+		.replace(/<strong>([\s\S]*?)<\/strong>/g, "**$1**")
+		.replace(/<HomeSection title="([^"]+)"[^\n]*>/g, "## $1")
+		.replace(/<Feature label="[^"]*" title="([^"]+)"[^>]*>/g, "**$1**")
+		.replace(/<Card href="([^"]+)" title="([^"]+)">/g, "**[$2]($1)**")
+		.replace(
+			/<Hero\s+title=\{<><span[^>]*>([^<]*)<\/span>([^<]*)<\/>\}\s+tail="([^"]*)"\s*>/g,
+			"$1$2 $3\n",
+		)
+		.replace(/<div className="lede">([\s\S]*?)<\/div>/g, "$1")
+		.replace(/\{" "\}/g, " ")
 		.replace(/<Callout[^>]*>\s*([\s\S]*?)\s*<\/Callout>/g, "> $1")
+		.replace(
+			/^\s*<\/?(?:Hero|HomeSection|Grid|Feature|Card|Steps)[^>]*>\s*$/gm,
+			"",
+		)
+		.replace(/\n{3,}/g, "\n\n")
 		.trim();
+	return text.replace(
+		/@@code(\d+)@@/g,
+		(_, k: string) => blocks[Number(k)] ?? "",
+	);
 }
 
 const content = join(docs, "content");

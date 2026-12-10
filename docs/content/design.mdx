@@ -185,6 +185,8 @@ where user_id = $1
 
 The margins are for payments that end up on another day than the rule's: a due date rolled before or past a weekend or holiday, or a payment moved by a few days. If your app lets people move a payment further, or uses a long grace period, widen them. Loading a few entries too many costs nothing: the query in step 3 decides what is in March.
 
+This filter is an optimisation with a limit: a payment whose date or due date was set by hand to a day far from the rule's (January's payment, due in March) is outside any margin. If your app allows that, either load all of the user's entries, which for a few hundred is as fast, or keep each exception's `moveTo` and `dueDate` in indexed columns and add the entries that have one in the range.
+
 **2. Compile each entry once and keep it.** `engine.compile` checks the series and prepares it. The result never changes, so keep it in memory and reuse it until the entry is edited. Keying it by the entry's id and a version number that goes up on every edit means an edited entry is compiled again and an unchanged one never is.
 
 **3. Ask for March in one call.** `engine.between` takes the entries, each with your own key (its id), and returns every payment in March as one list, sorted by date or due date, each one tagged with that key.
