@@ -232,6 +232,17 @@ export interface Engine<D> {
 	): Series<D, P>;
 }
 
+/** A value as text that is the same whatever order its fields were written in. */
+function canonical(value: unknown): string {
+	return JSON.stringify(value, (_, inner: unknown) =>
+		inner !== null && typeof inner === "object" && !Array.isArray(inner)
+			? Object.fromEntries(
+					Object.entries(inner).sort(([a], [b]) => (a < b ? -1 : 1)),
+				)
+			: inner,
+	);
+}
+
 const isCompiled = <D, P>(
 	series: Series<D, P> | Pick<CompiledSeries<D, P>, "between">,
 ): series is Pick<CompiledSeries<D, P>, "between"> =>
@@ -402,7 +413,7 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 				day(a.date) === day(b.date) &&
 				day(a.dueDate) === day(b.dueDate) &&
 				a.cancelled === b.cancelled &&
-				JSON.stringify(a.patch) === JSON.stringify(b.patch);
+				canonical(a.patch) === canonical(b.patch);
 			// By original date: in the range on either side, the other looked up wherever it is.
 			const removed: Any[] = [];
 			for (const [original, o] of olds) {

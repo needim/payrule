@@ -115,7 +115,7 @@ export function seriesIssues<D, P>(
 	const add = (path: string, code: IssueCode, message: string) => {
 		issues.push({ path, code, message });
 	};
-	if (series === null || typeof series !== "object") {
+	if (series === null || typeof series !== "object" || Array.isArray(series)) {
 		add("", "shape", "must be an object");
 		return issues;
 	}

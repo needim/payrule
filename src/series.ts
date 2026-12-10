@@ -265,7 +265,7 @@ export function compileSeries<D, P>(
 	const write =
 		writeDate ?? ((day: EpochDay): D => adapter.fromParts(fromEpochDay(day)));
 
-	if (series === null || typeof series !== "object")
+	if (series === null || typeof series !== "object" || Array.isArray(series))
 		fail("Invalid series: must be an object");
 
 	const calendarName = series.calendar ?? "default";
@@ -609,7 +609,8 @@ export function compileSeries<D, P>(
 		byDue: boolean,
 	): EpochDay | null => {
 		const segment = segmentAt(original);
-		if (!segment) return null;
+		// An exception for a date the rule doesn't give places nothing.
+		if (!segment || !isOriginalDay(original)) return null;
 		const date = exception.moveTo ?? original + segment.shift;
 		return byDue
 			? (exception.dueDate ?? dueDay(date, segment.policy, calendar))

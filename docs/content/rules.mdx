@@ -130,7 +130,7 @@ describeRule({ freq: "monthly", byDayType: "businessDay", bySetPos: [-1] });
 // "Monthly on the last business day"
 
 describeRule({ freq: "monthly" }, { start: "2026-01-31" });
-// "Monthly on the 31st (the last day in shorter months)"
+// "Monthly on the 31st (or the month's last day)"
 
 describeRule({ freq: "weekly", interval: 2, byWeekday: ["MO", "TH"], count: 10 });
 // "Every 2 weeks on Monday and Thursday, 10 times"
