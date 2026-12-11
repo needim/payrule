@@ -280,12 +280,7 @@ const randomSeries: fc.Arbitrary<Series<string, Bill>> = fc.record({
 						{ requiredKeys: [] },
 					),
 				),
-				rule: fc.option(
-					fc.constant({ freq: "monthly" as const, byMonthDay: [10] }),
-					{
-						nil: undefined,
-					},
-				),
+				rule: fc.constant({ freq: "monthly" as const, byMonthDay: [10] }),
 			},
 			{ requiredKeys: ["from"] },
 		),

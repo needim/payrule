@@ -4,6 +4,7 @@ import {
 	type Frequency,
 	type Rule,
 	validateRule,
+	type WeekdayCode,
 	type WeekdaySpec,
 } from "./rule";
 
@@ -46,8 +47,7 @@ const one = (value: string, part: string): number => {
  *
  * The result means what the RRULE means: without `SKIP`, a day a month doesn't have is left
  * out, so the rule gets `skip: "omit"` (PayRule's own default is `"backward"`). Parts PayRule
- * has no equivalent for (`BYYEARDAY`, `BYWEEKNO`, `BYHOUR`…, a week start other than Monday,
- * a frequency under a day) throw a `PayruleError` rather than being dropped.
+ * has no equivalent for (`BYYEARDAY`, `BYWEEKNO`, `BYHOUR`…, a frequency under a day) throw a `PayruleError` rather than being dropped.
  *
  * PayRule's rules are in days: an `UNTIL` with a time is read as its date. When the event's
  * own time of day is later than that time, the last day is one too many; pass the date the
@@ -119,10 +119,8 @@ export function parseRRule(text: string): Rule<string> {
 					fail(`RRULE calendar ${value} is not supported: only GREGORIAN`);
 				break;
 			case "WKST":
-				if (value !== "MO")
-					fail(
-						`RRULE week start ${value} is not supported: weeks start on Monday`,
-					);
+				// Monday is the default; written only when it isn't.
+				if (value !== "MO") rule.weekStart = value as WeekdayCode;
 				break;
 			default:
 				fail(`RRULE part ${name} is not supported`);
@@ -192,6 +190,10 @@ export function formatRRule(rule: Rule<string>): string {
 		["BYSETPOS", list(rule.bySetPos)],
 		["COUNT", rule.count],
 		["UNTIL", until && `${until[1]}${until[2]}${until[3]}`],
+		[
+			"WKST",
+			rule.weekStart != null && rule.weekStart !== "MO" ? rule.weekStart : null,
+		],
 		["SKIP", skip === "omit" ? null : skip.toUpperCase()],
 	];
 	return parts

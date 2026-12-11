@@ -423,8 +423,8 @@ describe("RRULE", () => {
 			],
 			["FREQ=WEEKLY;BYYEARDAY=1", "RRULE part BYYEARDAY is not supported"],
 			[
-				"FREQ=WEEKLY;WKST=SU",
-				"RRULE week start SU is not supported: weeks start on Monday",
+				"FREQ=WEEKLY;WKST=XX",
+				'Invalid RRULE: weekStart must be a weekday code (MO … SU), got "XX"',
 			],
 			[
 				"FREQ=MONTHLY;RSCALE=HEBREW",

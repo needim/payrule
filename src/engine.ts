@@ -19,7 +19,7 @@ import {
 } from "./edits";
 import { PayruleError } from "./errors";
 import { validateHolidayRule } from "./holidays";
-import type { Rule } from "./rule";
+import { type Rule, weekStartOf } from "./rule";
 import { issueTexts, type SeriesIssue, seriesIssues } from "./validate";
 import {
 	COLLECT,
@@ -1096,7 +1096,7 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 			const { year, month } = fromEpochDay(day);
 			const period = {
 				daily: day,
-				weekly: startOfWeek(day),
+				weekly: startOfWeek(day, weekStartOf(rule as Rule<unknown>)),
 				monthly: toEpochDay(year, month, 1),
 				yearly: toEpochDay(year, 1, 1),
 			}[rule.freq];

@@ -84,9 +84,12 @@ export function dayOfWeek(epochDay: EpochDay): number {
 	return (((epochDay % 7) + 10) % 7) + 1;
 }
 
-/** Epoch day of the Monday that starts the ISO week containing `epochDay`. */
-export function startOfWeek(epochDay: EpochDay): EpochDay {
-	return epochDay - dayOfWeek(epochDay) + 1;
+/**
+ * Epoch day of the first day of the week containing `epochDay`, for weeks that start on ISO
+ * weekday `weekStart` (Monday, as in ISO 8601, unless given).
+ */
+export function startOfWeek(epochDay: EpochDay, weekStart = 1): EpochDay {
+	return epochDay - ((dayOfWeek(epochDay) - weekStart + 7) % 7);
 }
 
 /** The year and month that come `months` months after the given one. */
