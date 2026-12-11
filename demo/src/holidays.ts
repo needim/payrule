@@ -1,4 +1,9 @@
-/** Turkish public holidays, 2025–2027 (religious holidays per the official calendar). */
+import type { HolidayRule } from "payrule";
+
+/**
+ * Turkish public holidays: the fixed ones every year, the religious ones (which follow the lunar
+ * calendar) for 2025–2027, per the official calendar.
+ */
 const fixed = [
 	["01-01", "Yılbaşı", "New Year's Day"],
 	["04-23", "Ulusal Egemenlik ve Çocuk Bayramı", "National Sovereignty Day"],
@@ -35,6 +40,21 @@ const sacrifice = [
 	"2027-05-18",
 	"2027-05-19",
 ];
+
+/** The fixed holidays, by rule: the engine finds them for any year. */
+export const HOLIDAY_RULES: readonly HolidayRule[] = fixed.map(([day]) => {
+	const [month, date] = day.split("-").map(Number) as [number, number];
+	// Democracy Day has been a public holiday since 2017.
+	return day === "07-15"
+		? { month, day: date, fromYear: 2017 }
+		: { month, day: date };
+});
+
+/** The religious holidays, for the years they are listed. */
+export const MOVING_HOLIDAYS: readonly string[] = [...ramadan, ...sacrifice];
+
+/** The days the religious holidays are known for: a due date past them may still move. */
+export const HOLIDAYS_KNOWN = { from: "2025-01-01", to: "2027-12-31" } as const;
 
 export interface Holiday {
 	tr: string;

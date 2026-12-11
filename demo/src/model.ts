@@ -3,6 +3,7 @@
 // of the engine's own (`editOccurrence`, `editFollowing`, `rescheduleFrom`, `endBefore`,
 // `moveException`), which return the series to store.
 import {
+	type CompiledSeries,
 	createEngine,
 	type Engine,
 	type Occurrence,
@@ -11,7 +12,7 @@ import {
 	type Series,
 } from "payrule";
 import { addDays, addMonths, monthEnd, monthStart } from "./dates.ts";
-import { HOLIDAYS } from "./holidays.ts";
+import { HOLIDAY_RULES, HOLIDAYS_KNOWN, MOVING_HOLIDAYS } from "./holidays.ts";
 
 export type Kind = "income" | "expense";
 
@@ -73,10 +74,22 @@ export type Scope = "one" | "following";
 
 const CALENDAR = "tr";
 
-/** One engine for the whole app: ISO dates, and the calendar every series names. */
+/**
+ * One engine for the whole app: ISO dates, and the calendar every series names. The fixed
+ * holidays come back every year by rule; the religious ones follow the lunar calendar and are
+ * listed for the years they are announced, so `covers` says which due dates may still move.
+ */
 export const makeEngine = (holidays: boolean): Engine<string> =>
 	createEngine({
-		calendars: { [CALENDAR]: { holidays: holidays ? HOLIDAYS.keys() : [] } },
+		calendars: {
+			[CALENDAR]: holidays
+				? {
+						holidayRules: HOLIDAY_RULES,
+						holidays: MOVING_HOLIDAYS,
+						covers: HOLIDAYS_KNOWN,
+					}
+				: {},
+		},
 	});
 
 /** A business-day rule already lands on a business day, so rolling has nothing to do. */
@@ -230,15 +243,19 @@ export interface Installment {
 	total: number | null;
 }
 
-interface Counted {
-	numbers: Map<string, number>;
-	rest: Iterator<string>;
-	last: string | null;
-	total: number | null;
-}
-
-// Original dates are counted once per series and calendar: both are replaced, never changed.
-const counted = new WeakMap<Engine<string>, WeakMap<EntrySeries, Counted>>();
+// Compiled once per series and engine: both are replaced, never changed, and a compiled series
+// keeps what `ordinal` and `size` have counted.
+const compiledCache = new WeakMap<
+	Engine<string>,
+	WeakMap<EntrySeries, CompiledSeries<string, Patch>>
+>();
+const compiledOf = (engine: Engine<string>, series: EntrySeries) => {
+	let bySeries = compiledCache.get(engine);
+	if (!bySeries) compiledCache.set(engine, (bySeries = new WeakMap()));
+	let compiled = bySeries.get(series);
+	if (!compiled) bySeries.set(series, (compiled = engine.compile(series)));
+	return compiled;
+};
 
 /**
  * The number of an occurrence among its series' original dates (cancelled ones keep theirs),
@@ -249,36 +266,18 @@ export function installment(
 	entry: Entry,
 	originalDate: string,
 ): Installment | null {
-	let bySeries = counted.get(engine);
-	if (!bySeries) counted.set(engine, (bySeries = new WeakMap()));
-	let count = bySeries.get(entry.series);
-	if (!count) {
-		const compiled = engine.compile(entry.series);
-		count = {
-			numbers: new Map(),
-			rest: compiled.originals(),
-			last: null,
-			total: null,
-		};
-		bySeries.set(entry.series, count);
-		// A series with an end is counted whole; an endless one only as far as it is asked.
-		if (compiled.bounds().to !== null) {
-			for (const date of { [Symbol.iterator]: () => count!.rest })
-				count.numbers.set(date, count.numbers.size + 1);
-			count.total = count.numbers.size;
-		}
-	}
-	while (count.total === null && (count.last ?? "") < originalDate) {
-		const next = count.rest.next();
-		if (next.done) break;
-		count.last = next.value;
-		count.numbers.set(next.value, count.numbers.size + 1);
-	}
-	const number = count.numbers.get(originalDate);
-	return number === undefined || count.total === 1
-		? null
-		: { number, total: count.total };
+	const compiled = compiledOf(engine, entry.series);
+	const number = compiled.ordinal(originalDate);
+	const total = compiled.size();
+	return number === null || total === 1 ? null : { number, total };
 }
+
+/** Whether an occurrence's due date may still move once next years' holidays are announced. */
+export const provisional = (
+	engine: Engine<string>,
+	entry: Entry,
+	originalDate: string,
+): boolean => compiledOf(engine, entry.series).provisional(originalDate);
 
 /**
  * An occurrence with the `each` before and after it in its series, in order. The list is

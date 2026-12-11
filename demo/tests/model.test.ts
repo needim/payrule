@@ -15,6 +15,7 @@ import {
 	moveOccurrence,
 	overdueBefore,
 	previewUpdate,
+	provisional,
 	resetOccurrence,
 	totals,
 	updateEntry,
@@ -108,6 +109,28 @@ describe("reading", () => {
 			["2027-01", 1000, 2000],
 			["2027-02", 1000, 3000],
 		]);
+	});
+});
+
+describe("holidays", () => {
+	test("fixed holidays come back every year; due dates past the religious ones may move", () => {
+		const salary = createEntry("salary", {
+			...rent,
+			kind: "income",
+			start: "2026-01-01",
+			plan: { repeat: "lastBusinessDay", roll: "none", count: null },
+		});
+		// Republic Day, 29 October 2027, is a Friday: the month's last business day is the 28th.
+		// The rule finds it in any year, past the listed ones too.
+		const october = (year: number) =>
+			monthRows(engine, [salary], `${year}-10`, today).map(
+				(row) => row.occurrence.date,
+			);
+		expect(october(2027)).toEqual(["2027-10-28"]);
+		expect(october(2031)).toEqual(["2031-10-31"]);
+		expect(provisional(engine, salary, "2027-12-31")).toBe(false);
+		expect(provisional(engine, salary, "2028-01-31")).toBe(true);
+		expect(provisional(makeEngine(false), salary, "2028-01-31")).toBe(false);
 	});
 });
 

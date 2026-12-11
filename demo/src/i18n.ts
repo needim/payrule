@@ -52,6 +52,8 @@ const en = {
 	date: "Date",
 	dueDate: "Due",
 	ruleDate: "Rule's date",
+	provisional:
+		"That year's holidays aren't announced yet, so this due date may still move.",
 	status: "Status",
 	schedule: "Schedule",
 	once: "One time",
@@ -185,6 +187,8 @@ const tr: Strings = {
 	date: "Tarih",
 	dueDate: "Vade",
 	ruleDate: "Kuralın günü",
+	provisional:
+		"O yılın bayram tarihleri henüz açıklanmadı; vade tarihi değişebilir.",
 	status: "Durum",
 	schedule: "Tekrar",
 	once: "Tek seferlik",

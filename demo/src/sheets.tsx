@@ -42,6 +42,7 @@ import {
 	draftOf,
 	type Entry,
 	installment,
+	provisional,
 	type Kind,
 	makeEngine,
 	markPaid,
@@ -434,7 +435,11 @@ function OccurrenceView({
 
 			{recurring && <Around row={row} />}
 
-			<Group>
+			<Group
+				note={
+					!cancelled && provisional(engine, entry, date) ? t.provisional : null
+				}
+			>
 				<Fact label={t.dueDate}>{f.fullDay(occurrence.dueDate)}</Fact>
 				{occurrence.date !== occurrence.dueDate && (
 					<Fact label={t.date}>{f.fullDay(occurrence.date)}</Fact>
