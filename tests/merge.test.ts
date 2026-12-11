@@ -440,3 +440,13 @@ describe("deferOccurrence and stored edits", () => {
 		);
 	});
 });
+
+it("compact drops a change that says nothing", () => {
+	expect(
+		engine.compact({
+			start: "2026-01-01",
+			rule: { freq: "monthly" },
+			changes: [{ from: "2026-02-01" }],
+		}),
+	).toEqual({ start: "2026-01-01", rule: { freq: "monthly" } });
+});

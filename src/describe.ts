@@ -66,12 +66,14 @@ export type RuleDays =
 	/**
 	 * Weekdays, each with its position (`nth`, 0 for every one): "Monday and Thursday", "the
 	 * first Monday and the last Friday". `ofYear` is set when the positions count within the
-	 * year.
+	 * year. `dayType` is a condition on positioned ones: "the first Friday, when it is a
+	 * business day" (a month whose first Friday is a holiday has none).
 	 */
 	| {
 			type: "weekdays";
 			weekdays: readonly { day: WeekdayCode; nth: number }[];
 			ofYear: boolean;
+			dayType: NonNullable<Rule["byDayType"]> | null;
 	  };
 
 /**
@@ -215,7 +217,15 @@ export function describeRule(
 	// Days of the month are of a month: over a year they are listed, and the positions pick
 	// from the list ("the 31st of every month …, the first of these each year").
 	const listed = within === "year" && monthDays.length > 0;
-	if (dayType) {
+	if (dayType && weekdays.some((w) => w.nth) && !monthDays.length) {
+		// The weekday's position picks the day, and the kind of day is a condition on it.
+		days = {
+			type: "weekdays",
+			weekdays,
+			ofYear: yearly && !months.length,
+			dayType,
+		};
+	} else if (dayType) {
 		if (positions.length && within && !single && !listed)
 			days = {
 				type: "nth",
@@ -257,7 +267,12 @@ export function describeRule(
 						of: within,
 					}
 				: // A positioned weekday counts within the year when no months are named.
-					{ type: "weekdays", weekdays, ofYear: yearly && !months.length };
+					{
+						type: "weekdays",
+						weekdays,
+						ofYear: yearly && !months.length,
+						dayType: null,
+					};
 	} else if (dayNumbers.length) {
 		days = {
 			type: "monthDays",
@@ -270,7 +285,12 @@ export function describeRule(
 		const day = WEEKDAY_CODES[
 			dayOfWeek(toEpochDay(start.year, start.month, start.day)) - 1
 		] as WeekdayCode;
-		days = { type: "weekdays", weekdays: [{ day, nth: 0 }], ofYear: false };
+		days = {
+			type: "weekdays",
+			weekdays: [{ day, nth: 0 }],
+			ofYear: false,
+			dayType: null,
+		};
 	}
 
 	// A day some of the rule's months don't have, and what happens then. The months the day is
@@ -312,8 +332,13 @@ export function describeRule(
 		days,
 		missing: [...missing],
 		// Positions no phrase above could say: which of the days listed, in each period.
+		// Of one day, the first or the last is that day; any other position is none, and is
+		// said, rather than a sentence that names a day the rule never gives.
 		pick:
-			positions.length && days && days.type !== "nth" && !single
+			positions.length &&
+			days &&
+			days.type !== "nth" &&
+			!(single && positions.some((p) => Math.abs(p) === 1))
 				? {
 						positions,
 						per: rule.setPosScope === "month" ? "month" : UNITS[freq],

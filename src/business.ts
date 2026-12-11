@@ -234,6 +234,13 @@ export function dueWindow(
 	return { first, last };
 }
 
+/** Whether two days are in the same month of the same year. */
+function sameMonth(a: EpochDay, b: EpochDay): boolean {
+	const x = fromEpochDay(a);
+	const y = fromEpochDay(b);
+	return x.year === y.year && x.month === y.month;
+}
+
 export function dueDay(
 	day: EpochDay,
 	policy: PaymentPolicy,
@@ -253,15 +260,11 @@ export function dueDay(
 			return step(result, -1, calendar);
 		case "modifiedFollowing": {
 			const next = step(result, 1, calendar);
-			return fromEpochDay(next).month === fromEpochDay(result).month
-				? next
-				: step(result, -1, calendar);
+			return sameMonth(next, result) ? next : step(result, -1, calendar);
 		}
 		case "modifiedPreceding": {
 			const previous = step(result, -1, calendar);
-			return fromEpochDay(previous).month === fromEpochDay(result).month
-				? previous
-				: step(result, 1, calendar);
+			return sameMonth(previous, result) ? previous : step(result, 1, calendar);
 		}
 		default:
 			// "none": the date stays, business day or not.

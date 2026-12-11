@@ -151,7 +151,9 @@ function on(
 		...days.weekdays
 			.filter((w) => !w.nth)
 			.map((w) => `every ${WEEKDAYS[w.day]}`),
-	])}${days.ofYear ? " of the year" : ofMonth}`;
+	])}${days.ofYear ? " of the year" : ofMonth}${
+		days.dayType ? `, when it is a ${DAY_TYPES[days.dayType]}` : ""
+	}`;
 }
 
 /** "December 31, 2026" for an ISO date; anything else as written. */

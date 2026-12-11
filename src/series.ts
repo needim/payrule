@@ -254,6 +254,23 @@ interface CompiledException<P> {
 	readonly patch: P | undefined;
 }
 
+/**
+ * A copy of a patch's plain objects and arrays, all the way down, frozen: what a compiled
+ * series keeps, so changing the input afterwards, or a patch it returned, changes nothing.
+ * Other values (a `Date`, a `Map`, a class instance) are kept as they are.
+ */
+function frozenCopy<T>(value: T): T {
+	if (Array.isArray(value)) return Object.freeze(value.map(frozenCopy)) as T;
+	if (value === null || typeof value !== "object") return value;
+	const prototype: unknown = Object.getPrototypeOf(value);
+	if (prototype !== Object.prototype && prototype !== null) return value;
+	return Object.freeze(
+		Object.fromEntries(
+			Object.entries(value).map(([key, inner]) => [key, frozenCopy(inner)]),
+		),
+	) as T;
+}
+
 /** Copies the set fields of `patch` over `base`; `undefined` means "not set". */
 export function mergePatch<P>(
 	base: P | undefined,
@@ -268,9 +285,10 @@ export function mergePatch<P>(
 }
 
 /**
- * An endless walk gives up on a rule after this long without a date: 400 years, the cycle of
- * the Gregorian calendar, in days. A walk with an end runs to its end instead, so a range gives
- * the same dates wherever it starts.
+ * An endless walk gives up on a rule after this long without a date, times its interval: 400
+ * years, the cycle of the Gregorian calendar, in days. A rule's dates repeat within that many
+ * of its periods, so one that has gone this long without a date has none to come. A walk with
+ * an end runs to its end instead, so a range gives the same dates wherever it starts.
  */
 const QUIET_DAYS = 146_097;
 /** How far `next`/`previous` look, in days. */
@@ -431,7 +449,7 @@ export function compileSeries<D, P>(
 		}
 		checkPatch(change.patch, `${field}.patch`);
 		if (change.patch != null)
-			patch = Object.freeze(mergePatch(patch, change.patch)) as P;
+			patch = Object.freeze(mergePatch(patch, frozenCopy(change.patch))) as P;
 		push(from, `${field}.rule`);
 	}
 
@@ -469,7 +487,7 @@ export function compileSeries<D, P>(
 			if (periodStart > end) return;
 			if (
 				end === Number.POSITIVE_INFINITY &&
-				periodStart - quietSince > QUIET_DAYS
+				periodStart - quietSince > QUIET_DAYS * compiled.step
 			)
 				return;
 			// Each generator has its own array, so resuming another can't overwrite it.
@@ -539,7 +557,9 @@ export function compileSeries<D, P>(
 						: (earlier?.dueDate ?? null),
 				patch:
 					exception.patch != null
-						? (Object.freeze(mergePatch(earlier?.patch, exception.patch)) as P)
+						? (Object.freeze(
+								mergePatch(earlier?.patch, frozenCopy(exception.patch)),
+							) as P)
 						: earlier?.patch,
 			});
 		},

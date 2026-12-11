@@ -1355,6 +1355,7 @@ describe("describeRule", () => {
 					type: "weekdays",
 					weekdays: [{ day: "TH", nth: 0 }],
 					ofYear: false,
+					dayType: null,
 				},
 				missing: [],
 				pick: null,

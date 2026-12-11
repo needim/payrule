@@ -173,7 +173,11 @@ function on(
 				`${list(ordered(nths).map(position))} ${WEEKDAYS[day]} günü`,
 		),
 		...days.weekdays.filter((w) => !w.nth).map((w) => `her ${WEEKDAYS[w.day]}`),
-	])}`;
+	])}${
+		days.dayType
+			? `, ${kind({ dayType: days.dayType, weekdays: [] })}ne denk gelirse`
+			: ""
+	}`;
 }
 
 /** "31 Aralık 2026" for an ISO date; anything else as written. */

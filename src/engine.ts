@@ -405,14 +405,19 @@ const DATE_FIELDS = new Set([
 	"from",
 ]);
 
-/** A value as text that is the same whatever order its fields were written in. */
+/**
+ * A value as text that is the same whatever order its fields were written in. A `bigint` (an
+ * amount in minor units) is written with its type, so it is never equal to a number or a string.
+ */
 function canonical(value: unknown): string {
 	return JSON.stringify(value, (_, inner: unknown) =>
-		inner !== null && typeof inner === "object" && !Array.isArray(inner)
-			? Object.fromEntries(
-					Object.entries(inner).sort(([a], [b]) => (a < b ? -1 : 1)),
-				)
-			: inner,
+		typeof inner === "bigint"
+			? { bigint: inner.toString() }
+			: inner !== null && typeof inner === "object" && !Array.isArray(inner)
+				? Object.fromEntries(
+						Object.entries(inner).sort(([a], [b]) => (a < b ? -1 : 1)),
+					)
+				: inner,
 	);
 }
 
@@ -1241,13 +1246,21 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 					change.rule !== undefined && toDay(change.from, "from") > day,
 			);
 			const pushed = new Map<object, EpochDay>();
+			// A pushed rule that ends by date ends on the last of the occurrences it holds, so
+			// that moving it doesn't end it before it starts.
+			const untils = new Map<object, EpochDay>();
 			for (const [i, change] of later.entries()) {
 				if (toDay(change.from, "from") > reach) break;
 				const start = reach + 1;
 				pushed.set(change, start);
 				const after = later[i + 1];
-				if (after === undefined || change.rule == null) continue;
-				const end = toDay(after.from, "from");
+				if (change.rule == null) continue;
+				const ends = change.rule.until != null;
+				if (after === undefined && !ends) continue;
+				const end =
+					after === undefined
+						? Number.POSITIVE_INFINITY
+						: toDay(after.from, "from");
 				let held = 0;
 				for (const original of compiled.originals(change.from)) {
 					if (toDay(original, "date") >= end) break;
@@ -1260,19 +1273,30 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 					changes: [
 						{
 							from: date,
-							rule: { ...change.rule, count: null },
+							rule: { ...change.rule, count: null, until: null },
 							start: change.start ?? change.from,
 						},
 					],
 				});
-				reach = kth(moved, date, held, reach);
+				const last = kth(moved, date, held, start - 1);
+				if (ends) untils.set(change, last);
+				reach = Math.max(reach, last);
 			}
 			const stepped = changes.map((change) => {
 				const at = toDay(change.from, "from");
 				const start = pushed.get(change);
+				const until = untils.get(change);
 				if (start !== undefined)
 					return {
 						...change,
+						...(until === undefined
+							? {}
+							: {
+									rule: {
+										...(change.rule as Rule<D>),
+										until: adapter.fromParts(fromEpochDay(until)),
+									},
+								}),
 						from: adapter.fromParts(fromEpochDay(start)),
 						// Anchored where it was, so its phase holds.
 						...(change.rule === null

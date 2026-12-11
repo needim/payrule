@@ -177,6 +177,17 @@ export function formatRRule(rule: Rule<string>): string {
 		fail(`Invalid until: ${rule.until}`);
 	const list = (values: readonly (string | number)[] | null | undefined) =>
 		values?.length ? values.join(",") : null;
+	// RRULE allows BYSETPOS only beside another BY part. Without one, a period has a single
+	// day (the start's), which the first or the last position picks and any other doesn't.
+	const alone =
+		!rule.byWeekday?.length &&
+		!rule.byMonthDay?.length &&
+		!rule.byMonth?.length &&
+		Boolean(rule.bySetPos?.length);
+	if (alone && !rule.bySetPos?.some((p) => Math.abs(p) === 1))
+		fail(
+			"bySetPos picks from one day here, so the rule gives no dates; RRULE has no form for that",
+		);
 	const parts: [string, string | number | null | undefined][] = [
 		["RSCALE", skip === "omit" ? null : "GREGORIAN"],
 		["FREQ", rule.freq.toUpperCase()],
@@ -187,7 +198,7 @@ export function formatRRule(rule: Rule<string>): string {
 		["BYMONTH", list(rule.byMonth)],
 		["BYMONTHDAY", list(rule.byMonthDay)],
 		["BYDAY", list(rule.byWeekday)],
-		["BYSETPOS", list(rule.bySetPos)],
+		["BYSETPOS", alone ? null : list(rule.bySetPos)],
 		["COUNT", rule.count],
 		["UNTIL", until && `${until[1]}${until[2]}${until[3]}`],
 		[

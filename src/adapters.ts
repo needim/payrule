@@ -156,6 +156,12 @@ export const localDateAdapter: DateAdapter<Date> = {
 		const date = new Date(2000, month - 1, day, 12);
 		date.setFullYear(year);
 		date.setHours(0, 0, 0, 0);
+		// A day the time zone skipped (Samoa went from 29 to 31 December 2011) has no local
+		// midnight: the Date lands on another day, which would be a wrong date in silence.
+		if (date.getDate() !== day || date.getMonth() !== month - 1)
+			throw new PayruleError(
+				`${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")} doesn't exist in this time zone (its clocks skipped the day); use utcDateAdapter or ISO dates`,
+			);
 		return date;
 	},
 };
