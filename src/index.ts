@@ -47,7 +47,7 @@ export {
 } from "./ics";
 export { enLocale } from "./locales/en";
 export { trLocale } from "./locales/tr";
-export { parseRuleText } from "./parse-text";
+export { parseRuleText } from "./words";
 export { formatRRule, parseRRule } from "./rrule";
 export type { IssueCode, SeriesIssue } from "./validate";
 export {

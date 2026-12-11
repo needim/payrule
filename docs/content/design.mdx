@@ -104,7 +104,7 @@ A common plan for several devices: generate twelve months locally, extend the wi
 
 ### Keys that need no coordination
 
-An exception's key, entry id plus original date, is the same on every device without asking anyone. Two devices editing different payments never conflict; two editing the same payment conflict on one small record, which last-write-wins or a field merge settles. Store exceptions as their own rows and assemble `exceptions` when you compile; [`mergeException`](/editing#making-an-edit) turns an edit into the one row to insert, update or delete.
+An exception's key, entry id plus original date, is the same on every device without asking anyone. Two devices editing different payments never conflict; two editing the same payment conflict on one small record, which last-write-wins or a field merge settles ([`engine.merge`](/editing#two-versions-of-one-series) does that merge for a whole series). Store exceptions as their own rows and assemble `exceptions` when you compile; [`mergeException`](/editing#making-an-edit) turns an edit into the one row to insert, update or delete.
 
 A stale device shows exactly what its records say, and catches up the moment they sync. An edit made offline stays on its payment, because it names the payment's date, not a row.
 

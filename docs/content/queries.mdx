@@ -35,6 +35,9 @@ const series = engine.compile(definition); // validate once, query many times
 | Every payment **due** in a range | `series.between(from, to, { by: "dueDate" })` |
 | The next payment, or the next one due | `series.next(date)`, `series.next(date, { by: "dueDate" })` |
 | The next few payments | `series.upcoming(date, 5)` |
+| The next few payments of many series | `engine.upcoming([{ key, series }, …], date, 5)` |
+| "Payment 5 of 12" | `series.ordinal(originalDate)`, `series.size()` |
+| Whether a due date may still move | `series.provisional(originalDate)` ([business days](/business-days#how-far-the-holidays-are-known)) |
 | One payment, by the date your edits use | `series.occurrence(originalDate)` |
 | Whether the rule gives a date | `series.isOriginal(date)` |
 | The range the series can touch, for a database | `series.bounds()` |
@@ -157,9 +160,38 @@ series.bounds(); // the first and last day any date or due date can fall on
 
 No date or due date of the series falls outside `bounds()`; `to` is `null` for a series without an end. Kept in two columns, they let a database [select the entries that can have a payment in a month](/design#showing-one-month-of-a-user-s-entries) before you expand them.
 
+## Installments
+
+`ordinal` numbers the rule's dates from 1, cancelled and moved ones keeping their place, and `size` says how many there are (`null` without an end):
+
+```ts twoslash
+import { createEngine } from "payrule";
+const engine = createEngine();
+// ---cut---
+const loan = engine.compile({ start: "2026-01-15", rule: { freq: "monthly", count: 12 } });
+loan.ordinal("2026-05-15"); // 5
+loan.size(); // 12
+```
+
+A compiled series remembers what it has counted: keep it while the series doesn't change, and numbering a list of payments costs one walk from the start.
+
 ## Many series
 
-`engine.between` takes many series, each with your key, and merges their occurrences by date, for a ledger, a calendar or a cash flow. See [Getting started](/getting-started#many-entries-at-once).
+`engine.between` takes many series, each with your key, and merges their occurrences by date, for a ledger, a calendar or a cash flow. See [Getting started](/getting-started#many-entries-at-once). `engine.upcoming` does the same for "the next five payments", whoever they are for:
+
+```ts twoslash
+import { createEngine } from "payrule";
+const engine = createEngine();
+// ---cut---
+engine.upcoming(
+	[
+		{ key: "rent", series: { start: "2026-01-01", rule: { freq: "monthly" } } },
+		{ key: "gym", series: { start: "2026-01-10", rule: { freq: "monthly" } } },
+	],
+	"2026-03-05",
+	3,
+); // gym on 10 March, rent on 1 April, gym on 10 April
+```
 
 ## Calendar files
 
@@ -198,6 +230,21 @@ Which occurrences go in is up to `between`: the range, `by`, `includeCancelled`.
 Every event's `UID` is `<key>-<original date>@<domain>`. No edit changes an original date, so a moved or rolled payment updates its event instead of adding a second one. Calendar apps can match a `UID` across calendars, so in a feed per user, put the user in the key (`"u42:rent"`).
 
 A downloaded file is a copy: it doesn't see later edits. To keep a calendar current, serve the file at a URL the calendar subscribes to (`webcal://…`, `Content-Type: text/calendar`), made on each request for the months ahead.
+
+### Importing one
+
+`parseICS` goes the other way: each event of a file (a calendar app's export, a bank's) becomes a series to store. `RRULE` is its rule, `EXDATE` cancels dates, and an edited occurrence (an event with a `RECURRENCE-ID`) is cancelled or moved:
+
+```ts twoslash
+import { parseICS } from "payrule";
+declare const file: string;
+// ---cut---
+for (const { uid, summary, series } of parseICS(file)) {
+	// series: { start, rule?, exceptions? }, ready for engine.compile
+}
+```
+
+Dates with a time are read as the day written, in the time zone they are written in. `RDATE`, which adds dates no rule gives, throws, as do the `RRULE` parts PayRule has no equivalent for: an import that can't keep a schedule's meaning says so instead of changing it.
 
 ## Errors
 

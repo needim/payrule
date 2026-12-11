@@ -24,6 +24,7 @@ export const meta = {
 | Last business day                      | `{ freq: "monthly", byDayType: "businessDay", bySetPos: [-1] }`                                   |
 | First weekday (ignoring holidays)      | `{ freq: "monthly", byDayType: "weekday", bySetPos: [1] }`                                        |
 | Every other Monday and Thursday        | `{ freq: "weekly", interval: 2, byWeekday: ["MO", "TH"] }`                                        |
+| Every other Sunday and Tuesday, weeks from Sunday | `{ freq: "weekly", interval: 2, byWeekday: ["SU", "TU"], weekStart: "SU" }`            |
 | Quarterly                              | `{ freq: "monthly", interval: 3 }`                                                                |
 | March and September, on the start day  | `{ freq: "yearly", byMonth: [3, 9] }`                                                             |
 | Last weekday of March and of September | `{ freq: "yearly", byMonth: [3, 9], byDayType: "weekday", bySetPos: [-1], setPosScope: "month" }` |
@@ -134,6 +135,28 @@ describeRule({ freq: "monthly", byDayType: "businessDay", bySetPos: [-1] }, { lo
 describeRule({ freq: "weekly", interval: 2, byWeekday: ["MO", "TH"], count: 10 }, { locale: trLocale });
 // "2 haftada bir pazartesi ve perşembe günleri, 10 kez"
 ```
+
+### From words
+
+`parseRuleText` goes the other way, for a "repeats" field a person types into: it reads what `describeRule` writes, and the usual ways of saying the same, in English or (with `language: "tr"`) Turkish.
+
+```ts twoslash
+import { parseRuleText } from "payrule";
+// ---cut---
+parseRuleText("the last business day of each month");
+// { freq: "monthly", byDayType: "businessDay", bySetPos: [-1] }
+
+parseRuleText("every other week on Friday");
+// { freq: "weekly", interval: 2, byWeekday: ["FR"] }
+
+parseRuleText("her ayın 15'inde", { language: "tr" });
+// { freq: "monthly", byMonthDay: [15] }
+
+parseRuleText("every month except July");
+// null
+```
+
+Every word has to mean something in the rule. A text it can read only part of gives `null`, not a rule without that part: "every month except July" read as "every month" would be a wrong payment in July. Show what was understood (`describeRule` on the result) before saving it.
 
 ### Adding a language
 
@@ -280,7 +303,7 @@ Both keep the **meaning**, not just the fields, so a rule gives the same dates o
 
 | Direction | Not supported |
 | --- | --- |
-| Reading | `BYYEARDAY`, `BYWEEKNO`, times (`BYHOUR` and smaller), a frequency under a day (`HOURLY`…), a `WKST` other than Monday, an `RSCALE` other than Gregorian |
+| Reading | `BYYEARDAY`, `BYWEEKNO`, times (`BYHOUR` and smaller), a frequency under a day (`HOURLY`…), an `RSCALE` other than Gregorian |
 | Writing | `byDayType`, `setPosScope` |
 
 <Callout tone="warning">
@@ -294,7 +317,7 @@ Dates on both sides are ISO strings (`"2026-12-31"`).
 - The default `skip` is `"backward"`, not RRULE's omission.
 - `start` is not an occurrence unless the rule produces it.
 - `byDayType` and `setPosScope` are extensions.
-- Weeks start on Monday: there is no `WKST`. There is no `BYYEARDAY`, `BYWEEKNO` or anything smaller than a day.
+- Weeks start on Monday unless `weekStart` (RRULE's `WKST`) says otherwise. There is no `BYYEARDAY`, `BYWEEKNO` or anything smaller than a day.
 - `byMonthDay` isn't allowed in weekly rules, `bySetPos` isn't allowed in daily ones, and `count` and `until` can't both be set.
 - A negative month day past the start of a month (`-31` in February) becomes the 1st, unless `skip` is `"omit"`.
 - A day filter doesn't roll: `byMonthDay: [15]` with `byDayType: "businessDay"` leaves out the months where the 15th is a day off. To pay on the nearest business day instead, keep the rule on the 15th and use [`payment.roll`](/business-days).

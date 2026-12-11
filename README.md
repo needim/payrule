@@ -92,12 +92,12 @@ const payments = engine.between(
 
 ## Features
 
-- **Rules from iCalendar.** A subset of RFC 5545 `RRULE` (`freq`, `interval`, `byWeekday`, `byMonthDay`, `byMonth`, `bySetPos`, `count`, `until`), plus `skip` from RFC 7529 for month ends and a business-day filter.
+- **Rules from iCalendar.** A subset of RFC 5545 `RRULE` (`freq`, `interval`, `byWeekday`, `byMonthDay`, `byMonth`, `bySetPos`, `weekStart`, `count`, `until`), plus `skip` from RFC 7529 for month ends and a business-day filter.
 - **Edits keyed by date.** Exceptions name the date the rule gave an occurrence, like iCalendar's `RECURRENCE-ID`, so they stay attached to the right occurrence whatever the range, and "this and following" is a new segment of the series.
-- **Business days.** Named calendars with weekend days and holidays, and the standard conventions: following, preceding, modified following, modified preceding, with grace periods in calendar or business days.
-- **Edits as functions.** `engine.editOccurrence`, `editFollowing`, `rescheduleFrom`, `endBefore` and `moveException` return a new series with "only this one", "this and following" or "cancel this and following" merged in; `orphans()` lists the edits a schedule change left without a date.
-- **For rows and for text.** `mergeException` and `mergeChange` edit one stored record for apps that keep a row per edit; `parseRRule` and `formatRRule` read and write iCalendar `RRULE` text; `engine.validate` lists every problem of a series without throwing; `engine.diff` previews what an edit changes; `describeRule` puts a rule in words, in English, Turkish or a language of your own.
-- **Fast range queries.** Queries jump straight to the range instead of walking from the first occurrence; `next`, `previous` and `isOriginal` answer reminders and validation.
+- **Business days.** Named calendars with weekend days and holidays (as dates, or by rule: fixed dates, weekdays of a month, days from Easter, observed off weekends), and the standard conventions: following, preceding, modified following, modified preceding, with grace periods in calendar or business days. `covers` says how far the holidays are known, and `provisional` which due dates may still move.
+- **Edits as functions.** `engine.editOccurrence`, `editFollowing`, `rescheduleFrom`, `endBefore`, `deferOccurrence` and `moveException` return a new series with "only this one", "this and following", "cancel this and following" or "pay this one at the end" merged in; `orphans()` lists the edits a schedule change left without a date. `engine.merge` merges two offline edits of one series, and `compact` stores the same series in fewer records.
+- **For rows and for text.** `mergeException` and `mergeChange` edit one stored record for apps that keep a row per edit; `parseRRule` and `formatRRule` read and write iCalendar `RRULE` text, `formatICS` and `parseICS` whole calendar files; `engine.validate` lists every problem of a series without throwing; `engine.diff` previews what an edit changes; `describeRule` puts a rule in words, in English, Turkish or a language of your own, and `parseRuleText` reads one back from words.
+- **Fast range queries.** Queries jump straight to the range instead of walking from the first occurrence; `next`, `previous`, `upcoming` (for one series or many) and `isOriginal` answer reminders and validation, and `ordinal`/`size` number installments.
 - **Any date type, no dependencies.** ISO strings by default; adapters for Temporal, `Date`, or your own. The same input always gives the same output.
 
 ## Playground

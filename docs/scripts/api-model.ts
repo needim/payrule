@@ -88,9 +88,11 @@ export function readApi(root: string): ApiEntry[] {
 			.map((tag) => ts.displayPartsToString(tag.text).trim());
 		const base = {
 			name: exported.getName(),
-			// The languages in src/locales belong with `describeRule`.
+			// The languages in src/locales, and reading a rule from words, belong with
+			// `describeRule`; holiday rules with business calendars.
 			module: file.fileName
-				.replace(/^.*\/locales\/\w+\.ts$/, "describe")
+				.replace(/^.*\/(locales\/\w+|words)\.ts$/, "describe")
+				.replace(/^.*\/holidays\.ts$/, "business")
 				.replace(/^.*\/(\w+)\.ts$/, "$1"),
 			doc,
 			examples,

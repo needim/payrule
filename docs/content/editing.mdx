@@ -151,6 +151,23 @@ Below, February's is moved and March's cancelled; switch them to see the other e
 
 Whatever the edit, its `date` stays the original one, 10 February or 10 March.
 
+### Deferring an installment
+
+"Skip this month, pay it at the end" is a cancel and one more payment. `deferOccurrence` does both, so a plan of twelve still has twelve to pay: a counted rule gets one more (`count`), an end by date moves to the next date the rule gives.
+
+```ts twoslash
+import { createEngine, type Series } from "payrule";
+const engine = createEngine();
+// ---cut---
+let plan: Series = { start: "2026-01-15", rule: { freq: "monthly", count: 12 } };
+plan = engine.deferOccurrence(plan, "2026-03-15");
+// rule: { freq: "monthly", count: 13 }, exceptions: [{ date: "2026-03-15", cancelled: true }]
+const compiled = engine.compile(plan);
+compiled.ordinal("2027-01-15"); // 13: the deferred one keeps its number, 3
+```
+
+The series needs an end, and an occurrence already cancelled can't be deferred again.
+
 ## Changes: this and following
 
 A change applies from a date on:
@@ -239,6 +256,46 @@ A pause is a change with `rule: null`; a later change with a rule resumes it. No
 ## All of them
 
 An edit to every occurrence isn't a change or an exception: it is an edit to the series itself (its `rule`, `start` or `payment`) or to your own record (the amount, the name). Patches that changes and exceptions already set still win over the record, so an app usually asks whether "all of them" should also clear those.
+
+## Two versions of one series
+
+Two devices edit the same series offline, or two people do. `merge` takes the version both started from and the two edited ones, and keeps what each side changed. Records are matched by their date, and patches key by key, so one side marking March paid and the other moving April's payment don't meet at all:
+
+```ts twoslash
+import { createEngine, type Series } from "payrule";
+const engine = createEngine();
+// ---cut---
+const base: Series = { start: "2026-01-01", rule: { freq: "monthly" } };
+const phone = engine.editOccurrence(base, "2026-03-01", { patch: { paid: true } });
+const laptop = engine.editOccurrence(base, "2026-04-01", { moveTo: "2026-04-03" });
+
+const { series, conflicts } = engine.merge(base, phone, laptop);
+// series.exceptions: March paid, April moved; conflicts: []
+```
+
+Where both sides changed one field in different ways (two amounts for the same payment, two ends), the result takes `mine`, or `theirs` with `prefer: "theirs"`, and `conflicts` lists the field with all three values: `{ path: "exceptions[2026-03-01].patch.amount", base, mine, theirs }`. Ask the user about those, or keep the default.
+
+## Fewer records
+
+Edits pile up: several rows for one date, a change that repeats what it inherits, an exception that says nothing any more. `compact` gives the same series in fewer records, every occurrence as it was:
+
+```ts twoslash
+import { createEngine } from "payrule";
+const engine = createEngine();
+// ---cut---
+engine.compact({
+	start: "2026-01-01",
+	rule: { freq: "monthly" },
+	exceptions: [
+		{ date: "2026-03-01", patch: { paid: true } },
+		{ date: "2026-03-01", patch: { amount: 90 } },
+		{ date: "2026-04-01", cancelled: false },
+	],
+});
+// exceptions: [{ date: "2026-03-01", patch: { paid: true, amount: 90 } }]
+```
+
+With `dropOrphansBefore`, it also drops the exceptions before that date that a schedule change left without a date (below). That is the one part that can change what a later edit does, so it is asked for.
 
 ## When the schedule changes under existing edits
 

@@ -29,7 +29,7 @@ const MODULES: Record<string, string> = {
 	rule: "Rules",
 	rrule: "RRULE text",
 	ics: "Calendar files",
-	describe: "Describing a rule",
+	describe: "Rules in words",
 	validate: "Validation",
 	business: "Business days",
 	adapters: "Date adapters",

@@ -19,15 +19,6 @@ import { parseWeekday, type WeekdaySpec } from "./rule";
  */
 export type HolidayObserved = "none" | "nearest" | "next";
 
-interface HolidayRuleBase {
-	/** Where the holiday is kept when it falls on a weekend. Defaults to `"none"`. */
-	observed?: HolidayObserved | null;
-	/** First year the holiday is kept (inclusive). */
-	fromYear?: number | null;
-	/** Last year the holiday is kept (inclusive). */
-	toYear?: number | null;
-}
-
 /**
  * A holiday that comes back every year, for a calendar's `holidayRules`:
  *
@@ -56,10 +47,18 @@ interface HolidayRuleBase {
  * });
  * ```
  */
-export type HolidayRule =
-	| (HolidayRuleBase & { month: number; day: number })
-	| (HolidayRuleBase & { month: number; weekday: WeekdaySpec })
-	| (HolidayRuleBase & { easter: number });
+export type HolidayRule = {
+	/** Where the holiday is kept when it falls on a weekend. Defaults to `"none"`. */
+	observed?: HolidayObserved | null;
+	/** First year the holiday is kept (inclusive). */
+	fromYear?: number | null;
+	/** Last year the holiday is kept (inclusive). */
+	toYear?: number | null;
+} & (
+	| { month: number; day: number }
+	| { month: number; weekday: WeekdaySpec }
+	| { easter: number }
+);
 
 const OBSERVED = ["none", "nearest", "next"];
 const isInt = (value: unknown): value is number => Number.isInteger(value);
