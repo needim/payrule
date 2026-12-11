@@ -140,6 +140,7 @@ export function parseRRule(text: string): Rule<string> {
  * given, which means the start's), `skip` other than `"omit"` is written with
  * `RSCALE=GREGORIAN;SKIP=…` (RFC 7529), PayRule's default `"backward"` included, so the text
  * means what the rule does. Elsewhere it is left out, and the text is plain RFC 5545.
+ * `until` must be a valid ISO adapter date with a year from 0000 through 9999.
  * `byDayType` and `setPosScope` have no RRULE form and throw a `PayruleError`.
  *
  * @example

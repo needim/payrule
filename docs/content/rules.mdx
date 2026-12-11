@@ -149,6 +149,7 @@ The parts, `RuleParts`, and what each one asks a locale to say:
 | `freq`, `interval` | the period, and every how many | "Monthly", "Every 3 months" |
 | `months` | months 1–12, empty for all | "in March and September" |
 | `days` | the days within the period, or `null` | "on the last Friday" |
+| `empty` | `true` when the positions exclude the only day the start supplies | "No occurrences" |
 | `missing` | what happens to a day some months don't have | "(or the month's last day)" |
 | `pick` | positions `days` couldn't say, and per what | ", the last of these each month" |
 | `count`, `until` | the end: one of them, or neither | ", 10 times", ", until December 31, 2026" |
@@ -158,7 +159,7 @@ The parts, `RuleParts`, and what each one asks a locale to say:
 | `type` | Holds | In English |
 | --- | --- | --- |
 | `"nth"` | `positions` among a kind of day (`dayType`, `weekdays`, maybe only `monthDays`), counted within `of` | "the last business day", "the first of the Mondays and Tuesdays of the year" |
-| `"monthDays"` | days of the month, maybe only when they are a `dayType` or one of `weekdays`; `everyMonth` for a yearly rule without months | "the 1st and the 15th", "the 13th when it is a Friday" |
+| `"monthDays"` | days of the month, filtered by `dayType` or `weekdays`. Each weekday has a matching `positions` entry, zero for any occurrence of that weekday. `everyMonth` marks a yearly rule without named months | "the 1st and the 15th", "the 13th when it is a Friday" |
 | `"every"` | every day of a `dayType`, maybe only on `weekdays` | "every business day" |
 | `"weekdays"` | weekdays, each with its position (`nth`, 0 for every one); `ofYear` when positions count within the year | "Monday and Thursday", "the first Monday and the last Friday" |
 
@@ -182,7 +183,12 @@ function days(d: RuleDays): string {
     return `${d.positions.map(nth).join(",")} ${kind(d)}${among} of ${d.of}`;
   }
   if (d.type === "monthDays") {
-    const when = d.dayType || d.weekdays.length ? ` if ${kind(d)}` : "";
+    const weekdays = d.weekdays.map((w, i) => {
+      const position = d.positions[i];
+      return position ? `${nth(position)} ${w}` : w;
+    });
+    const condition = [d.dayType, weekdays.join("/")].filter(Boolean).join(" & ");
+    const when = condition ? ` if ${condition}` : "";
     return `day ${d.monthDays.map(nth).join(",")}${when}${d.everyMonth ? " of every month" : ""}`;
   }
   if (d.type === "every") return `every ${kind(d)}`;
@@ -192,7 +198,7 @@ function days(d: RuleDays): string {
 }
 
 const terse: RuleLocale = (parts) =>
-  [
+  parts.empty ? "∅" : [
     `${parts.interval}× ${parts.freq}`,
     parts.months.length ? `months ${parts.months.join(",")}` : "",
     parts.days ? days(parts.days) : "",
@@ -279,6 +285,7 @@ Both keep the **meaning**, not just the fields, so a rule gives the same dates o
 
 - **Reading: no `SKIP` means omit.** An RRULE leaves out a day a month doesn't have (no 31 April), so `parseRRule` sets `skip: "omit"`, and the dates match what the calendar shows.
 - **Writing: PayRule's default is spelled out.** `skip: "backward"` is written as `SKIP=BACKWARD` (RFC 7529), but only when the rule names a day some months don't have, like the 31st. Everywhere else it is left out, so most rules come out as plain RFC 5545 that any calendar reads.
+- An `until` value must pass the ISO adapter's date check and fit the four-digit year in an iCalendar date. A value such as `"2026-01-01oops"` raises a `PayruleError`.
 - **What the other side can't say throws.** It is an error, never a silently dropped part:
 
 | Direction | Not supported |
