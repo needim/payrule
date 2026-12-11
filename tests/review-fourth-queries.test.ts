@@ -32,7 +32,7 @@ describe("materializing only the payments selected", () => {
 		let built = 0;
 		const e = createEngine({
 			adapter: {
-				toParts: isoDateAdapter.toParts,
+				toParts: (date: string) => isoDateAdapter.toParts(date),
 				fromParts(parts) {
 					built++;
 					return isoDateAdapter.fromParts(parts);
@@ -94,4 +94,35 @@ describe("materializing only the payments selected", () => {
 		};
 		expect(createEngine().compile(series).size()).toBe(150000);
 	}, 30000);
+});
+
+it("queries exact overrides without asking a holiday provider about an unused roll", () => {
+	const asked: number[] = [];
+	const e = createEngine({
+		calendars: {
+			default: {
+				holidays: (year) => {
+					asked.push(year);
+					return [];
+				},
+			},
+		},
+	});
+	const series = e.compile({
+		start,
+		rule: { freq: "daily", count: 2 },
+		payment: {
+			graceUnit: "businessDays",
+			grace: 80,
+			roll: "modifiedFollowing",
+		},
+		exceptions: [
+			{ date: start, dueDate: "2026-01-03" },
+			{ date: "2026-01-02", dueDate: "2026-01-03" },
+		],
+	});
+	expect(
+		series.between("2026-01-03", "2026-01-03", { by: "dueDate" }),
+	).toHaveLength(2);
+	expect(asked).toEqual([]);
 });

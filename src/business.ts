@@ -14,9 +14,9 @@ export interface CalendarSpec<D> {
 	weekendDays?: readonly number[];
 	/**
 	 * Holidays as dates, or as a function that gives a year's holidays: called once for each
-	 * year the calendar is asked about (and the years on either side), so a table or a
-	 * computation can supply holidays without a fixed list. It must give the same dates every
-	 * time.
+	 * source year needed. Dates may lie in the source year or an adjacent year. A calendar
+	 * without substitute rules reads only those three source years for a single civil year.
+	 * A provider must give the same dates every time.
 	 */
 	holidays?: Iterable<D> | ((year: number) => Iterable<D>);
 	/** Holidays that come back every year, by rule: see `HolidayRule`. */
@@ -36,9 +36,8 @@ export interface BusinessCalendar {
 	/** The days the holidays are known for, or null for all of them. */
 	readonly covers: { readonly from: EpochDay; readonly to: EpochDay } | null;
 	/**
-	 * The last day the holidays don't simply repeat after: the last listed holiday, the end of
-	 * the last year a rule starts or stops in, the end of `covers`. Past it they follow the
-	 * rules alone, which repeat; before it a rule can go any time without a date.
+	 * The end of known one-off effects, including displacement across year boundaries.
+	 * A calendar without Easter or a provider repeats beyond this horizon.
 	 */
 	readonly horizon: EpochDay;
 	/** Whether some holiday is observed on another day, which other holidays can move. */
@@ -132,7 +131,8 @@ export function createBusinessCalendar(
 	const available = (day: EpochDay) => !isWeekend(day) && !fixed(day);
 	const requests = (lo: EpochDay, hi: EpochDay) => {
 		const dates: EpochDay[] = [];
-		for (let y = fromEpochDay(lo).year; y <= fromEpochDay(hi).year; y++)
+		const endYear = fromEpochDay(hi).year;
+		for (let y = fromEpochDay(lo).year; y <= endYear; y++)
 			for (const day of civil(y).next)
 				if (day >= lo && day <= hi) dates.push(day);
 		return dates;
@@ -292,18 +292,35 @@ export function dueWindow(
 	lo: EpochDay,
 	hi: EpochDay,
 	policy: PaymentPolicy,
+	calendar?: BusinessCalendar,
 ): { first: EpochDay; last: EpochDay } {
 	const grace = policy.grace ?? 0;
 	const roll = policy.roll ?? "none";
-	const maxGrace = grace * (policy.graceUnit === "businessDays" ? MAX_RUN : 1);
-	return {
-		first:
-			lo -
-			maxGrace -
-			(roll === "none" || roll === "preceding" ? 0 : MAX_RUN - 1),
-		last:
-			hi - grace + (roll === "none" || roll === "following" ? 0 : MAX_RUN - 1),
+	const business = policy.graceUnit === "businessDays" && grace > 0;
+	const left = lo - (roll === "none" || roll === "preceding" ? 0 : MAX_RUN - 1);
+	const right =
+		hi + (roll === "none" || roll === "following" ? 0 : MAX_RUN - 1);
+	if (!calendar)
+		return {
+			first: left - grace * (business ? MAX_RUN : 1),
+			last: right - grace,
+		};
+	// A roll cannot cross a business day. Reverse a business-day grace by counting open
+	// days backward, with the same maximum travel as the corresponding forward steps.
+	let first = lo,
+		last = hi;
+	while (first > left && !calendar.isBusinessDay(first - 1)) first--;
+	while (last < right && !calendar.isBusinessDay(last + 1)) last++;
+	if (!business) return { first: first - grace, last: last - grace };
+	const retreat = (end: EpochDay) => {
+		let d = end;
+		const limit = end - grace * MAX_RUN;
+		for (let remaining = grace; remaining && d > limit;) {
+			if (calendar.isBusinessDay(--d)) remaining--;
+		}
+		return d;
 	};
+	return { first: retreat(first), last: retreat(last + 1) - 1 };
 }
 
 /** Whether two days are in the same month of the same year. */

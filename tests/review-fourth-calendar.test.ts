@@ -156,3 +156,13 @@ it("includes earlier business-day selections in a counted payment's coverage", (
 	});
 	expect(s.provisional("2026-01-03")).toBe(true);
 });
+
+it("keeps early coverage provisional until outstanding substitutes clear the weekend and known closures", () => {
+	const e = make({
+		holidayRules: [{ month: 1, day: 3, observed: "next" }],
+		holidays: ["2026-01-12"],
+		covers: { from: "2026-01-10", to: "2026-02-01" },
+	});
+	const s = e.compile({ start: "2026-01-13", payment: { roll: "following" } });
+	expect(s.provisional("2026-01-13")).toBe(true);
+});

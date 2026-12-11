@@ -63,12 +63,13 @@ const rule: fc.Arbitrary<Rule> = fc
 		return cleaned;
 	});
 
-const series: fc.Arbitrary<Series> = fc.record({
+const series = fc.record({
 	start: isoDate("2020-01-01", "2024-12-31"),
 	rule,
 	payment: fc.record(
 		{
 			grace: fc.integer({ min: 0, max: 10 }),
+			graceUnit: fc.constantFrom("days" as const, "businessDays" as const),
 			roll: fc.constantFrom(
 				"following" as const,
 				"preceding" as const,
@@ -285,14 +286,17 @@ it("holiday ranges match walking originals on fresh and previously queried calen
 				const s: Series = {
 					...input,
 					until: "2028-12-31",
-					rule: { ...input.rule!, byDayType: "businessDay", skip: "forward" },
+					rule: { ...input.rule, byDayType: "businessDay", skip: "forward" },
 				};
 				const to = toIso(toDay(from) + 45);
 				const key = byDue ? "dueDate" : "date";
 				const walk = make().compile(s);
-				const expected = Array.from(walk.originals(), (d) =>
-					walk.occurrence(d)!,
-				)
+				const walked = Array.from(walk.originals(), (d) => {
+					const occurrence = walk.occurrence(d);
+					expect.assert(occurrence);
+					return occurrence;
+				});
+				const expected = walked
 					.filter((o) => o[key] >= from && o[key] <= to)
 					.sort(
 						(a, b) =>

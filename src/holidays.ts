@@ -4,13 +4,7 @@
  * asked about days.
  */
 
-import {
-	type EpochDay,
-	dayOfWeek,
-	daysInMonth,
-	fromEpochDay,
-	toEpochDay,
-} from "./calendar";
+import { type EpochDay, dayOfWeek, daysInMonth, toEpochDay } from "./calendar";
 import { parseWeekday, type WeekdaySpec } from "./rule";
 
 /**
@@ -187,8 +181,7 @@ export function ruleHolidays(
 		const day = actualDay(rule, year);
 		if (day !== null) found.push({ day, observed: rule.observed ?? "none" });
 	}
-	// In date order, so of two holidays on one weekend the earlier gets the first free day.
-	return found.sort((a, b) => a.day - b.day);
+	return found;
 }
 
 /** The nearest weekday, preferring the later one at equal distances. */

@@ -306,9 +306,8 @@ function compiledPatch<P>(
 
 /**
  * An endless walk gives up on a rule after this long without a date, times its interval: 400
- * years, the cycle of the Gregorian calendar, in days. A rule's dates repeat within that many
- * of its periods, so one that has gone this long without a date has none to come. A walk with
- * an end runs to its end instead, so a range gives the same dates wherever it starts.
+ * years, the cycle of the Gregorian calendar, in days. Only a repeating calendar proves
+ * exhaustion. An explicit end lets the walk search to that date on any calendar.
  */
 const QUIET_DAYS = 146_097;
 /** How far `next`/`previous` look, in days. */
@@ -331,7 +330,7 @@ export interface InternalSeries<D, P> extends CompiledSeries<D, P> {
 			byDue: boolean,
 			includeCancelled: boolean,
 		): Found<P>[];
-		build(hit: Found<P>): Occurrence<D, P>;
+		build: (hit: Found<P>) => Occurrence<D, P>;
 		at(original: EpochDay): Found<P> | null;
 		originals(from?: EpochDay): Generator<EpochDay>;
 	};
@@ -687,37 +686,38 @@ export function compileSeries<D, P>(
 		includeCancelled = false,
 	): Found<P>[] => {
 		const found: Found<P>[] = [];
-		const matchDay = (
-			date: EpochDay,
-			segment: Segment<P>,
-			exception?: CompiledException<P>,
-		) =>
-			byDue
-				? (exception?.dueDate ?? dueDay(date, segment.policy, calendar))
-				: date;
-
 		const left = (exception: CompiledException<P>) =>
 			exception.cancelled && !includeCancelled;
 		const placedByException = (exception: CompiledException<P>) =>
 			exception.moveTo !== null || (byDue && exception.dueDate !== null);
 
+		function* ordinary(segment: Segment<P>, first: EpochDay, last: EpochDay) {
+			for (const original of segmentOriginals(
+				segment,
+				first - segment.shift,
+				last - segment.shift,
+			)) {
+				const exception = exceptions.get(original);
+				if (!exception || !(left(exception) || placedByException(exception)))
+					yield original;
+			}
+		}
 		for (const segment of segments) {
-			// The dates whose match day can be in the range: by due date, found from the policy
-			// and the calendar themselves, however far a grace period or a roll reaches.
 			const window = byDue
 				? dueWindow(lo, hi, segment.policy)
 				: { first: lo, last: hi };
-			const first = window.first - segment.shift;
-			const last = window.last - segment.shift;
-			if (first > segment.to || last < segment.from) continue;
-			for (const original of segmentOriginals(segment, first, last)) {
-				const exception = exceptions.get(original);
-				if (exception && (left(exception) || placedByException(exception)))
-					continue;
+			let originals = ordinary(segment, window.first, window.last);
+			// A long business-day grace can reach much farther than it usually does. Tighten
+			// the bound only if there is an ordinary payment whose policy actually applies.
+			if (window.last - window.first > hi - lo && segment.single === null) {
+				if (originals.next().done) continue;
+				const narrowed = dueWindow(lo, hi, segment.policy, calendar);
+				originals = ordinary(segment, narrowed.first, narrowed.last);
+			}
+			for (const original of originals) {
 				const date = original + segment.shift;
-				const day = matchDay(date, segment, exception);
-				if (day < lo || day > hi) continue;
-				found.push({ day, original, segment });
+				const day = byDue ? dueDay(date, segment.policy, calendar) : date;
+				if (day >= lo && day <= hi) found.push({ day, original, segment });
 			}
 		}
 		// Occurrences an exception places (a move, or a due date set exactly when matching by
