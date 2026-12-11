@@ -681,7 +681,8 @@ export function App() {
 		if (action === "link") return copy(window.location.href, "Link");
 		if (action === "code") return copy(exportCode(input()), "Code");
 		if (action === "test") return copy(exportTest(input()), "Test");
-		if (action === "ics") return download(exportICS(engine, state, today));
+		if (action === "ics")
+			return download(exportICS(engine, state, today, steps[0]?.op));
 		return copy(snapshot(state), "Stored data");
 	};
 

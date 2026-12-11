@@ -134,7 +134,6 @@ export function formatICS<
 		"VERSION:2.0",
 		"PRODID:-//PayRule//payrule//EN",
 		"CALSCALE:GREGORIAN",
-		"METHOD:PUBLISH",
 	];
 	if (options.name != null) lines.push(`X-WR-CALNAME:${text(options.name)}`);
 	const stamp = `${dateOf(day(options.stamp, "stamp"))}T000000Z`;
