@@ -1211,6 +1211,24 @@ describe("describeRule", () => {
 			"Her ayın 31. günü (yoksa ayın son günü), iş gününe denk gelirse",
 		],
 	];
+	it("says a week that doesn't start on Monday", () => {
+		const rule: Rule = {
+			freq: "weekly",
+			interval: 2,
+			byWeekday: ["TU", "SU"],
+			weekStart: "SU",
+		};
+		expect(describeRule(rule)).toBe(
+			"Every 2 weeks on Tuesday and Sunday, weeks starting on Sunday",
+		);
+		expect(describeRule(rule, { locale: trLocale })).toBe(
+			"2 haftada bir salı ve pazar günleri, haftalar pazar günü başlar",
+		);
+		// Monday is the default, said or not; other rules have no weeks to start.
+		expect(describeRule({ freq: "weekly", weekStart: "MO" })).toBe("Weekly");
+		expect(describeRule({ freq: "monthly", weekStart: "SU" })).toBe("Monthly");
+	});
+
 	it("names what makes a missing day possible, and only then", () => {
 		const said = (rule: Rule, start?: string) =>
 			describeRule(rule, { start: start ?? null });

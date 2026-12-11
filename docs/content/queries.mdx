@@ -231,33 +231,6 @@ Every event's `UID` is `<key>-<original date>@<domain>`. No edit changes an orig
 
 A downloaded file is a copy: it doesn't see later edits. To keep a calendar current, serve the file at a URL the calendar subscribes to (`webcal://…`, `Content-Type: text/calendar`), made on each request for the months ahead.
 
-### Importing one
-
-`parseICS` goes the other way: each event of a file (a calendar app's export, a bank's) becomes a series to store. `RRULE` is its rule, `EXDATE` cancels dates, and an edited occurrence (an event with a `RECURRENCE-ID`) is cancelled or moved:
-
-```ts twoslash
-import { parseICS } from "payrule";
-declare const file: string;
-// ---cut---
-for (const { uid, summary, series } of parseICS(file)) {
-	// series: { start, rule?, exceptions? }, ready for engine.compile
-}
-```
-
-Days are the event's own, in the time zone of its `DTSTART`. Calendar apps write an `UNTIL` (and often `EXDATE`s) in UTC: those are turned into that zone's date with the runtime's time zone data (`Intl`), and an `UNTIL` earlier in the day than the event ends the day before, so a Google export from New York ends where the calendar shows it ending.
-
-An event that can't keep its meaning throws: `RDATE`, which adds dates no rule gives, an `RRULE` part PayRule has no equivalent for, two events with one `UID`, an unknown time zone. To import the rest of a file anyway, pass `onError`: each such event is reported there and left out.
-
-```ts twoslash
-import { parseICS, PayruleError } from "payrule";
-declare const file: string;
-// ---cut---
-const skipped: string[] = [];
-const events = parseICS(file, {
-	onError: (error: PayruleError, uid) => skipped.push(`${uid ?? "?"}: ${error.message}`),
-});
-```
-
 ## Errors
 
 `compile` throws a `PayruleError` when a series is invalid, with a message that names the field:

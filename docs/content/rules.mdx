@@ -136,29 +136,7 @@ describeRule({ freq: "weekly", interval: 2, byWeekday: ["MO", "TH"], count: 10 }
 // "2 haftada bir pazartesi ve perşembe günleri, 10 kez"
 ```
 
-### From words
-
-`parseRuleText` goes the other way, for a "repeats" field a person types into: it reads what `describeRule` writes, and the usual ways of saying the same, in English or (with `language: "tr"`) Turkish.
-
-```ts twoslash
-import { parseRuleText } from "payrule";
-// ---cut---
-parseRuleText("the last business day of each month");
-// { freq: "monthly", byDayType: "businessDay", bySetPos: [-1] }
-
-parseRuleText("every other week on Friday");
-// { freq: "weekly", interval: 2, byWeekday: ["FR"] }
-
-parseRuleText("her ayın 15'inde", { language: "tr" });
-// { freq: "monthly", byMonthDay: [15] }
-
-parseRuleText("every month except July");
-// null
-```
-
-Every word has to mean something in the rule. A text it can read only part of gives `null`, not a rule without that part: "every month except July" read as "every month" would be a wrong payment in July. So does a text that could mean two rules: "once a month" (how often, not a single payment), "January 1st and July 15th" (a rule would give all four pairings), "the first Monday and Friday" (every Friday, or the first?). Show what was understood (`describeRule` on the result) before saving it.
-
-A weekly rule whose weeks start on another day says so, since that decides its dates: "Every 2 weeks on Tuesday and Sunday, weeks starting on Sunday", and `parseRuleText` reads it back.
+A weekly rule whose weeks start on another day says so, since that decides its dates: "Every 2 weeks on Tuesday and Sunday, weeks starting on Sunday".
 
 ### Adding a language
 
