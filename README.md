@@ -217,7 +217,9 @@ interface Series<D, P> {
 
 - Exceptions are keyed by the **original date**, the date the rule gave the occurrence. An exception for a date the rule doesn't produce is ignored, and handling those is up to your app ([see below](#when-the-schedule-changes-under-existing-edits)). Occurrences moved into a range from outside it are found.
 - A change applies to original dates from `from` on, until the next change. Fields it leaves out (`rule`, `start`, `shift`, `payment`) carry over; `patch`es accumulate. A new `rule` is anchored at `start`, which defaults to `from`.
-- Patches are shallow; fields set to `undefined` are ignored. Merge them into your data with `mergePatch(data, occurrence.patch)`.
+- A patch contributes its defined fields. An empty patch contributes nothing. Merge the occurrence patch into your entry data with `mergePatch(data, occurrence.patch)`.
+- `rescheduleFrom` extends a finite series to include the last installment retained by a counted or displaced rule. An explicit end on the replacement rule limits which installments it can move.
+- `deferOccurrence(series, date, { defaults: { amount: 100 }, carry: ["amount"] })` keeps the original amount across a later price change. Supply `defaults` for carried values held in your entry outside the series. PayRule raises an error when it needs an earlier value the series cannot supply.
 
 ### When the schedule changes under existing edits
 
@@ -257,7 +259,9 @@ payment: { grace: 3, graceUnit: "businessDays", roll: "modifiedFollowing" }
 | `modifiedFollowing` | the next business day, unless that is in the next month: then the previous     |
 | `modifiedPreceding` | the previous business day, unless that is in the previous month: then the next |
 
-`grace` is added first, in calendar days (default) or business days.
+`grace` is added first, in calendar days (default) or business days. An exact `dueDate` bypasses both grace and roll, including in due-date range queries.
+
+Weekend holidays observed with `"next"` get distinct substitutes in actual-date order across rule years. Each substitute must be within 366 days. Dense calendars whose backlog cannot be resolved within the preceding year need explicit substitute dates. `provisional` includes possible displacement across the edge of `covers` and dates spilled by the rule. [Business calendar details](https://payrule.ned.im/business-days)
 
 ## Queries
 
@@ -271,6 +275,8 @@ series.previous(date);
 series.isOriginal(date); // does the rule produce this date?
 series.originals(from); // lazy iterator of original dates
 ```
+
+With Easter or a year-dependent holiday provider, an open-ended business-day search can run past a 400-year Gregorian cycle. After 366,000 quiet days beyond the known holiday horizon it throws. Set a series or rule end to search through a particular date.
 
 Invalid series throw a `PayruleError` from `compile`; `validateRule(rule)` lists a rule's problems without throwing, for forms.
 

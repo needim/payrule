@@ -79,7 +79,7 @@ series.between("2026-01-01", "2026-04-30", { includeCancelled: true }); // with 
 />
 
 - **By date** (the default): occurrences whose `date` is in the range, sorted by date. One moved into the range from outside it is found.
-- **By due date**: those whose `dueDate` is in the range, sorted by due date. 15 February is a Sunday, so it is due on Monday the 16th.
+- **By due date**: those whose `dueDate` is in the range, sorted by due date. 15 February is a Sunday, so it is due on Monday the 16th. An exact due date is found even inside an extended closure.
 - **Cancelled** occurrences are left out unless you pass `includeCancelled`; then they come with `cancelled: true`, for a list that shows them struck through.
 
 ## One occurrence

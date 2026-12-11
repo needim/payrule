@@ -151,6 +151,8 @@ Below, February's is moved and March's cancelled; switch them to see the other e
 
 Whatever the edit, its `date` stays the original one, 10 February or 10 March.
 
+Patch comparisons in `diff`, `merge` and `deferOccurrence` use the contents of acyclic arrays, plain records, dates (including `Temporal.PlainDate`) and Maps. Map insertion order does not affect equality. Other class instances, functions and symbols raise a comparison error. A patch with no defined fields contributes no occurrence data.
+
 ### Deferring an installment
 
 "Skip this month, pay it at the end" is a cancel and one more payment. `deferOccurrence` does both, so a plan of twelve still has twelve to pay: a counted rule gets one more (`count`), an end by date moves to the next date the rule gives.
@@ -340,5 +342,3 @@ The usual choices:
 - **Ask the user.** Payment states like "paid" usually deserve the question.
 
 The [playground](/playground) lists such exceptions under the stored data, each with the date the rule now gives in its place.
-
-Patch comparisons in `diff`, `merge` and `deferOccurrence` use the contents of acyclic arrays, plain records, dates (including `Temporal.PlainDate`) and Maps. Map insertion order does not affect equality. Other class instances, functions and symbols raise a comparison error. A patch with no defined fields contributes no occurrence data.
