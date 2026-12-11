@@ -166,7 +166,7 @@ const compiled = engine.compile(plan);
 compiled.ordinal("2027-01-15"); // 13: the deferred one keeps its number, 3
 ```
 
-The added payment is the deferred one: its data (an amount of its own included) goes with it, so the plan still adds up to the same total. When some of that data describes the old date rather than the payment, name what goes with `carry: ["amount"]`. The series needs an end, and an occurrence already cancelled can't be deferred again. If an edit is stored for the date the plan grows onto (left there by an earlier schedule), it throws rather than hand that edit to the deferred payment: carry it over or drop it first.
+The added payment is the deferred one: its data (an amount of its own included) goes with it, so the plan still adds up to the same total. When some of that data describes the old date rather than the payment, name what goes with `carry: ["amount"]`. Pass entry data held outside the series in `defaults`, for example `{ defaults: { amount: 100 }, carry: ["amount"] }`. If a later change sets a carried field whose earlier value is unknown, PayRule asks for that value with an error. The series needs an end, and an occurrence already cancelled can't be deferred again. If an edit is stored for the date the plan grows onto (left there by an earlier schedule), it throws rather than hand that edit to the deferred payment: carry it over or drop it first.
 
 ## Changes: this and following
 
@@ -179,7 +179,7 @@ A change applies from a date on:
 
 ### Changing the day
 
-"From April's payment on, on the 5th" takes some care. The 5th comes before the 15th, so a change that starts on 15 April would leave April without a payment. `rescheduleFrom` writes the change a person means: it starts on the new rule's day in that month, anchored on the occurrence it replaces. For a rule with a `count`, it also keeps what is left of the count, where a plain change with a `rule` starts counting again.
+"From April's payment on, on the 5th" takes some care. The 5th comes before the 15th, so a change that starts on 15 April would leave April without a payment. `rescheduleFrom` writes the change a person means: it starts on the new rule's day in that month, anchored on the occurrence it replaces. For a rule with a `count`, it also keeps what is left of the count, where a plain change with a `rule` starts counting again. The series end extends to the last installment kept, including those of a later rule whose start moved. A replacement that ends before its first date leaves later schedules in place.
 
 ```ts twoslash
 import { createEngine, type Series } from "payrule";

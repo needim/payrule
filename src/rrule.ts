@@ -1,3 +1,4 @@
+import { isoDateAdapter } from "./adapters";
 import { isValidCivil } from "./calendar";
 import { PayruleError } from "./errors";
 import {
@@ -165,16 +166,16 @@ export function formatRRule(rule: Rule<string>): string {
 			? rule.byMonthDay.some((day) => Math.abs(day) > 28)
 			: rule.freq !== "daily" && !rule.byWeekday?.length);
 	const skip = canMiss ? (rule.skip ?? "backward") : "omit";
-	const until =
-		rule.until == null ? null : /^(\d{4})-(\d{2})-(\d{2})/.exec(rule.until);
-	if (
-		rule.until != null &&
-		!(
-			until &&
-			isValidCivil(Number(until[1]), Number(until[2]), Number(until[3]))
-		)
-	)
-		fail(`Invalid until: ${rule.until}`);
+	let until: string | null = null;
+	if (rule.until != null) {
+		try {
+			until = isoDateAdapter.fromParts(isoDateAdapter.toParts(rule.until));
+		} catch {
+			return fail(`Invalid until: ${rule.until}`);
+		}
+		if (until.length !== 10)
+			fail(`RRULE needs a four-digit year in until: ${rule.until}`);
+	}
 	const list = (values: readonly (string | number)[] | null | undefined) =>
 		values?.length ? values.join(",") : null;
 	// RRULE allows BYSETPOS only beside another BY part. Without one, a period has a single
@@ -200,7 +201,7 @@ export function formatRRule(rule: Rule<string>): string {
 		["BYDAY", list(rule.byWeekday)],
 		["BYSETPOS", alone ? null : list(rule.bySetPos)],
 		["COUNT", rule.count],
-		["UNTIL", until && `${until[1]}${until[2]}${until[3]}`],
+		["UNTIL", until?.replaceAll("-", "")],
 		[
 			"WKST",
 			rule.weekStart != null && rule.weekStart !== "MO" ? rule.weekStart : null,

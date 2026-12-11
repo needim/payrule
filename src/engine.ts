@@ -249,6 +249,9 @@ export interface Engine<D> {
 		series: Series<D, P>,
 		originalDate: D,
 		options?: {
+			/** Entry values stored outside the series, underneath its patches. Required for a
+			 * carried field first set by a change after the deferred payment. */
+			defaults?: Partial<P>;
 			/** The patch fields that go with the payment. Defaults to all of them. */
 			carry?: readonly (keyof P & string)[] | null;
 		},
@@ -328,7 +331,8 @@ export interface Engine<D> {
 	 * - A counted rule keeps its count: with `count: 12` and five occurrences before the
 	 *   change, the new rule gets the remaining seven (unless it sets `count` or `until`).
 	 *   A later change of rule that would cut them off starts after the last of them, and
-	 *   keeps as many occurrences as it had, which can move the change after it in turn.
+	 *   keeps as many occurrences as it had. The series end extends to the last installment
+	 *   kept. A replacement that gives no date before its explicit end moves nothing.
 	 * - A rule with an end keeps its end (unless the new rule sets `count` or `until`).
 	 *
 	 * An exception on `originalDate` itself may be left without a date: see `orphans()`.
@@ -654,13 +658,29 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 					: {}),
 			};
 			// The payment's data goes with it, where the new date would have other data.
-			const data = (deferred?.patch ?? {}) as Record<string, unknown>;
-			const there = (compile(lengthened).occurrence(next)?.patch ??
-				{}) as Record<string, unknown>;
+			const data: Record<string, unknown> = {
+				...deferOptions?.defaults,
+				...deferred?.patch,
+			};
+			const there: Record<string, unknown> = {
+				...deferOptions?.defaults,
+				...compile(lengthened).occurrence(next)?.patch,
+			};
+			const keys = deferOptions?.carry ?? Object.keys({ ...data, ...there });
 			const carried = Object.fromEntries(
-				(deferOptions?.carry ?? Object.keys(data))
-					.filter((key) => canonical(data[key]) !== canonical(there[key]))
-					.map((key) => [key, data[key]]),
+				keys.flatMap((key) => {
+					const value = Object.hasOwn(data, key) ? data[key] : undefined;
+					if (
+						canonical(value) ===
+						canonical(Object.hasOwn(there, key) ? there[key] : undefined)
+					)
+						return [];
+					if (value === undefined)
+						throw new PayruleError(
+							`Pass defaults for ${key} to carry the entry's value to the deferred date`,
+						);
+					return [[key, value]];
+				}),
 			);
 			const moved = Object.keys(carried).length
 				? engine.editOccurrence(lengthened, next, { patch: carried as never })
@@ -1188,7 +1208,7 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 				changes: [
 					{
 						from: adapter.fromParts(fromEpochDay(lower)),
-						rule: { ...next, count: null, until: null },
+						rule: { ...next, count: null, until: rule.until ?? null },
 						start: originalDate,
 					},
 				],
@@ -1246,7 +1266,7 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 				const after = later[i + 1];
 				if (change.rule == null) continue;
 				const ends = change.rule.until != null;
-				if (after === undefined && !ends) continue;
+				if (after === undefined && !ends && series.until == null) continue;
 				const end =
 					after === undefined
 						? Number.POSITIVE_INFINITY
@@ -1304,15 +1324,10 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 					: null;
 			const ruleEnd = past(keptUntil);
 			if (ruleEnd !== null) next = { ...next, until: ruleEnd };
-			// The series' own end moves past what it held, too: the moved occurrence, and the
-			// last of those the rules pushed on kept.
-			const held = Math.max(
-				moved ?? Number.NEGATIVE_INFINITY,
-				pushed.size > 0 ? reach : Number.NEGATIVE_INFINITY,
-			);
+			// The series end must include the last installment kept by each rule.
 			const seriesEnd =
-				series.until != null && toDay(series.until, "until") < held
-					? adapter.fromParts(fromEpochDay(held))
+				series.until != null && toDay(series.until, "until") < reach
+					? dateOf(reach)
 					: null;
 			const ended =
 				seriesEnd === null ? series : { ...series, until: seriesEnd };
