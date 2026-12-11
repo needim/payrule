@@ -27,7 +27,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # A pull request's own group: when one closes, its ref is the branch it was merged into, and
+  # sharing main's group cancelled the deploy the merge had just started.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   # Never cancel a deploy half way; pull request builds can go.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
