@@ -342,6 +342,18 @@ export default defineConfig({
 	// The T3 Code "Docs" script previews this exact port.
 	server: { port: 5173, strictPort: true },
 	plugins: [
+		// The rail and search need every title. Keep the highlighted MDX bodies
+		// out of their imports, including in development.
+		{
+			name: "payrule-page-meta",
+			enforce: "pre",
+			transform(source, id) {
+				if (!id.endsWith(".mdx?meta")) return;
+				const meta = /^export const meta = \{[\s\S]*?^\};/m.exec(source);
+				if (!meta) throw new Error(`Missing page metadata in ${id}`);
+				return meta[0];
+			},
+		},
 		{
 			enforce: "pre",
 			...mdx({
@@ -371,6 +383,7 @@ export default defineConfig({
 	build: {
 		outDir: "dist",
 		emptyOutDir: true,
+		manifest: true,
 		// React, ui-sdk and the playground ship in a few chunks; that's fine for a docs site.
 		chunkSizeWarningLimit: 800,
 		rolldownOptions: {

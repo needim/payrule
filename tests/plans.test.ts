@@ -173,6 +173,47 @@ describe("engine.upcoming", () => {
 		]);
 	});
 
+	it("limits only after merging shifted segments, overrides and due-date ties", () => {
+		const from = "2026-01-05";
+		const series = engine.compile({
+			start: "2026-01-01",
+			rule: { freq: "daily", count: 14 },
+			payment: { roll: "following" },
+			changes: [{ from: "2026-01-08", shift: -5 }],
+			exceptions: [
+				{ date: "2026-01-01", dueDate: from },
+				{ date: "2026-01-02", moveTo: "2026-01-03" },
+				{ date: "2026-01-03", cancelled: true },
+				{ date: "2026-01-14", dueDate: from },
+			],
+		});
+		const byDue = { by: "dueDate" } as const;
+		const all = series.between(from, "2026-01-31", byDue);
+		expect(
+			all.filter((o) => o.dueDate === from).map((o) => o.originalDate),
+		).toEqual([
+			"2026-01-01",
+			"2026-01-02",
+			"2026-01-04",
+			"2026-01-05",
+			"2026-01-08",
+			"2026-01-09",
+			"2026-01-10",
+			"2026-01-14",
+		]);
+		const items = [
+			{ key: "first", series },
+			{ key: "second", series },
+		];
+		const merged = engine.between(items, from, "2026-01-31", byDue);
+		for (const count of [1, 3, 8, 10, 50]) {
+			expect(series.upcoming(from, count, byDue)).toEqual(all.slice(0, count));
+			expect(engine.upcoming(items, from, count, byDue)).toEqual(
+				merged.slice(0, count),
+			);
+		}
+	});
+
 	it("gives fewer when the series end, and none for a count of 0", () => {
 		const short: Series = {
 			start: "2026-01-01",
@@ -191,5 +232,70 @@ describe("engine.upcoming", () => {
 		expect(() => engine.upcoming(items, "2026-01-01", 1.5)).toThrow(
 			/non-negative integer/,
 		);
+	});
+});
+
+describe("rescheduling a counted stretch", () => {
+	const start = "2026-01-01";
+	it("keeps the last installment when a later change resets the anchor", () => {
+		const plan: Series = {
+			start,
+			rule: { freq: "weekly", count: 3 },
+			until: "2026-01-31",
+			changes: [{ from: "2026-01-08", start: "2026-01-03" }],
+		};
+		const next = engine.rescheduleFrom(plan, start, { freq: "monthly" });
+		expect(dates(next)).toEqual([start, "2026-02-03", "2026-03-03"]);
+		expect(next.until).toBe("2026-03-03");
+	});
+
+	it("counts only up to the next rule, even if it never finds a business day", () => {
+		const local = createEngine({
+			calendars: { default: { holidays: (year) => [`${year}-01-01`] } },
+		});
+		const plan: Series = {
+			start,
+			rule: { freq: "monthly", count: 2 },
+			changes: [
+				{
+					from: "2026-03-01",
+					rule: {
+						freq: "yearly",
+						byMonth: [1],
+						byMonthDay: [1],
+						byDayType: "businessDay",
+					},
+				},
+			],
+		};
+		const next = local.rescheduleFrom(plan, start, { freq: "weekly" });
+		expect(
+			local
+				.compile(next)
+				.between(start, "2026-12-31")
+				.map((o) => o.date),
+		).toEqual([start, "2026-01-08"]);
+	});
+	it("applies changes of anchor inside a later rule pushed past the old end", () => {
+		const plan: Series = {
+			start,
+			rule: { freq: "weekly" },
+			until: "2026-01-31",
+			changes: [
+				{ from: "2026-01-08", rule: { freq: "weekly", count: 3 } },
+				{ from: "2026-01-28", start: "2026-01-27" },
+			],
+		};
+		const next = engine.rescheduleFrom(plan, start, {
+			freq: "monthly",
+			byMonthDay: [25],
+		});
+		expect(dates(next)).toEqual([
+			"2026-01-25",
+			"2026-02-03",
+			"2026-02-10",
+			"2026-02-17",
+		]);
+		expect(next.until).toBe("2026-02-17");
 	});
 });

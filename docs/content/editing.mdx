@@ -181,7 +181,7 @@ A change applies from a date on:
 
 ### Changing the day
 
-"From April's payment on, on the 5th" takes some care. The 5th comes before the 15th, so a change that starts on 15 April would leave April without a payment. `rescheduleFrom` writes the change a person means: it starts on the new rule's day in that month, anchored on the occurrence it replaces. For a rule with a `count`, it also keeps what is left of the count, where a plain change with a `rule` starts counting again. The series end extends to the last installment kept, including those of a later rule whose start moved. A replacement that ends before its first date leaves later schedules in place.
+"From April's payment on, on the 5th" takes some care. The 5th comes before the 15th, so a change that starts on 15 April would leave April without a payment. `rescheduleFrom` writes the change a person means: it starts on the new rule's day in that month, anchored on the occurrence it replaces. For a rule with a `count`, it also keeps what is left of the count, where a plain change with a `rule` starts counting again. The series end extends to the last installment kept, including those of a later rule whose start moved. If a later change sets only `start`, the remaining installments follow that new anchor and still count toward the same total. A replacement that ends before its first date leaves later schedules in place.
 
 ```ts twoslash
 import { createEngine, type Series } from "payrule";

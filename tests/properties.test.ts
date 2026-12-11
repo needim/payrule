@@ -33,6 +33,8 @@ const rule: fc.Arbitrary<Rule> = fc
 				{ minLength: 1, maxLength: 3 },
 			),
 			byWeekday: fc.array(weekday, { minLength: 1, maxLength: 3 }),
+			weekStart: weekday,
+			setPosScope: fc.constantFrom("period" as const, "month" as const),
 			byDayType: fc.constantFrom(
 				"weekday" as const,
 				"weekend" as const,
@@ -54,6 +56,8 @@ const rule: fc.Arbitrary<Rule> = fc
 	)
 	.map((r) => {
 		const cleaned: Rule = { ...r };
+		if (r.freq !== "yearly") delete cleaned.setPosScope;
+		if (r.freq !== "weekly") delete cleaned.weekStart;
 		if (r.freq === "weekly") delete cleaned.byMonthDay;
 		// Keep daily rules from being too sparse to test quickly.
 		if (r.freq === "daily") {
@@ -89,15 +93,12 @@ const engine = createEngine({
 
 /** All occurrences from the series start, walked one by one, without any skipping ahead. */
 function naive(s: Series, until: string) {
-	const compiled = engine.compile(s);
+	const compiled = engine.compile({ ...s, until });
 	const result = [];
 	for (const original of compiled.originals()) {
-		if (original > until) break;
-		result.push(
-			...compiled
-				.between(original, original)
-				.filter((o) => o.originalDate === original),
-		);
+		const occurrence = compiled.occurrence(original);
+		expect.assert(occurrence);
+		result.push(occurrence);
 	}
 	return result;
 }
@@ -197,17 +198,16 @@ describe("properties", { timeout: 30_000 }, () => {
 		);
 	});
 
-	it("next agrees with between", () => {
+	it("next and upcoming agree with the entire remaining finite range", () => {
 		fc.assert(
 			fc.property(series, isoDate(), (s, date) => {
-				const compiled = engine.compile(s);
+				const until = toIso(toDay(date) + 800);
+				const compiled = engine.compile({ ...s, until });
 				const next = compiled.next(date);
-				const window = compiled.between(
-					toIso(toDay(date) + 1),
-					toIso(toDay(date) + 800),
-				);
-				expect(next).toEqual(window[0] ?? (next === null ? null : next));
-				if (next) expect(next.date > date).toBe(true);
+				const from = toIso(toDay(date) + 1);
+				const window = compiled.between(from, until);
+				expect(next).toEqual(window[0] ?? null);
+				expect(compiled.upcoming(from, 5)).toEqual(window.slice(0, 5));
 			}),
 			{ numRuns: 300 },
 		);
@@ -288,9 +288,14 @@ it("holiday ranges match walking originals on fresh and previously queried calen
 					...input,
 					until: "2028-12-31",
 					rule: { ...input.rule, byDayType: "businessDay", skip: "forward" },
+					changes: [
+						{ from: input.start, shift: 4 },
+						{ from: "2025-06-01", shift: -10 },
+					],
 					exceptions: [
 						{ date: input.start, dueDate: from },
 						{ date: from, moveTo: to },
+						{ date: to, cancelled: true },
 					],
 				};
 				const key = byDue ? "dueDate" : "date";
@@ -299,7 +304,7 @@ it("holiday ranges match walking originals on fresh and previously queried calen
 					const occurrence = walk.occurrence(d);
 					expect.assert(occurrence);
 					return occurrence;
-				});
+				}).filter((o) => !o.cancelled);
 				walked.sort(
 					(a, b) =>
 						a[key].localeCompare(b[key]) ||
@@ -324,6 +329,8 @@ it("holiday ranges match walking originals on fresh and previously queried calen
 					expect(compiled.previous(to, { by: key, inclusive: true })).toEqual(
 						previous,
 					);
+					const upcoming = walked.filter((o) => o[key] >= from).slice(0, 3);
+					expect(compiled.upcoming(from, 3, { by: key })).toEqual(upcoming);
 					const bounds = compiled.bounds();
 					expect(
 						walked.every(

@@ -141,16 +141,19 @@ interface Timing {
 }
 
 const TIMINGS: Timing[] = [
-	{ label: "Compile a simple series", us: 0.4 },
-	{ label: "One month of a monthly series started in 1990", us: 1.9 },
-	{ label: "The same month in the year 2500", us: 2 },
-	{ label: "next() from a date", us: 3.5 },
-	{ label: "One month of a daily series started in 1990", us: 4.3 },
-	{ label: "Compile a series with 432 exceptions and 35 changes", us: 120 },
-	{ label: "One month of that series", us: 2 },
-	{ label: "One month of 10,000 compiled series, merged", us: 8_000 },
-	{ label: "The same, compiling all 10,000 in the call", us: 19_000 },
-	{ label: "A whole year of 10,000 series (120,000 occurrences)", us: 47_000 },
+	{ label: "Compile a simple series", us: 0.8 },
+	{ label: "One month of a monthly series started in 1990", us: 1.2 },
+	{ label: "The same month in the year 2500", us: 1.3 },
+	{ label: "next() from a date in 2026", us: 1.2 },
+	{ label: "One payment among 10,000 changes", us: 0.3 },
+	{ label: "Next five from 100 daily schedules", us: 101.1 },
+	{ label: "Invoices due in March with 90 business days of grace", us: 18.6 },
+	{ label: "One month of a daily series started in 1990", us: 4 },
+	{ label: "Compile a series with 432 exceptions and 35 changes", us: 179.1 },
+	{ label: "One month of that series", us: 3.8 },
+	{ label: "One month of 10,000 compiled series, merged", us: 16_000 },
+	{ label: "The same, compiling all 10,000 in the call", us: 39_000 },
+	{ label: "A whole year of 10,000 series (120,000 occurrences)", us: 107_200 },
 ];
 
 const written = (us: number) => (us >= 1000 ? `~${us / 1000} ms` : `~${us} µs`);
@@ -177,9 +180,9 @@ export function Timings() {
 				))}
 			</ol>
 			<figcaption>
-				Median of repeated runs, Node 26 on an Apple-silicon laptop, December
-				2026: a rough order of magnitude, on a log scale. Grey bars are one
-				series, light ones 10,000. Run it yourself with <code>pnpm bench</code>.
+				Median per call on Node 26.15, macOS arm64, December 2026. The bars use
+				a log scale. Light bars show times of at least one millisecond. Run it
+				yourself with <code>pnpm bench</code>.
 			</figcaption>
 		</figure>
 	);

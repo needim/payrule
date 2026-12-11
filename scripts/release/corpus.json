@@ -1,5 +1,5 @@
 {
-	"about": "Series whose occurrences scripts/release/facts.ts computes with the previous release and with this build, to list behaviour changes. The first thirteen are the playground stories' final series; the rest are edge cases. Add series; changing one changes what a release compares against.",
+	"about": "Stored inputs for release comparisons. A story ID links a case to the playground replay. A case can override the calendar or query. By default, query active dates from the start through December of the third year after it. Keep historical cases when adding new ones.",
 	"calendar": {
 		"weekendDays": [6, 7],
 		"holidays": [
@@ -106,7 +106,8 @@
 						}
 					}
 				]
-			}
+			},
+			"story": "salary"
 		},
 		{
 			"name": "Rent on the 31st",
@@ -157,7 +158,8 @@
 						"shift": 0
 					}
 				]
-			}
+			},
+			"story": "rent"
 		},
 		{
 			"name": "Credit card on the 15th",
@@ -211,7 +213,8 @@
 						"shift": 0
 					}
 				]
-			}
+			},
+			"story": "card"
 		},
 		{
 			"name": "12-month loan",
@@ -266,7 +269,8 @@
 					}
 				],
 				"until": "2026-11-04"
-			}
+			},
+			"story": "loan"
 		},
 		{
 			"name": "Every other Friday",
@@ -315,7 +319,8 @@
 						}
 					}
 				]
-			}
+			},
+			"story": "biweekly"
 		},
 		{
 			"name": "Insurance on 29 February",
@@ -358,7 +363,8 @@
 						}
 					}
 				]
-			}
+			},
+			"story": "insurance"
 		},
 		{
 			"name": "Paused membership",
@@ -415,7 +421,8 @@
 						"shift": 0
 					}
 				]
-			}
+			},
+			"story": "gym"
 		},
 		{
 			"name": "Rent on the last business day",
@@ -478,7 +485,8 @@
 						"shift": 0
 					}
 				]
-			}
+			},
+			"story": "office-rent"
 		},
 		{
 			"name": "Invoice, net 10 business days",
@@ -527,7 +535,8 @@
 						"shift": 0
 					}
 				]
-			}
+			},
+			"story": "invoice"
 		},
 		{
 			"name": "Last Friday of the month",
@@ -649,7 +658,8 @@
 						}
 					}
 				]
-			}
+			},
+			"story": "lessons"
 		},
 		{
 			"name": "Billing day shifted",
@@ -689,7 +699,8 @@
 						"shift": 0
 					}
 				]
-			}
+			},
+			"story": "phone"
 		},
 		{
 			"name": "Contract cancelled, then kept",
@@ -733,7 +744,8 @@
 						}
 					}
 				]
-			}
+			},
+			"story": "internet"
 		},
 		{
 			"name": "31st, day after in short months",
@@ -799,6 +811,197 @@
 					"grace": 20,
 					"roll": "modifiedFollowing"
 				}
+			}
+		},
+		{
+			"name": "Last Friday becomes the first Monday in September",
+			"series": {
+				"start": "2026-01-30",
+				"rule": {
+					"freq": "monthly",
+					"byWeekday": ["-1FR"]
+				},
+				"payment": {
+					"roll": "preceding"
+				},
+				"exceptions": [
+					{
+						"date": "2026-01-30",
+						"patch": {
+							"paid": true
+						}
+					},
+					{
+						"date": "2026-02-27",
+						"patch": {
+							"paid": true
+						}
+					},
+					{
+						"date": "2026-03-27",
+						"patch": {
+							"paid": true
+						}
+					}
+				],
+				"changes": [
+					{
+						"from": "2026-05-29",
+						"patch": {
+							"amount": 4800
+						}
+					},
+					{
+						"from": "2026-09-07",
+						"rule": {
+							"freq": "monthly",
+							"byWeekday": ["1MO"]
+						},
+						"payment": {
+							"grace": 0,
+							"roll": "preceding"
+						},
+						"shift": 0,
+						"start": "2026-09-25"
+					}
+				]
+			},
+			"story": "last-friday"
+		},
+		{
+			"name": "Sunday-start fortnight across New Year",
+			"series": {
+				"start": "2025-12-28",
+				"rule": {
+					"freq": "weekly",
+					"byWeekday": ["SU", "TU"],
+					"interval": 2,
+					"weekStart": "SU",
+					"count": 6
+				}
+			}
+		},
+		{
+			"name": "Christmas and Boxing Day substitutes",
+			"calendar": {
+				"holidayRules": [
+					{
+						"month": 12,
+						"day": 25,
+						"observed": "next"
+					},
+					{
+						"month": 12,
+						"day": 26,
+						"observed": "next"
+					}
+				]
+			},
+			"series": {
+				"start": "2021-12-24",
+				"rule": {
+					"freq": "daily",
+					"count": 6
+				},
+				"payment": {
+					"roll": "following"
+				}
+			}
+		},
+		{
+			"name": "Due before the start, with moves, cancellations and exact overrides",
+			"series": {
+				"start": "2026-02-01",
+				"rule": {
+					"freq": "monthly",
+					"count": 5
+				},
+				"payment": {
+					"roll": "preceding"
+				},
+				"exceptions": [
+					{
+						"date": "2026-03-01",
+						"moveTo": "2026-01-31",
+						"patch": {
+							"amount": 80
+						}
+					},
+					{
+						"date": "2026-04-01",
+						"dueDate": "2026-01-30",
+						"cancelled": true
+					},
+					{
+						"date": "2026-05-01",
+						"dueDate": "2026-02-01"
+					}
+				]
+			},
+			"query": {
+				"from": "2026-01-30",
+				"to": "2026-01-31",
+				"by": "dueDate",
+				"includeCancelled": true
+			}
+		},
+		{
+			"name": "Deferred installment keeps its old amount",
+			"series": {
+				"start": "2026-01-31",
+				"rule": {
+					"freq": "monthly",
+					"count": 4
+				},
+				"changes": [
+					{
+						"from": "2026-02-28",
+						"patch": {
+							"amount": 120
+						}
+					}
+				],
+				"exceptions": [
+					{
+						"date": "2026-01-31",
+						"cancelled": true
+					},
+					{
+						"date": "2026-04-30",
+						"patch": {
+							"amount": 100
+						}
+					}
+				]
+			},
+			"query": {
+				"from": "2026-01-01",
+				"to": "2026-04-30",
+				"includeCancelled": true
+			}
+		},
+		{
+			"name": "Counted installments with an inherited rule and new anchor",
+			"series": {
+				"start": "2026-01-01",
+				"rule": {
+					"freq": "weekly",
+					"count": 3
+				},
+				"until": "2026-03-03",
+				"changes": [
+					{
+						"from": "2026-01-01",
+						"rule": {
+							"freq": "monthly",
+							"count": 3
+						}
+					},
+					{
+						"from": "2026-01-08",
+						"start": "2026-01-03"
+					}
+				]
 			}
 		}
 	]

@@ -1,5 +1,5 @@
 // The docs pages: every MDX file in docs/content, with the metadata each one exports.
-import type { ComponentType } from "react";
+import { type ComponentType, lazy } from "react";
 import type { MDXComponents } from "mdx/types";
 
 export interface PageMeta {
@@ -24,20 +24,23 @@ interface PageModule {
 	meta: PageMeta;
 }
 
-const modules = import.meta.glob<PageModule>("../../content/*.mdx", {
+const metadata = import.meta.glob<PageMeta>("../../content/*.mdx", {
 	eager: true,
+	query: "?meta",
+	import: "meta",
 });
+const modules = import.meta.glob<PageModule>("../../content/*.mdx");
 
 export const SECTIONS: PageMeta["section"][] = ["Start", "Guide", "Reference"];
 
 /** Pages in sidebar order. The API reference and the playground are routes of their own. */
 export const pages: Page[] = Object.entries(modules)
-	.map(([file, module]) => {
+	.map(([file, load]) => {
 		const slug = file.replace(/^.*\/(.+)\.mdx$/, "$1");
 		return {
-			...module.meta,
+			...metadata[file],
 			path: slug === "index" ? "/" : `/${slug}`,
-			Content: module.default,
+			Content: lazy(load),
 		};
 	})
 	.sort(

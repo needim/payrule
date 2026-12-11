@@ -20,6 +20,9 @@ import {
 	totals,
 	updateEntry,
 } from "../src/model.ts";
+import type { Series } from "payrule";
+import { inMonth } from "../src/dates.ts";
+import { holidayOn } from "../src/holidays.ts";
 import { seedEntries } from "../src/seed.ts";
 
 const engine = makeEngine(true);
@@ -408,4 +411,100 @@ test("the sample household is valid and has every status", () => {
 	expect([...statuses].sort()).toEqual(["overdue", "paid", "upcoming"]);
 	expect(amountOn(engine, entries[2]!, "2026-12-01")).toBe(32_000);
 	expect(amountOn(engine, entries[2]!, "2026-11-01")).toBe(28_000);
+});
+
+describe("entry form and ledger agree", () => {
+	test("a moved one-off opens on its displayed day and a rename keeps the original key", () => {
+		const once: Draft = {
+			...rent,
+			start: today,
+			plan: { repeat: "once", roll: "none", count: null },
+		};
+		const moved = moveOccurrence(
+			engine,
+			markPaid(engine, createEntry("bill", once), today, true),
+			today,
+			"2026-12-17",
+		);
+		const draft = draftOf(engine, moved, today);
+		expect(draft.start).toBe("2026-12-17");
+		const renamed = updateEntry(
+			engine,
+			moved,
+			{ ...draft, name: "Bill" },
+			today,
+		);
+		expect(renamed.series.start).toBe(today);
+		expect(renamed.series.exceptions).toEqual(moved.series.exceptions);
+		expect(dates(renamed, "2026-12")).toEqual([
+			["2026-12-17", "2026-12-17", 1000, "paid"],
+		]);
+		const reset = updateEntry(
+			engine,
+			renamed,
+			{ ...draft, start: today },
+			today,
+		);
+		expect(dates(reset, "2026-12")).toEqual([[today, today, 1000, "paid"]]);
+	});
+	test("the preview counts a change from expense to income even with the same dates", () => {
+		const entry = markPaid(engine, createEntry("rent", rent), rent.start, true);
+		const draft = draftOf(engine, entry, today);
+		expect(
+			previewUpdate(engine, entry, { ...draft, kind: "income" }, today),
+		).toEqual({ changed: 12, added: 0, removed: 0 });
+		expect(
+			previewUpdate(engine, entry, { ...draft, name: "Flat" }, today),
+		).toEqual({ changed: 0, added: 0, removed: 0 });
+	});
+	test("several views reuse the compiled plan until an edit or calendar change", () => {
+		let calls = 0;
+		const local = {
+			...engine,
+			compile: <P>(series: Series<string, P>) => {
+				calls++;
+				return engine.compile(series);
+			},
+		};
+		const entry = createEntry("rent", rent);
+		monthRows(local, [entry], "2026-12", today);
+		around(local, entry, "2026-12-01", today, 2);
+		forecast(local, [entry], "2026-12", 12, today);
+		overdueBefore(local, [entry], "2026-12-01", today);
+		expect(calls).toBe(1);
+		const edited = markPaid(local, entry, "2026-12-01", true);
+		expect(monthRows(local, [edited], "2026-12", today)[0]?.status).toBe(
+			"paid",
+		);
+		expect(calls).toBe(2);
+		const holiday = createEntry("new-year", { ...rent, start: "2026-01-01" });
+		expect(
+			monthRows(local, [holiday], "2026-01", today)[0]?.occurrence.dueDate,
+		).toBe("2026-01-02");
+		expect(
+			monthRows(makeEngine(false), [holiday], "2026-01", today)[0]?.occurrence
+				.dueDate,
+		).toBe("2026-01-01");
+	});
+});
+
+describe("calendar selection and holiday labels", () => {
+	test("the selected day stays in the displayed month, including leap February", () => {
+		expect(inMonth("2026-01-31", "2026-02")).toBe("2026-02-28");
+		expect(inMonth("2026-01-31", "2028-02")).toBe("2028-02-29");
+		expect(inMonth("2026-12-15", "2027-01")).toBe("2027-01-15");
+	});
+	test("the calendar marks the same fixed holidays the payment policy uses in later years", () => {
+		expect(holidayOn("2016-07-15")).toBeUndefined();
+		expect(holidayOn("2017-07-15")?.en).toBe("Democracy Day");
+		expect(holidayOn("2029-01-01")?.tr).toBe("Yılbaşı");
+		expect(holidayOn("2029-03-09")).toBeUndefined();
+		expect(holidayOn("2027-05-19")?.en).toBe(
+			"Youth and Sports Day · Sacrifice Feast",
+		);
+		const bill = createEntry("bill", { ...rent, start: "2029-01-01" });
+		expect(
+			monthRows(engine, [bill], "2029-01", today)[0]?.occurrence.dueDate,
+		).toBe("2029-01-02");
+	});
 });

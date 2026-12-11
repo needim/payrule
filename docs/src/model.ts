@@ -1,5 +1,6 @@
 import {
 	type Change,
+	type CompiledSeries,
 	type Engine,
 	type OccurrenceEdit,
 	type PaymentPolicy,
@@ -50,15 +51,20 @@ export function clean<T>(value: T): T {
 	if (value && typeof value === "object") {
 		const result: Record<string, unknown> = {};
 		for (const [key, v] of Object.entries(value)) {
-			// `rule: null` means "no occurrences" in a change, so it stays.
-			if (v === undefined || (v === null && key !== "rule")) continue;
+			// A change can pause the rule or clear a policy, including with an empty policy.
+			if (
+				v === undefined ||
+				(v === null && key !== "rule" && key !== "payment")
+			)
+				continue;
 			if (Array.isArray(v) && v.length === 0) continue;
 			const cleaned = clean(v);
 			if (
 				cleaned &&
 				typeof cleaned === "object" &&
 				!Array.isArray(cleaned) &&
-				Object.keys(cleaned).length === 0
+				Object.keys(cleaned).length === 0 &&
+				key !== "payment"
 			) {
 				continue;
 			}
@@ -288,6 +294,57 @@ export function setSchedule(
 	});
 }
 
+/** What the schedule editor should show for this occurrence and those still to come. */
+export function scheduleAt(
+	series: PlaygroundSeries,
+	compiled: CompiledSeries<string, Patch>,
+	original: string,
+) {
+	let rule = series.rule;
+	let payment = series.payment;
+	let anchor = series.start;
+	let until: string | undefined;
+	for (const change of [...(series.changes ?? [])].sort((a, b) =>
+		a.from.localeCompare(b.from),
+	)) {
+		if (change.from > original) {
+			if (change.rule !== undefined) {
+				until = change.from;
+				break;
+			}
+			continue;
+		}
+		if (change.rule !== undefined) {
+			rule = change.rule;
+			anchor = change.from;
+		}
+		if (change.start != null) anchor = change.start;
+		if (change.payment !== undefined) payment = change.payment;
+	}
+	if (!rule) return { rule, payment };
+	rule = { ...rule };
+	if (rule.count != null) {
+		let remaining = 0;
+		for (const day of compiled.originals(original)) {
+			if (until && day >= until) break;
+			if (++remaining === rule.count) break;
+		}
+		rule.count = remaining;
+	}
+	// A short February's 28th may belong to a series anchored on the 31st.
+	if (
+		!rule.byWeekday?.length &&
+		!rule.byMonthDay?.length &&
+		!rule.byDayType &&
+		(rule.freq === "monthly" || rule.freq === "yearly")
+	) {
+		rule.byMonthDay = [Number(anchor.slice(8, 10))];
+		if (rule.freq === "yearly" && !rule.byMonth?.length)
+			rule.byMonth = [Number(anchor.slice(5, 7))];
+	}
+	return { rule, payment };
+}
+
 /** Switches to a new schedule from this original date on. */
 export function scheduleFrom(
 	state: PlaygroundState,
@@ -299,6 +356,12 @@ export function scheduleFrom(
 	real: Engine<string>,
 ): PlaygroundState {
 	const policy = { payment: { grace: 0, ...payment }, shift: 0 };
+	// A later "Starts" date is a lower bound in the editor. A change's start
+	// alone would only set the phase and could generate payments before then.
+	if (rule && start > original) {
+		const paused = addChange(real, state, { from: original, rule: null });
+		return addChange(real, paused, { from: start, start, rule, ...policy });
+	}
 	// A start the user chose, a pause, or a date the rule doesn't give (after a pause, say):
 	// the change is written as given.
 	if (

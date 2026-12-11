@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import ts from "typescript";
+import { cases, corpusLines, type CorpusCase } from "./corpus.ts";
 import { previousRelease } from "./versions.ts";
 
 type Bump = "initial" | "patch" | "minor" | "major";
@@ -208,38 +209,11 @@ if (previousDir) {
 
 // --- Behaviour: both builds over the corpus, occurrence by occurrence. -----------------------
 
-interface Corpus {
-	calendar: { weekendDays: number[]; holidays: string[] };
-	series: {
-		name: string;
-		series: { start: string } & Record<string, unknown>;
-	}[];
-}
-interface Build {
-	createEngine(options: unknown): {
-		compile(series: unknown): {
-			between(from: string, to: string): Record<string, unknown>[];
-		};
-	};
-}
-const corpus = JSON.parse(
-	readFileSync(join(import.meta.dirname, "corpus.json"), "utf8"),
-) as Corpus;
+type Build = Pick<typeof import("../../src"), "createEngine">;
 
-/** Each occurrence as one line, keyed by its original date; or the error the build threw. */
-function occurrences(build: Build, series: Corpus["series"][number]["series"]) {
+function occurrences(build: Build, entry: CorpusCase) {
 	try {
-		const engine = build.createEngine({
-			calendars: { default: corpus.calendar },
-		});
-		const to = `${Number(series.start.slice(0, 4)) + 3}-12-31`;
-		const lines = new Map<string, string>();
-		for (const o of engine.compile(series).between(series.start, to))
-			lines.set(
-				String(o.originalDate),
-				`date ${String(o.date)}, due ${String(o.dueDate)}${o.patch ? `, patch ${JSON.stringify(o.patch)}` : ""}`,
-			);
-		return lines;
+		return corpusLines(build.createEngine, entry);
 	} catch (error) {
 		return error instanceof Error ? error.message : String(error);
 	}
@@ -250,46 +224,42 @@ const load = async (file: string) =>
 const now = await load(builtCode);
 const behaviour: Facts["behaviour"] = {
 	checked: false,
-	series: corpus.series.length,
+	series: cases.length,
 	changed: [],
-	// The corpus must run on this build, first release or not.
-	errors: corpus.series.flatMap(({ name, series }) => {
-		const result = occurrences(now, series);
-		return typeof result === "string" ? [`${name}: ${result}`] : [];
-	}),
+	errors: [],
 };
-if (!previousDir) behaviour.reason = "First release: nothing to compare with.";
-else {
-	const old = await load(join(previousDir, "dist/index.js"));
-	behaviour.checked = true;
-	for (const { name, series } of corpus.series) {
-		const a = occurrences(old, series);
-		const b = occurrences(now, series);
-		const examples: Facts["behaviour"]["changed"][number]["examples"] = [];
-		let count = 0;
-		if (typeof a === "string" || typeof b === "string") {
-			if (a !== b) {
-				count = 1;
-				examples.push({
-					originalDate: "",
-					before:
-						typeof a === "string" ? `throws: ${a}` : `${a.size} occurrences`,
-					after:
-						typeof b === "string" ? `throws: ${b}` : `${b.size} occurrences`,
-				});
-			}
-		} else {
-			for (const key of new Set([...a.keys(), ...b.keys()])) {
-				const x = a.get(key) ?? "none";
-				const y = b.get(key) ?? "none";
-				if (x === y) continue;
-				count++;
-				if (examples.length < 5)
-					examples.push({ originalDate: key, before: x, after: y });
-			}
+const old = previousDir ? await load(join(previousDir, "dist/index.js")) : null;
+behaviour.checked = old !== null;
+if (!old) behaviour.reason = "First release: nothing to compare with.";
+for (const entry of cases) {
+	const { name } = entry;
+	const b = occurrences(now, entry);
+	if (typeof b === "string") behaviour.errors.push(`${name}: ${b}`);
+	if (!old) continue;
+	const a = occurrences(old, entry);
+	const examples: Facts["behaviour"]["changed"][number]["examples"] = [];
+	let count = 0;
+	if (typeof a === "string" || typeof b === "string") {
+		if (a !== b) {
+			count = 1;
+			examples.push({
+				originalDate: "",
+				before:
+					typeof a === "string" ? `throws: ${a}` : `${a.size} occurrences`,
+				after: typeof b === "string" ? `throws: ${b}` : `${b.size} occurrences`,
+			});
 		}
-		if (count) behaviour.changed.push({ series: name, count, examples });
+	} else {
+		for (const key of new Set([...a.keys(), ...b.keys()])) {
+			const x = a.get(key) ?? "none";
+			const y = b.get(key) ?? "none";
+			if (x === y) continue;
+			count++;
+			if (examples.length < 5)
+				examples.push({ originalDate: key, before: x, after: y });
+		}
 	}
+	if (count) behaviour.changed.push({ series: name, count, examples });
 }
 
 // --- The smallest version bump the facts allow. ----------------------------------------------

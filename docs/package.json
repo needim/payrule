@@ -4,6 +4,7 @@
 	"type": "module",
 	"scripts": {
 		"dev": "vp dev",
+		"test": "vp test run",
 		"build": "vp build && vp build --ssr src/entry-server.tsx --outDir dist-server && node scripts/prerender.ts",
 		"preview": "vp preview --outDir dist",
 		"deploy": "cf deploy ./dist"

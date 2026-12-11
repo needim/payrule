@@ -456,3 +456,27 @@ describe("nearest", () => {
 		).toEqual(["2026-12-25"]);
 	});
 });
+
+it.each(["daily", "weekly", "monthly", "yearly"] as const)(
+	"expands only the requested %s period on a sparse calendar",
+	(freq) => {
+		const years: number[] = [];
+		const engine = createEngine({
+			calendars: {
+				default: {
+					holidays: (year) => {
+						years.push(year);
+						return [];
+					},
+				},
+			},
+		});
+		const start = "2026-06-01";
+		const series = engine.compile({
+			start,
+			rule: { freq, interval: 1000, byDayType: "businessDay" },
+		});
+		expect(series.between(start, start).map((o) => o.date)).toEqual([start]);
+		expect(years).toEqual([2025, 2026, 2027]);
+	},
+);

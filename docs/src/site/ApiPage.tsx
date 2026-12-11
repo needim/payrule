@@ -4,6 +4,8 @@ import raw from "virtual:payrule-api";
 import type { ApiEntry } from "../../scripts/api-model.ts";
 
 import { Fragment, type ReactNode } from "react";
+import { Layout } from "./Layout";
+import { apiPage } from "./pages";
 
 const entries = raw as (Omit<ApiEntry, "members" | "examples"> & {
 	signatureHtml: string;
@@ -69,7 +71,7 @@ function inline(text: string): ReactNode[] {
 		);
 }
 
-export const apiHeadings = (): { id: string; text: string; depth: number }[] =>
+const apiHeadings = (): { id: string; text: string; depth: number }[] =>
 	Object.keys(MODULES).flatMap((module) => {
 		const inModule = entries.filter((e) => e.module === module);
 		return inModule.length
@@ -80,9 +82,9 @@ export const apiHeadings = (): { id: string; text: string; depth: number }[] =>
 			: [];
 	});
 
-export function ApiPage() {
+export default function ApiPage() {
 	return (
-		<>
+		<Layout title={apiPage.title} headings={apiHeadings()}>
 			<h1>API reference</h1>
 			<p className="lede">
 				Every export of <code>payrule</code>, generated from the source with the
@@ -138,6 +140,6 @@ export function ApiPage() {
 					</section>
 				);
 			})}
-		</>
+		</Layout>
 	);
 }

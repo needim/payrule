@@ -104,6 +104,7 @@ export function ScheduleEditor({
 	onSubmit,
 	preview,
 	lockStart,
+	minStart,
 	note,
 }: {
 	start: string;
@@ -114,6 +115,7 @@ export function ScheduleEditor({
 	/** The first few dates the form would produce, to show before saving. */
 	preview?: (value: ScheduleValue) => PreviewDate[];
 	lockStart?: boolean;
+	minStart?: string;
 	note?: ReactNode;
 }) {
 	const initial = useMemo(
@@ -127,6 +129,8 @@ export function ScheduleEditor({
 
 	const result = fromForm(form);
 	const issues = result.rule ? validateRule(result.rule) : [];
+	if (minStart && result.start < minStart)
+		issues.push("Choose the selected payment’s date or a later start.");
 	if (form.freq === "weekly" && form.weekdays.length === 0)
 		issues.push("Pick at least one weekday.");
 	if (form.freq === "yearly" && form.months.length === 0)

@@ -72,10 +72,12 @@ import {
 	type EntryData,
 	type Patch,
 	patchesTouching,
+	scheduleAt,
 } from "./model";
 import { describe, formatDate, WEEKDAYS } from "./schedule";
 import {
 	followingEdit,
+	followingSchedule,
 	newStory,
 	numberOf,
 	type Op,
@@ -357,6 +359,13 @@ export function App() {
 		[compiled, state, limit],
 	);
 	const width = indexWidth(rows);
+	const selectedSchedule = useMemo(
+		() =>
+			modal?.kind === "schedule" && compiled.series
+				? scheduleAt(state.series, compiled.series, modal.row.original)
+				: null,
+		[modal, compiled.series, state.series],
+	);
 
 	const orphans = useMemo(
 		() =>
@@ -391,10 +400,8 @@ export function App() {
 					rule: value.rule,
 					payment: value.payment ?? null,
 				});
-				const end = `${Number(value.start.slice(0, 4)) + 3}-12-31`;
 				return series
-					.between(value.start, end)
-					.slice(0, 3)
+					.upcoming(value.start, 3)
 					.map((o) => ({ date: o.date, due: o.dueDate }));
 			} catch {
 				return [];
@@ -1248,7 +1255,7 @@ export function App() {
 				</Modal>
 			)}
 
-			{modal?.kind === "schedule" && (
+			{modal?.kind === "schedule" && selectedSchedule && (
 				<Modal
 					wide
 					title={`Change schedule from ${formatIndex(modal.row.n, width)}`}
@@ -1257,8 +1264,9 @@ export function App() {
 				>
 					<ScheduleEditor
 						start={modal.row.original}
-						rule={state.series.rule}
-						payment={state.series.payment}
+						minStart={modal.row.original}
+						rule={selectedSchedule.rule}
+						payment={selectedSchedule.payment}
 						submitLabel={`Apply from ${formatIndex(modal.row.n, width)}`}
 						preview={previewDates}
 						note={
@@ -1277,14 +1285,7 @@ export function App() {
 							payment?: PaymentPolicy;
 						}) =>
 							run(
-								{
-									type: "scheduleFrom",
-									date: modal.row.original,
-									start:
-										start < modal.row.original ? modal.row.original : start,
-									rule,
-									payment,
-								},
+								followingSchedule(modal.row.original, { start, rule, payment }),
 								`${describe(start, rule, payment).split(", from")[0]} from here`,
 								"schedule",
 								describe(start, rule, payment),

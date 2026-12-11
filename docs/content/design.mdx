@@ -170,7 +170,9 @@ Rules work on calendar dates: no hourly rules, no time zones. A rule that ends a
 
 ## Scaling
 
-A query costs what its range holds, not how old the series is. PayRule jumps straight to the period containing the start of the range (one period early, since `skip: "forward"` can spill a day over) and walks from there, so a month in 2026 and a month in 2500 cost the same. That jump is only an optimization: every range gives exactly what walking from the first occurrence and filtering would, and the test suite checks it on random series.
+For a regular monthly payment, asking for March 2500 takes about as much work as asking for March 2026. Within each segment, PayRule jumps to the first period that can contribute a date. For monthly `skip: "forward"`, it also checks whether the previous month spills into this one. Tests compare these jumps with walking from the start and filtering.
+
+Changes, moves and payment policies affect the cost. Looking up one original date uses a binary search over changes. A range query visits the segments and builds a sorted index of moved payments and exact due dates on first use. Business-day grace can require looking back well before the query window. Reuse a compiled series for repeated queries while its schedule and calendar stay the same.
 
 <Timings />
 
@@ -237,4 +239,4 @@ await payments("2026-03-01", "2026-03-31");
 
 - **Range queries never change results.** `between(a, b)` equals walking every occurrence from the start and keeping those in the range.
 - **Deterministic and pure.** No `Date.now()`, no randomness; input is never mutated.
-- **Releases don't move dates by accident.** Every release compares three years of a corpus of real-world series, occurrence by occurrence, against the previous one; a change that moves a date shows in review and in the release notes.
+- **Releases don't move dates by accident.** Each release compares the same schedules and query windows against the previous version, occurrence by occurrence. Changes to existing dates or due dates show up in review and in the release notes.

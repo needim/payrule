@@ -41,14 +41,20 @@ const sacrifice = [
 	"2027-05-19",
 ];
 
-/** The fixed holidays, by rule: the engine finds them for any year. */
-export const HOLIDAY_RULES: readonly HolidayRule[] = fixed.map(([day]) => {
-	const [month, date] = day.split("-").map(Number) as [number, number];
-	// Democracy Day has been a public holiday since 2017.
-	return day === "07-15"
-		? { month, day: date, fromYear: 2017 }
-		: { month, day: date };
-});
+const fixedByDay = new Map<string, { rule: HolidayRule; name: Holiday }>(
+	fixed.map(([key, tr, en]) => {
+		const [month, day] = key.split("-").map(Number) as [number, number];
+		// Democracy Day has been a public holiday since 2017.
+		const rule =
+			key === "07-15" ? { month, day, fromYear: 2017 } : { month, day };
+		return [key, { rule, name: { tr, en } }];
+	}),
+);
+
+export const HOLIDAY_RULES: readonly HolidayRule[] = Array.from(
+	fixedByDay.values(),
+	({ rule }) => rule,
+);
 
 /** The religious holidays, for the years they are listed. */
 export const MOVING_HOLIDAYS: readonly string[] = [...ramadan, ...sacrifice];
@@ -61,12 +67,7 @@ export interface Holiday {
 	en: string;
 }
 
-export const HOLIDAYS: ReadonlyMap<string, Holiday> = new Map<string, Holiday>([
-	...[2025, 2026, 2027].flatMap((year) =>
-		fixed.map(
-			([day, tr, en]) => [`${year}-${day}`, { tr, en }] as [string, Holiday],
-		),
-	),
+const moving = new Map<string, Holiday>([
 	...ramadan.map(
 		(date) =>
 			[date, { tr: "Ramazan Bayramı", en: "Ramadan Feast" }] as [
@@ -82,3 +83,15 @@ export const HOLIDAYS: ReadonlyMap<string, Holiday> = new Map<string, Holiday>([
 			],
 	),
 ]);
+
+/** Use the engine's year limits for labels and show both names on a shared day. */
+export function holidayOn(date: string): Holiday | undefined {
+	const feast = moving.get(date);
+	const annual = fixedByDay.get(date.slice(5));
+	if (!annual || Number(date.slice(0, 4)) < (annual.rule.fromYear ?? 0))
+		return feast;
+	const { tr, en } = annual.name;
+	return feast
+		? { tr: `${tr} · ${feast.tr}`, en: `${en} · ${feast.en}` }
+		: annual.name;
+}

@@ -469,3 +469,49 @@ it("compact keeps a value a change repeats, for an edit to the change before it"
 	expect(later(engine.compact(series))).toBe(later(series));
 	expect(later(series)).toBe(100);
 });
+
+describe("patch field names from stored data", () => {
+	const start = "2026-01-01";
+	const engine = createEngine();
+	it("keeps every own field through edits, compilation and compaction", () => {
+		const patch = {
+			["__proto__"]: { amount: 99 },
+			constructor: 1,
+			toString: "label",
+		};
+		const edited = engine.editOccurrence({ start }, start, { patch });
+		expect(edited.exceptions?.[0]?.patch).toStrictEqual(patch);
+		const result = engine
+			.compile(engine.compact(edited))
+			.occurrence(start)?.patch;
+		expect(result).toStrictEqual(patch);
+		expect(Object.getPrototypeOf(result)).toBe(Object.prototype);
+	});
+	it("compares only the keys each side stored", () => {
+		const base: Series = {
+			start,
+			exceptions: [{ date: start, patch: { paid: true } }],
+		};
+		const mine = engine.editOccurrence(base, start, {
+			patch: { constructor: 1, ["__proto__"]: 12 },
+		});
+		const theirs = engine.editOccurrence(base, start, {
+			patch: { toString: 2, ["__proto__"]: 13 },
+		});
+		const result = engine.merge(base, mine, theirs);
+		expect(result.conflicts).toEqual([
+			{
+				path: "exceptions[2026-01-01].patch.__proto__",
+				base: undefined,
+				mine: 12,
+				theirs: 13,
+			},
+		]);
+		expect(result.series.exceptions?.[0]?.patch).toStrictEqual({
+			paid: true,
+			constructor: 1,
+			toString: 2,
+			["__proto__"]: 12,
+		});
+	});
+});

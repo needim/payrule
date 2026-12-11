@@ -44,12 +44,23 @@ export const holidayName = (date: string) =>
 
 export type DiffLine = { kind: "same" | "add" | "remove"; text: string };
 
-/** Line diff (longest common subsequence). Inputs are small JSON documents. */
+/** Leave unchanged runs at either end out of the quadratic LCS table. */
 export function diffLines(before: string, after: string): DiffLine[] {
-	const a = before ? before.split("\n") : [];
-	const b = after.split("\n");
-	const table = Array.from({ length: a.length + 1 }, () =>
-		Array.from({ length: b.length + 1 }, () => 0),
+	const left = before ? before.split("\n") : [];
+	const right = after.split("\n");
+	let start = 0,
+		end = left.length,
+		stop = right.length;
+	while (start < end && start < stop && left[start] === right[start]) start++;
+	while (end > start && stop > start && left[end - 1] === right[stop - 1]) {
+		end--;
+		stop--;
+	}
+	const a = left.slice(start, end);
+	const b = right.slice(start, stop);
+	const table = Array.from(
+		{ length: a.length + 1 },
+		() => new Uint32Array(b.length + 1),
 	);
 	for (let i = a.length - 1; i >= 0; i--) {
 		for (let j = b.length - 1; j >= 0; j--) {
@@ -59,7 +70,9 @@ export function diffLines(before: string, after: string): DiffLine[] {
 					: Math.max(table[i + 1][j], table[i][j + 1]);
 		}
 	}
-	const lines: DiffLine[] = [];
+	const lines: DiffLine[] = left
+		.slice(0, start)
+		.map((text) => ({ kind: "same", text }));
 	let i = 0;
 	let j = 0;
 	while (i < a.length && j < b.length) {
@@ -75,6 +88,7 @@ export function diffLines(before: string, after: string): DiffLine[] {
 	}
 	while (i < a.length) lines.push({ kind: "remove", text: a[i++] });
 	while (j < b.length) lines.push({ kind: "add", text: b[j++] });
+	for (const text of left.slice(end)) lines.push({ kind: "same", text });
 	return lines;
 }
 
@@ -182,10 +196,11 @@ export function ledgerRow(
 	};
 }
 
-export const formatMoney = (amount: number) =>
-	new Intl.NumberFormat("tr-TR", {
-		style: "currency",
-		currency: "TRY",
-		maximumFractionDigits: 2,
-		minimumFractionDigits: 0,
-	}).format(amount);
+const currency = new Intl.NumberFormat("tr-TR", {
+	style: "currency",
+	currency: "TRY",
+	maximumFractionDigits: 2,
+	minimumFractionDigits: 0,
+});
+
+export const formatMoney = (amount: number) => currency.format(amount);

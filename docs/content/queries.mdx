@@ -110,7 +110,8 @@ series.occurrence("2026-03-15"); // by original date, cancelled or not
 - `upcoming` gives the next `count` occurrences on or after a date ("the next five payments"), by date or by due date, without guessing a range.
 - Exact due dates also take precedence in `next`, `previous`, `upcoming` and `bounds`. A long closure covering the payment's original date has no effect on its explicitly set due date.
 - `occurrence` looks one up by its **original date**, the key your exceptions use. It finds cancelled ones too, and gives `null` when the rule doesn't give that date.
-- `next`, `previous` and `occurrence` give `null` when there is nothing: past the end of the series, or more than 1,000 years on.
+- `next` and `previous` return `null` if they find no active payment within their 1,000-year search window. `upcoming` uses the same forward limit and may return fewer than requested.
+- `occurrence(originalDate)` checks that original date directly. It returns the occurrence even if cancelled, or `null` if the rule gives no occurrence on that date.
 
 <Callout>
 **For a reminder, ask twice.** `next(date, { by: "dueDate" })` gives one occurrence, but several can share a due date: Saturday's and Sunday's both roll to Monday. Ask for the due day first, then for everything due on it with `between(due, due, { by: "dueDate" })`.

@@ -65,12 +65,15 @@ export function parseRRule(text: string): Rule<string> {
 	const rule: { -readonly [K in keyof Rule<string>]?: Rule<string>[K] } = {};
 	let skip: Rule["skip"] = "omit";
 	const body = text.trim().replace(/^RRULE:/i, "");
+	const seen = new Set<string>();
 	for (const part of body.split(";")) {
 		if (part === "") continue;
 		const at = part.indexOf("=");
 		const name = part.slice(0, at).toUpperCase();
 		const value = part.slice(at + 1).toUpperCase();
 		if (at < 1 || value === "") fail(`Invalid RRULE part: ${part}`);
+		if (seen.has(name)) fail(`Duplicate RRULE part: ${name}`);
+		seen.add(name);
 		switch (name) {
 			case "FREQ":
 				rule.freq =
@@ -86,7 +89,10 @@ export function parseRRule(text: string): Rule<string> {
 				rule.count = one(value, name);
 				break;
 			case "UNTIL": {
-				const date = /^(\d{4})(\d{2})(\d{2})(T\d{6}Z?)?$/.exec(value);
+				const date =
+					/^(\d{4})(\d{2})(\d{2})(?:T(?:[01]\d|2[0-3])[0-5]\d(?:[0-5]\d|60)Z?)?$/.exec(
+						value,
+					);
 				if (
 					!date ||
 					!isValidCivil(Number(date[1]), Number(date[2]), Number(date[3]))
@@ -98,7 +104,7 @@ export function parseRRule(text: string): Rule<string> {
 			case "BYDAY":
 				rule.byWeekday = value.split(",").map(
 					// "+1MO" is "1MO"; the rule's own check finds anything else that is wrong.
-					(day) => day.replace(/^\+/, "") as WeekdaySpec,
+					(day) => day.replace(/^\+(?=\d)/, "") as WeekdaySpec,
 				);
 				break;
 			case "BYMONTHDAY":

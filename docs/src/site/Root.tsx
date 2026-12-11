@@ -8,7 +8,6 @@ import {
 	Suspense,
 	useEffect,
 } from "react";
-import { ApiPage, apiHeadings } from "./ApiPage";
 import { CodeBlock } from "./CodeBlock";
 import { OrphanedEdit, RowsVsRule, SyncChecklist, Timings } from "./Design";
 import { Example, HoverOrTap, Household } from "./Example";
@@ -18,8 +17,10 @@ import type { Mark } from "../marks";
 import { Layout } from "./Layout";
 import { Output } from "./Output";
 import { TryIt } from "./TryIt";
-import { API_PATH, apiPage, pages, PLAYGROUND_PATH } from "./pages";
+import { API_PATH, pages, PLAYGROUND_PATH } from "./pages";
 import { RouterProvider, useRouter } from "./router";
+
+const ApiPage = lazy(() => import("./ApiPage"));
 
 // The playground is its own chunk: docs pages load it once they've settled, in the
 // background, so opening it is instant rather than a wait on a blank window.
@@ -119,12 +120,7 @@ function Route() {
 	}, [path]);
 
 	if (path === PLAYGROUND_PATH) return <Playground />;
-	if (path === API_PATH)
-		return (
-			<Layout title={apiPage.title} headings={apiHeadings()}>
-				<ApiPage />
-			</Layout>
-		);
+	if (path === API_PATH) return <ApiPage />;
 	const page = pages.find((p) => p.path === path);
 	if (!page)
 		return (

@@ -118,6 +118,24 @@ export function followingEdit(
 	};
 }
 
+/** The form's "Once" gives one payment. A stored null rule would pause the series. */
+export function followingSchedule(
+	date: string,
+	{
+		start,
+		rule,
+		payment,
+	}: { start: string; rule: Rule | null; payment?: PaymentPolicy },
+): Extract<Op, { type: "scheduleFrom" }> {
+	return {
+		type: "scheduleFrom",
+		date,
+		start: start < date ? date : start,
+		rule: rule ?? { freq: "daily", count: 1 },
+		payment,
+	};
+}
+
 /** Applies one step. Throws with a readable reason when the step no longer fits. */
 export function applyOp(
 	state: PlaygroundState,
@@ -139,14 +157,19 @@ export function applyOp(
 		case "paid":
 			return setPaid(engine, state, op.date, op.paid);
 		case "paidUpTo": {
-			let next = state;
 			const compiled = engine.compile(state.series);
+			const paid = [];
 			for (const original of compiled.originals()) {
-				if (original > op.date) break;
 				if (!compiled.occurrence(original)?.cancelled)
-					next = setPaid(engine, next, original, true);
+					paid.push({ date: original, patch: { paid: true } });
+				if (original >= op.date) break;
 			}
-			return next;
+			// Fold the batch once instead of recompiling every preceding edit for each row.
+			const { exceptions } = engine.compact({
+				...state.series,
+				exceptions: [...(state.series.exceptions ?? []), ...paid],
+			});
+			return { ...state, series: { ...state.series, exceptions } };
 		}
 		case "editOnly":
 			return editOnly(engine, state, op.date, op.patch, op.moveTo);
@@ -219,13 +242,8 @@ export function numberOf(
 	date: string,
 	engine: Engine<string>,
 ): number | undefined {
-	let n = 0;
 	try {
-		for (const original of engine.compile(state.series).originals()) {
-			n++;
-			if (original === date) return n;
-			if (original > date || n > 5000) return undefined;
-		}
+		return engine.compile(state.series).ordinal(date) ?? undefined;
 	} catch {
 		// an invalid series has no numbers
 	}

@@ -43,6 +43,23 @@ const salary: Series = {
 };
 const old = engine.compile(salary);
 const daily = engine.compile({ start: "1990-01-01", rule: { freq: "daily" } });
+const invoices = engine.compile({
+	start: "1990-01-01",
+	rule: { freq: "daily" },
+	payment: { grace: 90, graceUnit: "businessDays" },
+});
+const dated = engine.compile({
+	start: "1990-01-01",
+	rule: { freq: "daily" },
+	changes: Array.from({ length: 10_000 }, (_, i) => ({
+		from: new Date(Date.UTC(1990, 0, i + 1)).toISOString().slice(0, 10),
+		shift: 1,
+	})),
+});
+const streams = Array.from({ length: 100 }, (_, key) => ({
+	key,
+	series: engine.compile({ start: "1990-01-01", rule: { freq: "daily" } }),
+}));
 
 // 36 years of monthly edits (one per occurrence) and a change every year.
 const heavy: Series = {
@@ -78,6 +95,15 @@ const cases: [string, () => unknown, number?][] = [
 		() => old.between("2500-03-01", "2500-03-31"),
 	],
 	["next() from a date in 2026", () => old.next("2026-12-09")],
+	["One payment among 10,000 changes", () => dated.occurrence("1990-03-01")],
+	[
+		"Next five from 100 daily schedules",
+		() => engine.upcoming(streams, "2026-03-01", 5),
+	],
+	[
+		"Invoices due in March with 90 business days of grace",
+		() => invoices.between("2026-03-01", "2026-03-31", { by: "dueDate" }),
+	],
 	[
 		"One month of a daily series started in 1990",
 		() => daily.between("2026-03-01", "2026-03-31"),

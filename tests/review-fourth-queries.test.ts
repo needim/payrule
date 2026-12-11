@@ -12,6 +12,83 @@ const start = "2026-01-01";
 const iso = (day: number) => isoDateAdapter.fromParts(fromEpochDay(day));
 const jan = toEpochDay(2026, 1, 1);
 describe("materializing only the payments selected", () => {
+	it("does not run an exception's policy for empty requests", () => {
+		const engine = createEngine({
+			calendars: {
+				default: {
+					holidays: () => {
+						throw new Error("empty query asked for holidays");
+					},
+				},
+			},
+		});
+		const s = engine.compile({
+			start,
+			payment: { roll: "following" },
+			exceptions: [{ date: start, moveTo: "2026-01-02" }],
+		});
+		expect(s.upcoming(start, 0, { by: "dueDate" })).toEqual([]);
+		expect(s.between("2026-01-02", start, { by: "dueDate" })).toEqual([]);
+	});
+	it.each([false, true])(
+		"skips cancelled payments in long closures (moved: %s)",
+		(moved) => {
+			const active = "2024-01-01";
+			const closed = Array.from({ length: 397 }, (_, n) =>
+				iso(toEpochDay(2025, 1, 1) + n),
+			);
+			const s = createEngine({
+				calendars: { default: { holidays: closed } },
+			}).compile({
+				start: active,
+				rule: { freq: "yearly", count: 2 },
+				payment: { roll: "following" },
+				exceptions: [
+					{
+						date: "2025-01-01",
+						cancelled: true,
+						...(moved && { moveTo: "2025-01-02" }),
+					},
+				],
+			});
+			const options = { by: "dueDate", inclusive: true } as const;
+			const expected = s.occurrence(active);
+			expect(s.between(active, start, options)).toEqual([expected]);
+			expect(s.next(active, options)).toEqual(expected);
+			expect(s.previous(start, options)).toEqual(expected);
+			expect(s.upcoming(active, 2, options)).toEqual([expected]);
+			expect(() =>
+				s.between(active, start, { ...options, includeCancelled: true }),
+			).toThrow();
+			expect(s.next(active, options)).toEqual(expected);
+		},
+	);
+	it("keeps cancelled moves and ordinary due dates in bounds after active-only searches", () => {
+		const s = createEngine().compile({
+			start,
+			rule: { freq: "daily", count: 3 },
+			payment: { grace: 5 },
+			exceptions: [
+				{ date: start, cancelled: true, moveTo: "2025-01-01" },
+				{ date: "2026-01-03", cancelled: true },
+			],
+		});
+		const options = { by: "dueDate" } as const;
+		expect(s.upcoming(start, 3, options).map((o) => o.dueDate)).toEqual([
+			"2026-01-07",
+		]);
+		expect(s.previous(start, options)).toBeNull();
+		expect(s.bounds()).toEqual({ from: "2025-01-01", to: "2026-01-08" });
+		expect(
+			s
+				.between("2025-01-01", "2026-01-09", {
+					...options,
+					includeCancelled: true,
+				})
+				.map((o) => o.dueDate),
+		).toEqual(["2025-01-06", "2026-01-07", "2026-01-08"]);
+		expect(s.previous(start, options)).toBeNull();
+	});
 	it("finds an exact due date inside a closure longer than 366 days", () => {
 		const dueDate = "2025-01-01";
 		const closed = Array.from({ length: 397 }, (_, n) =>

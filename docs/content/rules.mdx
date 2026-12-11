@@ -285,6 +285,7 @@ Both keep the **meaning**, not just the fields, so a rule gives the same dates o
 
 - **Reading: no `SKIP` means omit.** An RRULE leaves out a day a month doesn't have (no 31 April), so `parseRRule` sets `skip: "omit"`, and the dates match what the calendar shows.
 - **Writing: PayRule's default is spelled out.** `skip: "backward"` is written as `SKIP=BACKWARD` (RFC 7529), but only when the rule names a day some months don't have, like the 31st. Everywhere else it is left out, so most rules come out as plain RFC 5545 that any calendar reads.
+- Each part can appear only once, even with different casing. `parseRRule` rejects duplicate parts, invalid times in `UNTIL` and malformed weekday ordinals such as `+MO`. Use `MO` for Monday or `+1MO` for the first Monday.
 - An `until` value must pass the ISO adapter's date check and fit the four-digit year in an iCalendar date. A value such as `"2026-01-01oops"` raises a `PayruleError`.
 - **What the other side can't say throws.** It is an error, never a silently dropped part:
 

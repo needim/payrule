@@ -13,7 +13,6 @@ import {
 	useEffect,
 	useLayoutEffect,
 	useMemo,
-	useRef,
 	useState,
 } from "react";
 
@@ -30,6 +29,31 @@ const RouterContext = createContext<Router>({ path: "/", navigate: () => {} });
 
 export const useRouter = (): Router => useContext(RouterContext);
 
+interface PageRequest {
+	path: string;
+	committed?: () => void;
+}
+
+/** A view transition can start late, and a page can still be loading on the next click. */
+export function createNavigation(show: (page: PageRequest) => void) {
+	let latest: PageRequest | undefined;
+	return (path: string, after?: () => void) => {
+		// Release the previous view transition even if React never commits its page.
+		latest?.committed?.();
+		const page: PageRequest = { path };
+		latest = page;
+		return async () => {
+			if (latest !== page) return;
+			await new Promise<void>((resolve) => {
+				page.committed = resolve;
+				// Even the current path must supersede a pending change to another path.
+				show(page);
+			});
+			if (latest === page) after?.();
+		};
+	};
+}
+
 export function RouterProvider({
 	initialPath,
 	children,
@@ -37,39 +61,37 @@ export function RouterProvider({
 	initialPath: string;
 	children: ReactNode;
 }) {
-	const [path, setPath] = useState(() => normalize(initialPath));
-	const current = useRef(path);
-	// Resolves the view transition's update once React has committed the new path.
-	const committed = useRef<(() => void) | null>(null);
+	const [page, setPage] = useState<PageRequest>(() => ({
+		path: normalize(initialPath),
+	}));
+	const { path } = page;
+	const [begin] = useState(() =>
+		createNavigation((request) => startTransition(() => setPage(request))),
+	);
 	useLayoutEffect(() => {
-		current.current = path;
-		committed.current?.();
-		committed.current = null;
-	}, [path]);
+		page.committed?.();
+	}, [page]);
 
 	/** Shows `next`, then runs `after` (scrolling), inside a view transition when there is one. */
-	const go = useCallback((next: string, after?: () => void) => {
-		// A transition: a page still loading (the playground's chunk) leaves the current one on
-		// screen instead of blanking the window for a Suspense fallback.
-		const update = () =>
-			new Promise<void>((resolve) => {
-				if (next === current.current) return resolve();
-				committed.current = resolve;
-				startTransition(() => setPath(next));
-			});
-		const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-		if (!document.startViewTransition || still) {
-			void update().then(() => after?.());
-			return;
-		}
-		const transition = document.startViewTransition(async () => {
-			await update();
-			after?.();
-		});
-		// A transition the browser skips (a second click mid-way) still updates; nothing to report.
-		transition.ready.catch(() => {});
-		transition.finished.catch(() => {});
-	}, []);
+	const go = useCallback(
+		(next: string, after?: () => void) => {
+			// A transition: a page still loading (the playground's chunk) leaves the current one on
+			// screen instead of blanking the window for a Suspense fallback.
+			const update = begin(next, after);
+			const still = window.matchMedia(
+				"(prefers-reduced-motion: reduce)",
+			).matches;
+			if (!document.startViewTransition || still) {
+				void update();
+				return;
+			}
+			const transition = document.startViewTransition(update);
+			// A transition the browser skips (a second click mid-way) still updates; nothing to report.
+			transition.ready.catch(() => {});
+			transition.finished.catch(() => {});
+		},
+		[begin],
+	);
 
 	const navigate = useCallback(
 		(href: string) => {

@@ -355,21 +355,6 @@ export interface Engine<D> {
 		rule: Rule<D>,
 	): Series<D, P>;
 	/**
-	 * Carries an edit over: a copy of `series` with the exception stored for `date` moved onto
-	 * the occurrence of `toOriginalDate`. For exceptions a schedule change left without a date
-	 * (see `orphans()`), once the app or the user has chosen which occurrence took its place.
-	 *
-	 * When that occurrence has an exception of its own, this throws unless `onCollision` is
-	 * `"merge"`: the two are then merged, the occurrence's own fields over the carried ones.
-	 *
-	 * @example
-	 * ```ts
-	 * for (const orphan of engine.compile(series).orphans()) {
-	 *   if (orphan.after) series = engine.moveException(series, orphan.date, orphan.after);
-	 * }
-	 * ```
-	 */
-	/**
 	 * What an edit will do, before it is saved: the occurrences with a `date` in `[from, to]`
 	 * that differ between two versions of a series.
 	 *
@@ -399,6 +384,21 @@ export interface Engine<D> {
 		from: D,
 		to: D,
 	): SeriesDiff<D, P>;
+	/**
+	 * Carries an edit over: a copy of `series` with the exception stored for `date` moved onto
+	 * the occurrence of `toOriginalDate`. For exceptions a schedule change left without a date
+	 * (see `orphans()`), once the app or the user has chosen which occurrence took its place.
+	 *
+	 * When that occurrence has an exception of its own, this throws unless `onCollision` is
+	 * `"merge"`: the two are then merged, the occurrence's own fields over the carried ones.
+	 *
+	 * @example
+	 * ```ts
+	 * for (const orphan of engine.compile(series).orphans()) {
+	 *   if (orphan.after) series = engine.moveException(series, orphan.date, orphan.after);
+	 * }
+	 * ```
+	 */
 	moveException<P = Record<string, unknown>>(
 		series: Series<D, P>,
 		date: D,
@@ -799,10 +799,11 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 				plain: boolean,
 			): Fields => {
 				const value = (record: Fields | undefined, key: string) => {
-					const v = record?.[key];
+					const v =
+						record && Object.hasOwn(record, key) ? record[key] : undefined;
 					return v === null && !plain && !keep.includes(key) ? undefined : v;
 				};
-				const out: Fields = {};
+				const out: [string, unknown][] = [];
 				const keys = new Set(records.flatMap((r) => Object.keys(r ?? {})));
 				for (const key of keys) {
 					if (skip.includes(key)) continue;
@@ -836,9 +837,9 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 						Object.keys(merged as Fields).length === 0
 					)
 						continue;
-					if (merged !== undefined) out[key] = merged;
+					if (merged !== undefined) out.push([key, merged]);
 				}
-				return out;
+				return Object.fromEntries(out);
 			};
 			/** A list of records by the day of their date, several on one day read as one. */
 			const byDate = <T extends object>(
@@ -1082,8 +1083,7 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 			for (const hits of [gone, come])
 				for (const hit of hits) reach = Math.max(reach, hit.original);
 			const firstLone = (side: typeof old, other: typeof old) => {
-				for (const original of side[DAYS].originals()) {
-					if (original > reach) break;
+				for (const original of side[DAYS].originals(undefined, reach)) {
 					if (!other[DAYS].at(original)) return side[DAYS].at(original);
 				}
 				return null;
@@ -1200,15 +1200,16 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 				if (from <= day) current = change.rule;
 				else nextRule = Math.min(nextRule, from);
 			}
+			// Stop at the boundary itself. A later rule may never produce a first date.
+			const countBefore = (from: EpochDay, end: EpochDay) => {
+				let count = 0;
+				for (const _ of compiled[DAYS].originals(from, end - 1)) count++;
+				return count;
+			};
 			// A counted rule keeps its count: what is left of it from this occurrence on.
 			let next = rule;
 			if (current?.count != null && rule.count == null && rule.until == null) {
-				let left = 0;
-				for (const original of compiled.originals(originalDate)) {
-					if (toDay(original, "date") >= nextRule) break;
-					left++;
-				}
-				next = { ...rule, count: left };
+				next = { ...rule, count: countBefore(day, nextRule) };
 			}
 			// And a rule with an end keeps its end.
 			const keptUntil =
@@ -1234,6 +1235,14 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 					? toDay(series.start, "start")
 					: toDay(before, "date") + 1,
 			);
+			// A start-only change stays on its date and resets the inherited rule's phase.
+			// The probes must see those same anchors when finding the last installment.
+			const anchors = changes.filter(
+				(c) =>
+					c.rule === undefined &&
+					c.start != null &&
+					toDay(c.from, "from") > day,
+			);
 			const probe = compile({
 				start: adapter.fromParts(fromEpochDay(lower)),
 				calendar: series.calendar ?? null,
@@ -1243,6 +1252,7 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 						rule: { ...next, count: null, until: rule.until ?? null },
 						start: originalDate,
 					},
+					...anchors,
 				],
 			});
 			const first = probe.nextOriginal(adapter.fromParts(fromEpochDay(lower)), {
@@ -1301,11 +1311,7 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 					after === undefined
 						? Number.POSITIVE_INFINITY
 						: toDay(after.from, "from");
-				let held = 0;
-				for (const original of compiled.originals(change.from)) {
-					if (toDay(original, "date") >= end) break;
-					held++;
-				}
+				const held = countBefore(toDay(change.from, "from"), end);
 				const date = adapter.fromParts(fromEpochDay(start));
 				const moved = compile({
 					start: date,
@@ -1316,6 +1322,7 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 							rule: { ...change.rule, count: null, until: null },
 							start: change.start ?? change.from,
 						},
+						...anchors.filter((c) => toDay(c.from, "from") >= start),
 					],
 				});
 				const last = kth(moved[DAYS].originals(start), held, start - 1);
@@ -1393,9 +1400,13 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 		for (const { key, series } of list) {
 			const days = (series as Partial<InternalSeries<D, unknown>>)[DAYS];
 			if (days) {
-				for (const hit of days
-					.collect(lo, hi, byDue, options?.includeCancelled ?? false)
-					.slice(0, limit))
+				for (const hit of days.collect(
+					lo,
+					hi,
+					byDue,
+					options?.includeCancelled ?? false,
+					limit,
+				))
 					result.push({ day: hit.day, build: () => days.build(hit), key });
 			} else {
 				for (const o of series.between(dateOf(lo), dateOf(hi), options))
@@ -1406,10 +1417,9 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 					});
 			}
 		}
-		return result
-			.sort((a, b) => a.day - b.day)
-			.slice(0, limit)
-			.map((r) => ({ ...r.build(), key: r.key }));
+		result.sort((a, b) => a.day - b.day);
+		if (result.length > limit) result.length = limit;
+		return result.map((r) => ({ ...r.build(), key: r.key }));
 	}
 
 	function dateOf(day: EpochDay): D {

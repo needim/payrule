@@ -546,6 +546,11 @@ describe("weekStart", () => {
 });
 
 describe("weekStart from storage", () => {
+	it("refuses a list that stringifies to a weekday code", () => {
+		expect(
+			validateRule({ freq: "weekly", weekStart: ["MO"] as never }),
+		).toEqual(['weekStart must be a weekday code (MO … SU), got ["MO"]']);
+	});
 	it("refuses a name an object inherits", () => {
 		expect(
 			validateRule({ freq: "weekly", weekStart: "constructor" as never }),

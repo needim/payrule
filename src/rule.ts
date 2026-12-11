@@ -204,7 +204,11 @@ export function validateRule(rule: Rule<unknown>): string[] {
 	if (rule.setPosScope === "month" && freq !== "yearly") {
 		issues.push('setPosScope "month" only applies to yearly rules');
 	}
-	if (rule.weekStart != null && !Object.hasOwn(WEEKDAY_CODES, rule.weekStart)) {
+	if (
+		rule.weekStart != null &&
+		(typeof rule.weekStart !== "string" ||
+			!Object.hasOwn(WEEKDAY_CODES, rule.weekStart))
+	) {
 		issues.push(
 			`weekStart must be a weekday code (MO … SU), got ${JSON.stringify(rule.weekStart)}`,
 		);
@@ -389,20 +393,27 @@ export function compileRule(
 				periodStart: (i) => anchorDay + i,
 				days(i, out) {
 					const day = anchorDay + i;
-					const { year, month, day: dayOfMonth } = fromEpochDay(day);
 					if (weekdays && !weekdays.some((w) => w.weekday === dayOfWeek(day)))
 						return 0;
-					// The month a day belongs to, as in a monthly rule: its own, or the month
-					// before for the 1st when `skip: "forward"` pushed a missing day onto it.
-					const inMonth = (y: number, m: number) =>
-						(!months || months.has(m)) &&
-						(!monthDays || monthDays.some((v) => monthDay(y, m, v) === day));
-					let matches = inMonth(year, month);
-					if (!matches && monthDays && skip === "forward" && dayOfMonth === 1) {
-						const before = addMonthsToYearMonth(year, month, -1);
-						matches = inMonth(before.year, before.month);
+					if (months || monthDays) {
+						const { year, month, day: dayOfMonth } = fromEpochDay(day);
+						// The month a day belongs to, as in a monthly rule: its own, or the month
+						// before for the 1st when `skip: "forward"` pushed a missing day onto it.
+						const inMonth = (y: number, m: number) =>
+							(!months || months.has(m)) &&
+							(!monthDays || monthDays.some((v) => monthDay(y, m, v) === day));
+						let matches = inMonth(year, month);
+						if (
+							!matches &&
+							monthDays &&
+							skip === "forward" &&
+							dayOfMonth === 1
+						) {
+							const before = addMonthsToYearMonth(year, month, -1);
+							matches = inMonth(before.year, before.month);
+						}
+						if (!matches) return 0;
 					}
-					if (!matches) return 0;
 					if (!keepDayType(day)) return 0;
 					out[0] = day;
 					return 1;
@@ -455,6 +466,13 @@ export function compileRule(
 						i,
 					);
 					if (months && !months.has(month)) return 0;
+					// A single anchored payment needs no candidate list or sort.
+					if (!hasDaySelector && !setPos) {
+						const d = monthDay(year, month, anchor.day);
+						if (d === null) return 0;
+						out[0] = d;
+						return 1;
+					}
 					return write(pick(monthCandidates(year, month, null)), out);
 				},
 			};
