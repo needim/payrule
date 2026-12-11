@@ -6,7 +6,9 @@ import {
 	toEpochDay,
 } from "./calendar";
 import { PayruleError } from "./errors";
-import type { Occurrence } from "./series";
+import type { Rule } from "./rule";
+import { parseRRule } from "./rrule";
+import type { Exception, Occurrence, Series } from "./series";
 
 /** An occurrence as `formatICS` takes it: one of `engine.between`'s, with your key. */
 export type IcsOccurrence<
@@ -165,3 +167,253 @@ export function formatICS<
 	lines.push("END:VCALENDAR");
 	return `${lines.map(fold).join("\r\n")}\r\n`;
 }
+
+/** One event read by `parseICS`: its identity and text, and the series it repeats as. */
+export interface IcsEvent {
+	/** The event's `UID`, if it has one. */
+	uid: string | null;
+	/** The event's title (`SUMMARY`), unescaped. */
+	summary: string | null;
+	/** The event's notes (`DESCRIPTION`), unescaped. */
+	description: string | null;
+	/** When it happens: a rule from `RRULE`, cancelled dates from `EXDATE` and edited ones. */
+	series: Series<string>;
+}
+
+interface ContentLine {
+	name: string;
+	params: Record<string, string>;
+	value: string;
+}
+
+/** A content line split into its name, parameters and value (RFC 5545 §3.1). */
+function contentLine(line: string): ContentLine {
+	let i = 0;
+	let quoted = false;
+	for (; i < line.length; i++) {
+		const char = line[i];
+		if (char === '"') quoted = !quoted;
+		else if (char === ":" && !quoted) break;
+	}
+	if (i === line.length)
+		throw new PayruleError(`Invalid iCalendar line: ${line}`);
+	// A line that starts with ":" has no name; it is skipped like any name nothing reads.
+	const [name, ...params] = (line.slice(0, i).match(/(?:[^;"]|"[^"]*")+/g) ?? [
+		"",
+	]) as [string, ...string[]];
+	return {
+		name: name.toUpperCase(),
+		params: Object.fromEntries(
+			params.map((param) => {
+				const at = param.indexOf("=");
+				return [
+					param.slice(0, at).toUpperCase(),
+					param.slice(at + 1).replace(/^"|"$/g, ""),
+				];
+			}),
+		),
+		value: line.slice(i + 1),
+	};
+}
+
+/** An iCalendar TEXT value as text. */
+const unescape = (value: string): string =>
+	value.replace(/\\([\\;,nN])/g, (_, c: string) =>
+		c === "n" || c === "N" ? "\n" : c,
+	);
+
+/** The day of a DATE or DATE-TIME value, as an ISO date: the date as written. */
+function isoDay(value: string, name: string): string {
+	const match = /^(\d{4})(\d{2})(\d{2})(T\d{6}Z?)?$/.exec(value.trim());
+	if (
+		!match ||
+		!isValidCivil(Number(match[1]), Number(match[2]), Number(match[3]))
+	)
+		throw new PayruleError(`Invalid ${name} in iCalendar: ${value}`);
+	return `${match[1]}-${match[2]}-${match[3]}`;
+}
+
+/**
+ * Reads the events of an iCalendar file (RFC 5545) as series, for importing schedules from
+ * Google Calendar, Apple Calendar, Outlook or a bank's export. Each `VEVENT` becomes one
+ * series: `DTSTART` is its start, `RRULE` its rule (read by `parseRRule`, so a part PayRule
+ * has no equivalent for throws), `EXDATE` cancels dates, and an event with a `RECURRENCE-ID`
+ * edits the occurrence it names: `STATUS:CANCELLED` cancels it, a different `DTSTART` moves it.
+ * A cancelled event is left out, and an edit whose event isn't in the file stands alone.
+ *
+ * PayRule's dates are days: a date with a time is read as the date written, in the time zone
+ * it is written in (a `Z` time is a UTC date). An edited occurrence's title and notes aren't
+ * read, and `RDATE`, which adds dates no rule gives, throws a `PayruleError`.
+ *
+ * @example
+ * ```ts
+ * const [rent] = parseICS(
+ *   "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:rent\r\nSUMMARY:Rent\r\n" +
+ *     "DTSTART;VALUE=DATE:20260101\r\nRRULE:FREQ=MONTHLY\r\nEXDATE;VALUE=DATE:20260301\r\n" +
+ *     "END:VEVENT\r\nEND:VCALENDAR\r\n",
+ * );
+ * // { uid: "rent", summary: "Rent", description: null, series: { start: "2026-01-01",
+ * //   rule: { freq: "monthly", skip: "omit" }, exceptions: [{ date: "2026-03-01", cancelled: true }] } }
+ * ```
+ */
+export function parseICS(text: string): IcsEvent[] {
+	if (typeof text !== "string")
+		throw new PayruleError("An iCalendar file must be a string");
+	// Unfolded: a line that starts with a space or a tab continues the one before.
+	const lines = text
+		.replace(/\r\n?/g, "\n")
+		.replace(/\n[ \t]/g, "")
+		.split("\n")
+		.filter((line) => line.trim() !== "");
+
+	interface Read {
+		uid: string | null;
+		summary: string | null;
+		description: string | null;
+		start: string | null;
+		rule: Rule<string> | null;
+		cancelledDates: string[];
+		recurrenceId: string | null;
+		cancelled: boolean;
+	}
+	const events: Read[] = [];
+	let event: Read | null = null;
+	// Components inside an event (an alarm) and outside any (a time zone) are skipped.
+	let depth = 0;
+	for (const line of lines) {
+		const { name, params, value } = contentLine(line);
+		// The calendar holds the events; it isn't skipped like the components inside them.
+		if (
+			(name === "BEGIN" || name === "END") &&
+			value.toUpperCase() === "VCALENDAR"
+		)
+			continue;
+		if (name === "BEGIN") {
+			if (event || depth > 0 || value.toUpperCase() !== "VEVENT") depth++;
+			else
+				event = {
+					uid: null,
+					summary: null,
+					description: null,
+					start: null,
+					rule: null,
+					cancelledDates: [],
+					recurrenceId: null,
+					cancelled: false,
+				};
+			continue;
+		}
+		if (name === "END") {
+			if (depth > 0) depth--;
+			else if (event) {
+				events.push(event);
+				event = null;
+			}
+			continue;
+		}
+		if (!event || depth > 0) continue;
+		switch (name) {
+			case "UID":
+				event.uid = value;
+				break;
+			case "SUMMARY":
+				event.summary = unescape(value);
+				break;
+			case "DESCRIPTION":
+				event.description = unescape(value);
+				break;
+			case "DTSTART":
+				event.start = isoDay(value, name);
+				break;
+			case "RRULE":
+				event.rule = parseRRule(value);
+				break;
+			case "EXDATE":
+				for (const date of value.split(","))
+					event.cancelledDates.push(isoDay(date, name));
+				break;
+			case "RECURRENCE-ID":
+				if (params.RANGE != null)
+					throw new PayruleError(
+						"RECURRENCE-ID with RANGE is not supported: edit each occurrence",
+					);
+				event.recurrenceId = isoDay(value, name);
+				break;
+			case "STATUS":
+				event.cancelled = value.toUpperCase() === "CANCELLED";
+				break;
+			case "RDATE":
+			case "EXRULE":
+				throw new PayruleError(
+					`${name} is not supported: PayRule's dates come from one rule`,
+				);
+		}
+	}
+
+	const masters = new Map<string, IcsEvent>();
+	const result: IcsEvent[] = [];
+	const edits: (Read & { recurrenceId: string })[] = [];
+	for (const read of events) {
+		if (read.recurrenceId !== null) {
+			edits.push(read as Read & { recurrenceId: string });
+			continue;
+		}
+		if (read.cancelled) continue;
+		const series = toSeries(read);
+		const parsed: IcsEvent = {
+			uid: read.uid,
+			summary: read.summary,
+			description: read.description,
+			series,
+		};
+		result.push(parsed);
+		if (read.uid !== null) masters.set(read.uid, parsed);
+	}
+	for (const edit of edits) {
+		const master = edit.uid === null ? undefined : masters.get(edit.uid);
+		if (!master) {
+			if (!edit.cancelled)
+				result.push({
+					uid: edit.uid,
+					summary: edit.summary,
+					description: edit.description,
+					series: toSeries(edit),
+				});
+			continue;
+		}
+		const exception: Exception<string> = edit.cancelled
+			? { date: edit.recurrenceId, cancelled: true }
+			: { date: edit.recurrenceId };
+		if (
+			!edit.cancelled &&
+			edit.start !== null &&
+			edit.start !== edit.recurrenceId
+		)
+			exception.moveTo = edit.start;
+		if (Object.keys(exception).length > 1)
+			master.series.exceptions = [
+				...(master.series.exceptions ?? []),
+				exception,
+			].sort((a, b) => a.date.localeCompare(b.date));
+	}
+	return result;
+
+	function toSeries(read: Read): Series<string> {
+		const start =
+			read.start ??
+			read.recurrenceId ??
+			fail(
+				`An event without DTSTART${read.uid === null ? "" : ` (${read.uid})`}`,
+			);
+		const series: Series<string> = { start };
+		if (read.rule) series.rule = read.rule;
+		const cancelled = [...new Set(read.cancelledDates)].sort();
+		if (cancelled.length)
+			series.exceptions = cancelled.map((date) => ({ date, cancelled: true }));
+		return series;
+	}
+}
+
+const fail = (message: string): never => {
+	throw new PayruleError(message);
+};

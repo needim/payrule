@@ -36,7 +36,13 @@ export {
 	type WeekdayCode,
 	type WeekdaySpec,
 } from "./rule";
-export { formatICS, type IcsOccurrence, type IcsOptions } from "./ics";
+export {
+	formatICS,
+	type IcsEvent,
+	type IcsOccurrence,
+	type IcsOptions,
+	parseICS,
+} from "./ics";
 export { enLocale } from "./locales/en";
 export { trLocale } from "./locales/tr";
 export { formatRRule, parseRRule } from "./rrule";

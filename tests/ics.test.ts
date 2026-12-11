@@ -4,6 +4,7 @@ import {
 	formatICS,
 	type IcsOccurrence,
 	PayruleError,
+	parseICS,
 	type Series,
 	utcDateAdapter,
 } from "../src";
@@ -267,5 +268,193 @@ describe("formatICS", () => {
 				},
 			}),
 		).toThrow("Invalid stamp: 2027-01-01");
+	});
+});
+
+describe("parseICS", () => {
+	const file = (...lines: string[]) =>
+		["BEGIN:VCALENDAR", "VERSION:2.0", ...lines, "END:VCALENDAR", ""].join(
+			"\r\n",
+		);
+
+	it("reads a repeating event with cancelled and edited occurrences", () => {
+		const events = parseICS(
+			file(
+				"BEGIN:VTIMEZONE",
+				"TZID:Europe/Istanbul",
+				"BEGIN:STANDARD",
+				"DTSTART:19700101T000000",
+				"END:STANDARD",
+				"END:VTIMEZONE",
+				"BEGIN:VEVENT",
+				"UID:rent@example.com",
+				"SUMMARY:Rent\\, flat 3",
+				"DESCRIPTION:Line one\\nLine two\\; with \\\\ and a long line that is",
+				"  folded",
+				"DTSTART;TZID=Europe/Istanbul:20260101T090000",
+				"RRULE:FREQ=MONTHLY;COUNT=12",
+				"EXDATE;TZID=Europe/Istanbul:20260301T090000,20260401T090000",
+				"EXDATE;VALUE=DATE:20260301",
+				"BEGIN:VALARM",
+				"ACTION:DISPLAY",
+				"DTSTART:20000101",
+				"END:VALARM",
+				'X-UNKNOWN;X-PARAM="a:b;c":value',
+				"END:VEVENT",
+				"BEGIN:VEVENT",
+				"UID:rent@example.com",
+				"RECURRENCE-ID;TZID=Europe/Istanbul:20260501T090000",
+				"DTSTART;TZID=Europe/Istanbul:20260504T090000",
+				"SUMMARY:Rent (late)",
+				"END:VEVENT",
+				"BEGIN:VEVENT",
+				"UID:rent@example.com",
+				"RECURRENCE-ID;VALUE=DATE:20260201",
+				"STATUS:CANCELLED",
+				"END:VEVENT",
+				"BEGIN:VEVENT",
+				"UID:rent@example.com",
+				"RECURRENCE-ID;VALUE=DATE:20260601",
+				"DTSTART;VALUE=DATE:20260601",
+				"END:VEVENT",
+				"BEGIN:VEVENT",
+				"UID:rent@example.com",
+				"RECURRENCE-ID;VALUE=DATE:20260701",
+				"SUMMARY:Only the title changed",
+				"END:VEVENT",
+			),
+		);
+		expect(events).toEqual([
+			{
+				uid: "rent@example.com",
+				summary: "Rent, flat 3",
+				description:
+					"Line one\nLine two; with \\ and a long line that is folded",
+				series: {
+					start: "2026-01-01",
+					rule: { freq: "monthly", count: 12, skip: "omit" },
+					exceptions: [
+						{ date: "2026-02-01", cancelled: true },
+						{ date: "2026-03-01", cancelled: true },
+						{ date: "2026-04-01", cancelled: true },
+						{ date: "2026-05-01", moveTo: "2026-05-04" },
+					],
+				},
+			},
+		]);
+		const rent = engine.compile(events[0]?.series as Series);
+		expect(rent.between("2026-01-01", "2026-06-30").map((o) => o.date)).toEqual(
+			["2026-01-01", "2026-05-04", "2026-06-01"],
+		);
+	});
+
+	it("reads single events, leaves cancelled ones out, keeps lone edits", () => {
+		const events = parseICS(
+			file(
+				"BEGIN:VEVENT",
+				"DTSTART:20261231T230000Z",
+				"END:VEVENT",
+				"BEGIN:VEVENT",
+				"UID:gone",
+				"DTSTART;VALUE=DATE:20260105",
+				"STATUS:CANCELLED",
+				"END:VEVENT",
+				"BEGIN:VEVENT",
+				"UID:other",
+				"RECURRENCE-ID;VALUE=DATE:20260110",
+				"STATUS:CONFIRMED",
+				"END:VEVENT",
+				"BEGIN:VEVENT",
+				"RECURRENCE-ID;VALUE=DATE:20260111",
+				"DTSTART;VALUE=DATE:20260112",
+				"END:VEVENT",
+				"BEGIN:VEVENT",
+				"UID:gone",
+				"RECURRENCE-ID;VALUE=DATE:20260112",
+				"STATUS:CANCELLED",
+				"END:VEVENT",
+				"BEGIN:VEVENT",
+				"UID:m",
+				"DTSTART;VALUE=DATE:20260101",
+				"RRULE:FREQ=WEEKLY",
+				"END:VEVENT",
+				"BEGIN:VEVENT",
+				"UID:m",
+				"RECURRENCE-ID;VALUE=DATE:20260108",
+				"DTSTART;VALUE=DATE:20260109",
+				"END:VEVENT",
+				"END:VEVENT",
+				":no name",
+			).replace(/\r\n/g, "\n"),
+		);
+		expect(events).toEqual([
+			{
+				uid: null,
+				summary: null,
+				description: null,
+				series: { start: "2026-12-31" },
+			},
+			{
+				uid: "m",
+				summary: null,
+				description: null,
+				series: {
+					start: "2026-01-01",
+					rule: { freq: "weekly", skip: "omit" },
+					exceptions: [{ date: "2026-01-08", moveTo: "2026-01-09" }],
+				},
+			},
+			{
+				uid: "other",
+				summary: null,
+				description: null,
+				series: { start: "2026-01-10" },
+			},
+			{
+				uid: null,
+				summary: null,
+				description: null,
+				series: { start: "2026-01-12" },
+			},
+		]);
+		// What formatICS writes reads back as one event per occurrence.
+		const written = formatICS(
+			engine.between(
+				[
+					{
+						key: "rent",
+						series: { start: "2026-01-01", rule: { freq: "monthly" } },
+					},
+				],
+				"2026-01-01",
+				"2026-02-28",
+			),
+			{ summary: () => "Rent", stamp: "2026-01-01" },
+		);
+		expect(parseICS(written).map((e) => [e.uid, e.series.start])).toEqual([
+			["rent-20260101@payrule", "2026-01-01"],
+			["rent-20260201@payrule", "2026-02-01"],
+		]);
+	});
+
+	it("refuses what it can't read", () => {
+		const fails = (lines: string[], message: RegExp) =>
+			expect(() =>
+				parseICS(file("BEGIN:VEVENT", ...lines, "END:VEVENT")),
+			).toThrow(message);
+		expect(() => parseICS(3 as never)).toThrow(/must be a string/);
+		fails(["UID:x", "SUMMARY:no start"], /An event without DTSTART \(x\)/);
+		fails(["SUMMARY:no start"], /An event without DTSTART$/);
+		fails(["DTSTART:2026"], /Invalid DTSTART in iCalendar: 2026/);
+		fails(["DTSTART:20260230"], /Invalid DTSTART/);
+		fails(["DTSTART:20260101", "EXDATE:x"], /Invalid EXDATE/);
+		fails(["DTSTART:20260101", "RRULE:FREQ=HOURLY"], /HOURLY is not supported/);
+		fails(["DTSTART:20260101", "RDATE:20260105"], /RDATE is not supported/);
+		fails(["DTSTART:20260101", "EXRULE:FREQ=DAILY"], /EXRULE is not supported/);
+		fails(
+			["DTSTART:20260101", "RECURRENCE-ID;RANGE=THISANDFUTURE:20260101"],
+			/RANGE is not supported/,
+		);
+		fails(["DTSTART"], /Invalid iCalendar line: DTSTART/);
 	});
 });
