@@ -139,7 +139,9 @@ export const utcDateAdapter: DateAdapter<Date> = {
 /**
  * Adapter for JavaScript `Date`s that represent a calendar day at local
  * midnight, such as `new Date(2024, 0, 31)` (the convention date-fns uses).
- * Reads and writes the local fields.
+ * Reads and writes the local fields. A day the time zone skipped (Samoa's
+ * 30 December 2011) has no local `Date`, and writing one throws a
+ * `PayruleError` rather than give the next day.
  */
 export const localDateAdapter: DateAdapter<Date> = {
 	toParts(date) {

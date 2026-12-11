@@ -223,8 +223,14 @@ export function dueWindow(
 	policy: PaymentPolicy,
 	calendar: BusinessCalendar,
 ): { first: EpochDay; last: EpochDay } {
-	if (!(policy.grace ?? 0) && (policy.roll ?? "none") === "none")
-		return { first: lo, last: hi };
+	// Calendar days without a roll: the due date is the date moved by the grace, exactly.
+	if (
+		(policy.roll ?? "none") === "none" &&
+		policy.graceUnit !== "businessDays"
+	) {
+		const grace = policy.grace ?? 0;
+		return { first: lo - grace, last: hi - grace };
+	}
 	let first = lo;
 	for (let span = 8; dueDay(first, policy, calendar) >= lo; span *= 2)
 		first = lo - span;

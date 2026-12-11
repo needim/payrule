@@ -1008,17 +1008,34 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 			const last = day(to);
 			const inRange = (o: Any) => day(o.date) >= first && day(o.date) <= last;
 			// By original date: in the range on either side, the other looked up wherever it is.
+			// Whether an occurrence in the range has no counterpart by original date: only such
+			// a one can be removed, added, or in a pair with one that is.
+			let alone = false;
 			for (const [original, o] of olds) {
 				const match = news.get(original) ?? now.occurrence(o.originalDate);
 				news.delete(original);
-				if (match && !same(o, match))
+				if (!match) alone = true;
+				else if (!same(o, match))
 					result.changed.push({ before: o, after: match });
 			}
 			for (const o of news.values()) {
 				const match = old.occurrence(o.originalDate);
 				// In the range now and not before: it differs, or it would have been in both.
-				if (match) result.changed.push({ before: match, after: o });
+				if (!match) alone = true;
+				else result.changed.push({ before: match, after: o });
 			}
+			const orphaned = new Set(old.orphans().map((o) => day(o.date)));
+			result.orphans = now.orphans().filter((o) => !orphaned.has(day(o.date)));
+			// The schedule is the same here (marking a payment paid, an amount): nothing to pair,
+			// so the search around the range, a year each way, is skipped.
+			const sorted = () => {
+				const by = (o: Any) => day(o.date);
+				result.changed.sort(
+					(a, b) => by(a.after) - by(b.after) || by(a.before) - by(b.before),
+				);
+				return result as never;
+			};
+			if (!alone) return sorted();
 			// What has no counterpart: a new schedule gave the occurrences new original dates.
 			// The first occurrence each side has alone says which way the schedule moved and
 			// how far ("the 12th became the 31st": 19 days later), as long as that is less
@@ -1108,13 +1125,7 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 			});
 			result.removed = gone.filter((o) => inRange(o) && !paired.has(o));
 			result.added = come.filter((o) => inRange(o) && !paired.has(o));
-			const by = (o: Any) => day(o.date);
-			result.changed.sort(
-				(a, b) => by(a.after) - by(b.after) || by(a.before) - by(b.before),
-			);
-			const orphaned = new Set(old.orphans().map((o) => day(o.date)));
-			result.orphans = now.orphans().filter((o) => !orphaned.has(day(o.date)));
-			return result as never;
+			return sorted();
 		},
 
 		moveException(series, date, toOriginalDate, moveOptions) {

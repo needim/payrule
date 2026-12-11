@@ -612,18 +612,43 @@ export function compileSeries<D, P>(
 		};
 	};
 
-	/** Occurrences with the match day (date or due date) in `[lo, hi]`, sorted by it, with their match days. */
+	/** An occurrence a query found, by its days: built into an `Occurrence` only if it is kept. */
+	interface Found {
+		day: EpochDay;
+		original: EpochDay;
+		segment: Segment<P>;
+	}
+
+	/** The occurrences exceptions place, sorted by the day they match on: found once per kind. */
+	const placedIndexes = new Map<
+		boolean,
+		{ day: EpochDay; original: EpochDay; exception: CompiledException<P> }[]
+	>();
+	const placedIndex = (byDue: boolean) => {
+		let index = placedIndexes.get(byDue);
+		if (!index) {
+			index = [];
+			for (const [original, exception] of placing) {
+				if (exception.moveTo === null && !(byDue && exception.dueDate !== null))
+					continue;
+				// Null for an exception whose date the rule doesn't give.
+				const day = placedDay(original, exception, byDue);
+				if (day !== null) index.push({ day, original, exception });
+			}
+			index.sort((a, b) => a.day - b.day || a.original - b.original);
+			placedIndexes.set(byDue, index);
+		}
+		return index;
+	};
+
+	/** Occurrences with the match day (date or due date) in `[lo, hi]`, sorted by it. */
 	const collect = (
 		lo: EpochDay,
 		hi: EpochDay,
 		byDue: boolean,
 		includeCancelled = false,
-	): { day: EpochDay; original: EpochDay; occurrence: Occurrence<D, P> }[] => {
-		const found: {
-			day: EpochDay;
-			original: EpochDay;
-			occurrence: Occurrence<D, P>;
-		}[] = [];
+	): Found[] => {
+		const found: Found[] = [];
 		const matchDay = (
 			date: EpochDay,
 			segment: Segment<P>,
@@ -654,27 +679,25 @@ export function compileSeries<D, P>(
 				const date = original + segment.shift;
 				const day = matchDay(date, segment, exception);
 				if (day < lo || day > hi) continue;
-				found.push({
-					day,
-					original,
-					occurrence: occurrenceOf(original, segment),
-				});
+				found.push({ day, original, segment });
 			}
 		}
 		// Occurrences an exception places (a move, or a due date set exactly when matching by
 		// due date) are found by their exception: they can be any distance from their original.
-		for (const [original, exception] of placing) {
-			if (left(exception) || !placedByException(exception)) continue;
-			const segment = segmentAt(original);
-			if (!segment) continue;
-			const date = exception.moveTo ?? original + segment.shift;
-			const day = matchDay(date, segment, exception);
-			if (day < lo || day > hi || !isOriginalDay(original)) continue;
-			found.push({
-				day,
-				original,
-				occurrence: occurrenceOf(original, segment),
-			});
+		// The index is sorted by match day, so only those in the range are visited.
+		const index = placedIndex(byDue);
+		let k = 0;
+		for (let end = index.length; k < end;) {
+			const mid = (k + end) >> 1;
+			if ((index[mid] as { day: EpochDay }).day < lo) k = mid + 1;
+			else end = mid;
+		}
+		for (; k < index.length; k++) {
+			const { day, original, exception } = index[k] as (typeof index)[number];
+			if (day > hi) break;
+			if (left(exception)) continue;
+			// The rule gives the original (the index has only those), so it has a segment.
+			found.push({ day, original, segment: segmentAt(original) as Segment<P> });
 		}
 		// By the match day: the date, or the due date when selecting by it.
 		return found.sort((a, b) => a.day - b.day || a.original - b.original);
@@ -780,8 +803,15 @@ export function compileSeries<D, P>(
 			for (const day of segmentOriginals(segment, from, hi)) counted.push(day);
 	};
 
+	const build = (f: Found) => occurrenceOf(f.original, f.segment);
+
 	const compiled: InternalSeries<D, P> = {
-		[COLLECT]: collect,
+		[COLLECT]: (lo, hi, byDue, includeCancelled) =>
+			collect(lo, hi, byDue, includeCancelled).map((f) => ({
+				day: f.day,
+				original: f.original,
+				occurrence: build(f),
+			})),
 		between(from, to, options) {
 			const lo = read(from, "from");
 			const hi = read(to, "to");
@@ -790,7 +820,7 @@ export function compileSeries<D, P>(
 				hi,
 				options?.by === "dueDate",
 				options?.includeCancelled,
-			).map((f) => f.occurrence);
+			).map(build);
 		},
 
 		next(date, options) {
@@ -800,7 +830,7 @@ export function compileSeries<D, P>(
 			for (let span = 64, lo = after; lo <= end; lo += span, span *= 2) {
 				const found = collect(lo, Math.min(lo + span - 1, end), byDue);
 				const hit = found[0];
-				if (hit) return hit.occurrence;
+				if (hit) return build(hit);
 			}
 			return null;
 		},
@@ -812,7 +842,7 @@ export function compileSeries<D, P>(
 			for (let span = 64, hi = before; hi >= end; hi -= span, span *= 2) {
 				const found = collect(Math.max(hi - span + 1, end), hi, byDue);
 				const hit = found.at(-1);
-				if (hit) return hit.occurrence;
+				if (hit) return build(hit);
 			}
 			return null;
 		},
@@ -823,16 +853,15 @@ export function compileSeries<D, P>(
 			if (!Number.isInteger(count) || count < 0)
 				fail(`count must be a non-negative integer, got ${String(count)}`);
 			const end = Math.min(lastPossibleDay(byDue), first + MAX_SEARCH_DAYS);
-			const found: Occurrence<D, P>[] = [];
+			const found: Found[] = [];
 			for (
 				let span = 64, lo = first;
 				lo <= end && found.length < count;
 				lo += span, span *= 2
 			) {
-				for (const hit of collect(lo, Math.min(lo + span - 1, end), byDue))
-					found.push(hit.occurrence);
+				found.push(...collect(lo, Math.min(lo + span - 1, end), byDue));
 			}
-			return found.slice(0, count);
+			return found.slice(0, count).map(build);
 		},
 
 		bounds() {
