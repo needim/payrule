@@ -249,3 +249,70 @@ describe("properties", { timeout: 30_000 }, () => {
 		);
 	});
 });
+
+it("holiday ranges match walking originals on fresh and previously queried calendars", () => {
+	fc.assert(
+		fc.property(
+			series,
+			fc.array(
+				fc.record({
+					easter: fc.integer({ min: -366, max: 366 }),
+					observed: fc.constantFrom(
+						"none" as const,
+						"nearest" as const,
+						"next" as const,
+					),
+				}),
+				{ minLength: 1, maxLength: 4 },
+			),
+			isoDate("2024-01-01", "2027-12-31"),
+			fc.boolean(),
+			fc.boolean(),
+			(input, holidays, from, byDue, warmLater) => {
+				const make = () =>
+					createEngine({
+						calendars: {
+							default: {
+								holidays: ["2025-01-01", "2026-01-05"],
+								holidayRules: [
+									...holidays,
+									{ month: 12, day: 31, observed: "next" },
+									{ month: 1, day: 1, observed: "next" },
+								],
+							},
+						},
+					});
+				const s: Series = {
+					...input,
+					until: "2028-12-31",
+					rule: { ...input.rule!, byDayType: "businessDay", skip: "forward" },
+				};
+				const to = toIso(toDay(from) + 45);
+				const key = byDue ? "dueDate" : "date";
+				const walk = make().compile(s);
+				const expected = Array.from(walk.originals(), (d) =>
+					walk.occurrence(d)!,
+				)
+					.filter((o) => o[key] >= from && o[key] <= to)
+					.sort(
+						(a, b) =>
+							a[key].localeCompare(b[key]) ||
+							a.originalDate.localeCompare(b.originalDate),
+					);
+				for (const warmed of [false, true]) {
+					const engine = make();
+					if (warmed) {
+						const date = warmLater ? "2031-01-02" : "2017-01-02";
+						engine
+							.compile({ start: date, payment: { roll: "following" } })
+							.occurrence(date);
+					}
+					expect(engine.compile(s).between(from, to, { by: key })).toEqual(
+						expected,
+					);
+				}
+			},
+		),
+		{ numRuns: 400 },
+	);
+}, 30_000);

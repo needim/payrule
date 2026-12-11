@@ -201,7 +201,8 @@ export interface CompiledSeries<D = string, P = Record<string, unknown>> {
 	size(): number | null;
 	/**
 	 * Whether the occurrence of an original date may still change when holidays are announced:
-	 * its date or its due date was worked out from a day outside the calendar's `covers`. Always
+	 * its rule, count, substitute holidays or due date may depend on days outside the calendar's
+	 * `covers`. This estimate is conservative. Always
 	 * `false` for a calendar without `covers`, and for a date the rule doesn't give.
 	 *
 	 * @example
@@ -220,7 +221,9 @@ export interface CompiledSeries<D = string, P = Record<string, unknown>> {
 	provisional(originalDate: D): boolean;
 	/** Whether the rule produces `date` as an original date (cancelled or not). */
 	isOriginal(date: D): boolean;
-	/** Original dates from `from` on (cancelled ones included), in order. Can be endless. */
+	/** Original dates from `from` on (cancelled ones included), in order. Can be endless.
+	 * A business-day walk with Easter holidays or a provider throws after 1,000 quiet years
+	 * beyond the known holiday horizon unless the series has an explicit end date. */
 	originals(from?: D): IterableIterator<D>;
 	/** The first original date after `date` (or on it, with `inclusive`), cancelled or not. */
 	nextOriginal(date: D, options?: { inclusive?: boolean }): D | null;
@@ -242,6 +245,8 @@ interface Segment<P> {
 	readonly businessDays: boolean;
 	/** Whether a day can spill into the next period (`skip: "forward"`). */
 	readonly spills: boolean;
+	/** Earliest selection a retained business-day count depends on. */
+	countFrom: EpochDay;
 	/** The single day of a series without a rule. */
 	readonly single: EpochDay | null;
 	readonly shift: number;
@@ -421,6 +426,7 @@ export function compileSeries<D, P>(
 			rule: compiled,
 			businessDays: rule?.byDayType === "businessDay",
 			spills: rule?.skip === "forward",
+			countFrom: Number.POSITIVE_INFINITY,
 			single,
 			shift,
 			policy,
@@ -491,18 +497,24 @@ export function compileSeries<D, P>(
 		for (; ; i += compiled.step) {
 			const periodStart = compiled.periodStart(i);
 			if (periodStart > end) return;
-			if (
-				end === Number.POSITIVE_INFINITY &&
-				periodStart - quietSince > QUIET_DAYS * compiled.step
-			)
-				return;
+			if (end === Number.POSITIVE_INFINITY) {
+				const irregular = segment.businessDays && calendar.irregular;
+				const limit = irregular ? MAX_SEARCH_DAYS : QUIET_DAYS * compiled.step;
+				if (periodStart - quietSince > limit) {
+					if (irregular)
+						fail(
+							"Business-day search exceeded 1,000 quiet years with Easter or a holiday provider; supply a series until",
+						);
+					return;
+				}
+			}
 			// Each generator has its own array, so resuming another can't overwrite it.
 			days.length = compiled.days(i, days);
 			for (const day of days) {
 				if (day < first || day <= last) continue;
 				if (day > end) return;
 				last = day;
-				quietSince = day;
+				quietSince = Math.max(quietSince, day);
 				yield day;
 			}
 		}
@@ -514,10 +526,12 @@ export function compileSeries<D, P>(
 	{
 		let count: number | null | undefined = series.rule?.count;
 		let remaining = count ?? 0;
+		let countFrom = Number.POSITIVE_INFINITY;
 		segments.forEach((segment, k) => {
 			const change = changes[k - 1]?.change;
 			if (change && change.rule !== undefined) {
 				count = change.rule?.count;
+				countFrom = Number.POSITIVE_INFINITY;
 				remaining = count ?? 0;
 			}
 			if (count == null || !segment.rule) return;
@@ -525,7 +539,16 @@ export function compileSeries<D, P>(
 				segment.to = segment.from - 1;
 				return;
 			}
-			let last = segment.from;
+			if (segment.businessDays) {
+				const r = segment.rule;
+				const i = r.periodOf(segment.from) - (segment.spills ? 1 : 0);
+				countFrom = Math.min(
+					countFrom,
+					r.periodStart(Math.floor(i / r.step) * r.step),
+				);
+			}
+			segment.countFrom = countFrom;
+			let last = segment.from - 1;
 			for (const day of segmentOriginals(segment, segment.from)) {
 				if (--remaining === 0) {
 					segment.to = Math.min(segment.to, day);
@@ -533,13 +556,8 @@ export function compileSeries<D, P>(
 				}
 				last = day;
 			}
-			// The walk ended short of the count. An endless one gave up after a long quiet: the
-			// rule has no dates after that, so a range doesn't look for any either, and no range
-			// gives more than the count.
-			const quiet =
-				(segment.businessDays ? Math.max(last, calendar.horizon) : last) +
-				QUIET_DAYS * segment.rule.step;
-			segment.to = Math.min(segment.to, quiet);
+			// Only dates actually visited belong to an exhausted count.
+			segment.to = last;
 		});
 	}
 
@@ -951,7 +969,7 @@ export function compileSeries<D, P>(
 			const segment = segmentAt(original);
 			if (!covers || !segment || !isOriginalDay(original)) return false;
 			// The days the occurrence's date and due date were worked out from.
-			let lo = Number.POSITIVE_INFINITY;
+			let lo = segment.countFrom;
 			let hi = Number.NEGATIVE_INFINITY;
 			const see = (day: EpochDay) => {
 				lo = Math.min(lo, day);
@@ -966,22 +984,17 @@ export function compileSeries<D, P>(
 					? Math.floor((i - 1) / rule.step) * rule.step
 					: i;
 				see(Math.min(rule.periodStart(own), original));
-				see(Math.max(rule.periodStart(i + 1) - 1, original));
+				see(
+					Math.max(
+						rule.periodStart(i + 1) - (segment.spills ? 0 : 1),
+						original,
+					),
+				);
 			}
 			const exception = exceptions.get(original);
 			if (exception?.dueDate == null) {
 				const isHoliday = (day: EpochDay) => {
 					see(day);
-					// A substitute day moves with the holidays before it, and a holiday observed
-					// the day before (Saturday's on Friday) with the one after: the days off on
-					// either side count too.
-					// Once outside `covers`, the answer is known: the walk stops there.
-					if (calendar.observes)
-						for (const step of [-1, 1])
-							for (let d = day + step; !calendar.isBusinessDay(d); d += step) {
-								see(d);
-								if (d < covers.from || d > covers.to) break;
-							}
 					return calendar.isHoliday(day);
 				};
 				dueDay(exception?.moveTo ?? original + segment.shift, segment.policy, {
@@ -989,6 +1002,12 @@ export function compileSeries<D, P>(
 					isHoliday,
 					isBusinessDay: (day) => !calendar.isWeekend(day) && !isHoliday(day),
 				});
+			}
+			if (calendar.observes && lo <= hi) {
+				if (calendar.substituteUncertain(lo)) return true;
+				// A nearest weekday can depend on the weekend on either side of the range.
+				while (lo >= covers.from && calendar.isWeekend(lo - 1)) lo--;
+				while (hi <= covers.to && calendar.isWeekend(hi + 1)) hi++;
 			}
 			return lo < covers.from || hi > covers.to;
 		},

@@ -3,8 +3,8 @@ import { dayOfWeek, type EpochDay, fromEpochDay, toEpochDay } from "./calendar";
 import { PayruleError } from "./errors";
 import {
 	type HolidayRule,
-	observedDays,
-	type RuleHoliday,
+	MAX_SUBSTITUTE,
+	nearestWeekday,
 	ruleHolidays,
 } from "./holidays";
 
@@ -43,6 +43,10 @@ export interface BusinessCalendar {
 	readonly horizon: EpochDay;
 	/** Whether some holiday is observed on another day, which other holidays can move. */
 	readonly observes: boolean;
+	/** Whether the calendar can use holidays outside the Gregorian 400-year cycle. */
+	readonly irregular: boolean;
+	/** Can dates earlier than coverage push a substitute onto this day? */
+	substituteUncertain(day: EpochDay): boolean;
 }
 
 /** Holidays that are found a year at a time, as the calendar is asked about days. */
@@ -62,6 +66,19 @@ function horizonOf(holidays: readonly EpochDay[], yearly: YearlyHolidays) {
 			if (year != null) last = Math.max(last, toEpochDay(year, 12, 31));
 	if (yearly.covers) last = Math.max(last, yearly.covers.to);
 	return last;
+}
+
+/** Only complete years enter the cache, so a provider failure can be retried. */
+function byYearCache<T>(load: (year: number) => T) {
+	const years = new Map<number, T>();
+	return (year: number): T => {
+		let found = years.get(year);
+		if (found === undefined) {
+			found = load(year);
+			years.set(year, found);
+		}
+		return found;
+	};
 }
 
 export function createBusinessCalendar(
@@ -84,76 +101,107 @@ export function createBusinessCalendar(
 	const holidaySet = new Set(holidays);
 	const isWeekend = (day: EpochDay) => weekend[dayOfWeek(day)] === true;
 	const { rules, byYear } = yearly;
-	let isHoliday = (day: EpochDay) => holidaySet.has(day);
-	if (rules.length > 0 || byYear) {
-		// A rule's holiday is within a year of its year (Easter moved by up to 366 days), and is
-		// observed within a year of that (a substitute day is looked for 366 days at most), so
-		// a day can be a holiday only because of the two years before it and the two after.
-		// Each year's days off are worked out from fixed years around it alone, so they are the
-		// same whichever days were asked about first.
-		const own = new Map<number, { days: EpochDay[]; ruled: RuleHoliday[] }>();
-		const ownOf = (year: number) => {
-			let found = own.get(year);
-			if (!found) {
-				const ruled = ruleHolidays(rules, year);
-				// A function's dates are kept near their year, the only place they are looked for.
-				const lo = toEpochDay(year - 1, 1, 1);
-				const hi = toEpochDay(year + 1, 12, 31);
-				const listed = byYear
-					? [...byYear(year)].filter((day) => day >= lo && day <= hi)
-					: [];
-				found = { days: [...listed, ...ruled.map((h) => h.day)], ruled };
-				own.set(year, found);
+	const hasNext = rules.some((r) => r.observed === "next");
+	const own = byYearCache((year) => {
+		const fixed = byYear ? [...byYear(year)] : [];
+		const next: EpochDay[] = [];
+		for (const { day, observed } of ruleHolidays(rules, year)) {
+			fixed.push(day);
+			if (observed === "none" || !isWeekend(day)) continue;
+			if (observed === "nearest") fixed.push(nearestWeekday(day, isWeekend));
+			else next.push(day);
+		}
+		return { fixed, next };
+	});
+	// Easter offsets and nearest weekdays can cross into the adjacent civil year. Providers
+	// have the same one-year allowance. Index by actual date before assigning substitutes.
+	const civil = byYearCache((year) => {
+		const near = [own(year - 1), own(year), own(year + 1)];
+		const lo = toEpochDay(year, 1, 1);
+		const hi = toEpochDay(year, 12, 31);
+		const within = (day: EpochDay) => day >= lo && day <= hi;
+		return {
+			fixed: new Set(near.flatMap((y) => y.fixed.filter(within))),
+			next: near.flatMap((y) => y.next.filter(within)).sort((a, b) => a - b),
+		};
+	});
+	const fixed = (day: EpochDay) =>
+		holidaySet.has(day) ||
+		((rules.length > 0 || byYear !== null) &&
+			civil(fromEpochDay(day).year).fixed.has(day));
+	const available = (day: EpochDay) => !isWeekend(day) && !fixed(day);
+	const requests = (lo: EpochDay, hi: EpochDay) => {
+		const dates: EpochDay[] = [];
+		for (let y = fromEpochDay(lo).year; y <= fromEpochDay(hi).year; y++)
+			for (const day of civil(y).next)
+				if (day >= lo && day <= hi) dates.push(day);
+		return dates;
+	};
+	const substitutes = byYearCache((year) => {
+		const jan = toEpochDay(year, 1, 1);
+		const dec = toEpochDay(year, 12, 31);
+		let from = jan - MAX_SUBSTITUTE;
+		// At most this many earlier requests could still be waiting. Once even that queue
+		// drains, allocation from here is independent of all earlier years.
+		let waiting = requests(from - MAX_SUBSTITUTE, from - 1).length;
+		const dates = requests(from, dec);
+		let k = 0;
+		while (waiting && from < jan) {
+			while (dates[k] === from) {
+				waiting++;
+				k++;
 			}
-			return found;
-		};
-		/**
-		 * The year's substitute days, stepping over the holidays of the years around it and,
-		 * with `after`, over the days the year before was observed on (31 December and
-		 * 1 January both on a weekend). The year before's are worked out without that step,
-		 * so each year depends on a fixed few years alone.
-		 */
-		const substitutes = (year: number, after: ReadonlySet<EpochDay>) => {
-			const near = new Set(
-				[year - 2, year - 1, year, year + 1, year + 2].flatMap(
-					(y) => ownOf(y).days,
-				),
+			if (available(from)) waiting--;
+			from++;
+		}
+		if (waiting)
+			throw new PayruleError(
+				`Cannot resolve substitute holidays for ${year} within the preceding 366 days; supply their dates explicitly`,
 			);
-			return observedDays(
-				ownOf(year).ruled,
-				isWeekend,
-				(d) => holidaySet.has(d) || near.has(d) || after.has(d),
-			);
-		};
-		const extra = new Set<EpochDay>();
-		const added = new Set<number>();
-		// A year counts as added only once all of it is worked out: a function that throws for
-		// it throws again the next time, instead of leaving the year half done.
-		const addYear = (year: number) => {
-			if (added.has(year)) return;
-			const before = new Set(substitutes(year - 1, new Set()));
-			const days = [...ownOf(year).days, ...substitutes(year, before)];
-			for (const day of days) extra.add(day);
-			added.add(year);
-		};
-		let safeFrom = Number.POSITIVE_INFINITY;
-		let safeTo = Number.NEGATIVE_INFINITY;
-		isHoliday = (day) => {
-			if (day < safeFrom || day > safeTo) {
-				const { year } = fromEpochDay(day);
-				for (let y = year - 2; y <= year + 2; y++) addYear(y);
-				safeFrom = toEpochDay(year, 1, 1);
-				safeTo = toEpochDay(year, 12, 31);
+		const placed = new Set<EpochDay>();
+		let last = from - 1;
+		for (const day of dates.slice(k)) {
+			let next = Math.max(day, last) + 1;
+			while (next - day <= MAX_SUBSTITUTE && !available(next)) next++;
+			if (next - day > MAX_SUBSTITUTE)
+				throw new PayruleError(
+					`No day to observe the holiday of ${isoDateAdapter.fromParts(fromEpochDay(day))} on within ${MAX_SUBSTITUTE} days; check the holidays`,
+				);
+			placed.add(next);
+			last = next;
+		}
+		return placed;
+	});
+	const isHoliday = (day: EpochDay) =>
+		fixed(day) || (hasNext && substitutes(fromEpochDay(day).year).has(day));
+	// Unknown dated holidays may displace every outstanding weekend holiday into coverage.
+	// Each currently free covered weekday absorbs one such request, including any cascade.
+	let certainFrom: EpochDay | undefined;
+	const substituteUncertain = (day: EpochDay) => {
+		if (!hasNext || !yearly.covers) return false;
+		if (certainFrom === undefined) {
+			let d = yearly.covers.from;
+			let pending = requests(d - MAX_SUBSTITUTE, d - 1).length;
+			while (pending && d <= yearly.covers.to) {
+				if (!isWeekend(d) && !isHoliday(d)) pending--;
+				d++;
 			}
-			return holidaySet.has(day) || extra.has(day);
-		};
-	}
+			certainFrom = d;
+		}
+		return day < certainFrom;
+	};
+
 	return {
 		isWeekend,
 		isHoliday,
 		isBusinessDay: (day) => !isWeekend(day) && !isHoliday(day),
 		covers: yearly.covers,
-		horizon: horizonOf([...holidaySet], yearly),
+		horizon:
+			horizonOf([...holidaySet], yearly) +
+			(hasNext ? 4 * MAX_SUBSTITUTE : MAX_SUBSTITUTE),
+		irregular:
+			byYear !== null || rules.some((r) => "easter" in r && r.easter != null),
+		substituteUncertain,
 		observes: rules.some((rule) => (rule.observed ?? "none") !== "none"),
 	};
 }

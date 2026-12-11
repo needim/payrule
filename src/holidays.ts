@@ -4,7 +4,6 @@
  * asked about days.
  */
 
-import { isoDateAdapter } from "./adapters";
 import {
 	type EpochDay,
 	dayOfWeek,
@@ -12,7 +11,6 @@ import {
 	fromEpochDay,
 	toEpochDay,
 } from "./calendar";
-import { PayruleError } from "./errors";
 import { parseWeekday, type WeekdaySpec } from "./rule";
 
 /**
@@ -26,7 +24,9 @@ import { parseWeekday, type WeekdaySpec } from "./rule";
  *   get a day of their own.
  * - `"next"`: the next day that is neither a weekend day nor another holiday (a substitute
  *   day, as in the United Kingdom: Christmas on a Saturday and Boxing Day on a Sunday give
- *   Monday and Tuesday).
+ *   Monday and Tuesday). Actual and nearest holidays are reserved first. Substitutes
+ *   are assigned in actual-date order across all rule years, within 366 days. A calendar
+ *   whose previous year cannot clear the possible backlog throws (see the business-day guide).
  */
 export type HolidayObserved = "none" | "nearest" | "next";
 
@@ -36,7 +36,7 @@ export type HolidayObserved = "none" | "nearest" | "next";
  * - `{ month: 10, day: 29 }`: a fixed date (29 February only in leap years).
  * - `{ month: 5, weekday: "-1MO" }`: a weekday of a month by its position, the last Monday of
  *   May.
- * - `{ easter: -2 }`: days from Easter Sunday (Western, Gregorian), Good Friday.
+ * - `{ easter: -2 }`: days from Easter Sunday (Western, Gregorian), Good Friday. Offsets range from -366 to 366.
  *
  * Holidays that follow another calendar (the Islamic or the Hebrew one, say) have no rule
  * here: pass their dates in `holidays`.
@@ -169,7 +169,7 @@ function actualDay(rule: HolidayRule, year: number): EpochDay | null {
 }
 
 /** How far after its day a holiday's substitute day is looked for. */
-const MAX_SUBSTITUTE = 366;
+export const MAX_SUBSTITUTE = 366;
 
 /** A holiday a rule gives, on its own day, and where it is kept when that is a weekend. */
 export interface RuleHoliday {
@@ -191,42 +191,13 @@ export function ruleHolidays(
 	return found.sort((a, b) => a.day - b.day);
 }
 
-/**
- * The days the holidays of one year are observed on, for those on a weekend. A substitute day
- * steps over the days `isTaken` says are holidays already, and over the ones placed before it.
- * Nothing but the arguments is read, so a year's substitutes are the same whenever they are
- * worked out.
- */
-export function observedDays(
-	holidays: readonly RuleHoliday[],
+/** The nearest weekday, preferring the later one at equal distances. */
+export function nearestWeekday(
+	day: EpochDay,
 	isWeekend: (day: EpochDay) => boolean,
-	isTaken: (day: EpochDay) => boolean,
-): EpochDay[] {
-	const placed: EpochDay[] = [];
-	for (const { day, observed } of holidays) {
-		if (observed === "none" || !isWeekend(day)) continue;
-		if (observed === "next") {
-			let next = day + 1;
-			while (isWeekend(next) || isTaken(next) || placed.includes(next)) {
-				if (++next - day > MAX_SUBSTITUTE)
-					throw new PayruleError(
-						`No day to observe the holiday of ${isoDateAdapter.fromParts(fromEpochDay(day))} on within ${MAX_SUBSTITUTE} days; check the holidays`,
-					);
-			}
-			placed.push(next);
-			continue;
-		}
-		// The nearest weekday: the later one first at each distance.
-		for (let k = 1; ; k++) {
-			if (!isWeekend(day + k)) {
-				placed.push(day + k);
-				break;
-			}
-			if (!isWeekend(day - k)) {
-				placed.push(day - k);
-				break;
-			}
-		}
+): EpochDay {
+	for (let k = 1; ; k++) {
+		if (!isWeekend(day + k)) return day + k;
+		if (!isWeekend(day - k)) return day - k;
 	}
-	return placed;
 }
