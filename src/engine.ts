@@ -1260,19 +1260,17 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 			// Later, the occurrence moves to the new rule's first date: an end before that date
 			// moves to it, so the occurrence isn't lost.
 			const moved = firstDay !== null && firstDay > day ? firstDay : null;
-			// The day of the k-th original of `compiled` from `date` on: the last one when there
-			// are fewer, `none` when there are none.
+			// Stop on the k-th original. An irregular calendar may never give another.
 			const kth = (
-				compiled: CompiledSeries<D, unknown>,
-				date: D,
+				originals: Generator<EpochDay>,
 				k: number,
 				none: EpochDay,
 			) => {
 				let last = none;
-				let n = 0;
-				for (const original of compiled.originals(date)) {
-					if (n++ >= k) break;
-					last = toDay(original, "date");
+				for (let i = 0; i < k; i++) {
+					const original = originals.next();
+					if (original.done) break;
+					last = original.value;
 				}
 				return last;
 			};
@@ -1280,8 +1278,8 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 			// change of rule (or a pause) that would cut them off starts the day after the last,
 			// and holds as many occurrences as it did, so it can push the next one in turn.
 			let reach =
-				first !== null && next.count != null
-					? kth(probe, first, next.count, day)
+				firstDay !== null && next.count != null
+					? kth(probe[DAYS].originals(firstDay), next.count, day)
 					: (firstDay ?? day);
 			const later = changes.filter(
 				(change) =>
@@ -1320,7 +1318,7 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 						},
 					],
 				});
-				const last = kth(moved, date, held, start - 1);
+				const last = kth(moved[DAYS].originals(start), held, start - 1);
 				if (ends) untils.set(change, last);
 				reach = Math.max(reach, last);
 			}

@@ -68,6 +68,48 @@ describe("the last installment after a reschedule", () => {
 			"2026-03-01",
 		]);
 	});
+	it("stops searching an irregular calendar as soon as the retained count is reached", () => {
+		const e = createEngine({
+			calendars: {
+				default: {
+					weekendDays: [],
+					holidays: (year) => (year === 2026 ? [] : [`${year}-01-01`]),
+				},
+			},
+		});
+		const result = e.rescheduleFrom(
+			{ start, rule: { freq: "daily", count: 1 } },
+			start,
+			{
+				freq: "yearly",
+				byMonth: [1],
+				byMonthDay: [1],
+				byDayType: "businessDay",
+			},
+		);
+		expect([...e.compile(result).originals()]).toEqual([start]);
+	});
+	it("ends on the last possible replacement when the new filter selects fewer installments", () => {
+		const e = createEngine({
+			calendars: {
+				default: {
+					weekendDays: [],
+					holidayRules: [{ month: 1, day: 1, fromYear: 2027 }],
+				},
+			},
+		});
+		const result = e.rescheduleFrom(
+			{ start, rule: { freq: "daily", count: 2 }, until: "2026-01-02" },
+			start,
+			{
+				freq: "yearly",
+				byMonth: [1],
+				byMonthDay: [1],
+				byDayType: "businessDay",
+			},
+		);
+		expect([...e.compile(result).originals()]).toEqual([start]);
+	});
 	it("leaves a later rule in place when the replacement ends before its first payment", () => {
 		const result = engine.rescheduleFrom(weekly, start, {
 			freq: "monthly",
