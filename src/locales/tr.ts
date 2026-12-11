@@ -207,6 +207,7 @@ const date = (iso: string) => {
  * ```
  */
 export const trLocale: RuleLocale = (parts) => {
+	if (parts.empty) return "Ödeme oluşmaz";
 	const { freq, interval, months, count, until } = parts;
 	const [unit, inUnit] = EVERY[freq];
 	// Nothing but one occurrence.

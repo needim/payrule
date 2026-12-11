@@ -181,6 +181,7 @@ const day = (iso: string) => {
  * Monday and Thursday, 10 times", "Yearly on March 1st".
  */
 export const enLocale: RuleLocale = (parts) => {
+	if (parts.empty) return "No occurrences";
 	const { freq, interval, months, count, until } = parts;
 	const rule = parts.days;
 	// Nothing but one occurrence.

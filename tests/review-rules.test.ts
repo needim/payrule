@@ -111,3 +111,33 @@ it("says a positioned weekday's condition over the year and in named months", ()
 		}),
 	).toBe("Yearly on the first Friday of March, when it is a weekday");
 });
+
+describe.each([
+	{ locale: enLocale, first: "first Monday", empty: "No occurrences" },
+	{ locale: trLocale, first: "ilk pazartesi", empty: "Ödeme oluşmaz" },
+])("positioned weekdays and single candidates", ({ locale, first, empty }) => {
+	it("keeps the first Monday condition when selecting the last business day among month days", () => {
+		const rule: Rule = {
+			freq: "monthly",
+			byMonthDay: [1, 8, 15, 22],
+			byWeekday: ["1MO"],
+			byDayType: "businessDay",
+			bySetPos: [-1],
+		};
+		const any: Rule = { ...rule, byWeekday: ["MO"] };
+		const june = (r: Rule) =>
+			engine
+				.compile({ start: "2026-06-01", rule: r })
+				.nextOriginal("2026-06-01", { inclusive: true });
+		expect([june(rule), june(any)]).toEqual(["2026-06-01", "2026-06-22"]);
+		expect(describeRule(rule, { locale })).toContain(first);
+		expect(describeRule(rule, { locale })).not.toBe(
+			describeRule(any, { locale }),
+		);
+	});
+	it("says when a lone position can never select the start's day", () => {
+		expect(describeRule({ freq: "monthly", bySetPos: [2] }, { locale })).toBe(
+			empty,
+		);
+	});
+});

@@ -85,6 +85,8 @@ export type RuleDays =
  * what happens to a day some months don't have. A `RuleLocale` turns it into a sentence.
  */
 export interface RuleParts {
+	/** The positions exclude the only candidate supplied by the start. */
+	empty?: true;
 	freq: Frequency;
 	/** Every `interval` periods; 1 when the rule doesn't say. */
 	interval: number;
@@ -229,7 +231,13 @@ export function describeRule(
 			dayType,
 		};
 	} else if (dayType) {
-		if (positions.length && within && !single && !listed)
+		if (
+			positions.length &&
+			within &&
+			!single &&
+			!listed &&
+			!weekdays.some((w) => w.nth)
+		)
 			days = {
 				type: "nth",
 				positions,
@@ -335,6 +343,10 @@ export function describeRule(
 		freq,
 		interval,
 		months,
+		...(!picksDays &&
+			(!yearly || months.length < 2 || rule.setPosScope === "month") &&
+			positions.length > 0 &&
+			!positions.some((p) => Math.abs(p) === 1) && { empty: true as const }),
 		days,
 		missing: [...missing],
 		// Positions no phrase above could say: which of the days listed, in each period.

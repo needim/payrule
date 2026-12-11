@@ -301,6 +301,7 @@ Dates on both sides are ISO strings (`"2026-12-31"`).
 - `byMonthDay` isn't allowed in weekly rules, `bySetPos` isn't allowed in daily ones, and `count` and `until` can't both be set.
 - A negative month day past the start of a month (`-31` in February) becomes the 1st, unless `skip` is `"omit"`.
 - A day filter doesn't roll: `byMonthDay: [15]` with `byDayType: "businessDay"` leaves out the months where the 15th is a day off. To pay on the nearest business day instead, keep the rule on the 15th and use [`payment.roll`](/business-days).
+- With only the day supplied by the start, a position other than first or last selects nothing. `describeRule` reports this even when the start is omitted.
 - An open-ended walk can prove a rule exhausted after a full Gregorian cycle at its interval beyond the known holiday horizon. With Easter or a holiday provider, that proof does not apply. A business-day walk then throws after 366,000 quiet days beyond the horizon. A series or rule with an explicit end date searches to that date.
 
 `validateRule(rule)` lists a rule's problems without throwing, for forms; `compile` throws a `PayruleError` with the same messages.
