@@ -55,7 +55,25 @@ function compare(a: string, b: string): number {
 	if (x.pre === y.pre) return 0;
 	if (x.pre === null) return 1;
 	if (y.pre === null) return -1;
-	return x.pre < y.pre ? -1 : 1;
+	return comparePre(x.pre, y.pre);
+}
+
+/**
+ * Pre-release identifiers by semver's rules: dot by dot, numbers as numbers (beta.9 before
+ * beta.10), a number before a word, and a shorter list before a longer one it starts.
+ */
+function comparePre(a: string, b: string): number {
+	const x = a.split(".");
+	const y = b.split(".");
+	for (let i = 0; i < Math.min(x.length, y.length); i++) {
+		const [p, q] = [x[i] as string, y[i] as string];
+		if (p === q) continue;
+		const [np, nq] = [/^\d+$/.test(p), /^\d+$/.test(q)];
+		if (np && nq) return Number(p) - Number(q);
+		if (np !== nq) return np ? -1 : 1;
+		return p < q ? -1 : 1;
+	}
+	return x.length - y.length;
 }
 
 const next = parse(version);

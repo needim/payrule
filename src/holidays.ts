@@ -4,7 +4,15 @@
  * asked about days.
  */
 
-import { type EpochDay, dayOfWeek, daysInMonth, toEpochDay } from "./calendar";
+import { isoDateAdapter } from "./adapters";
+import {
+	type EpochDay,
+	dayOfWeek,
+	daysInMonth,
+	fromEpochDay,
+	toEpochDay,
+} from "./calendar";
+import { PayruleError } from "./errors";
 import { parseWeekday, type WeekdaySpec } from "./rule";
 
 /**
@@ -110,20 +118,22 @@ export function validateHolidayRule(rule: HolidayRule): string[] {
 
 /** Easter Sunday of a Gregorian year (the anonymous algorithm, Meeus/Jones/Butcher). */
 export function easterSunday(year: number): EpochDay {
-	const a = year % 19;
+	// With floored division, so years before 1 (proleptic) come out right too.
+	const mod = (x: number, n: number) => ((x % n) + n) % n;
+	const a = mod(year, 19);
 	const b = Math.floor(year / 100);
-	const c = year % 100;
+	const c = mod(year, 100);
 	const d = Math.floor(b / 4);
-	const e = b % 4;
+	const e = mod(b, 4);
 	const f = Math.floor((b + 8) / 25);
 	const g = Math.floor((b - f + 1) / 3);
-	const h = (19 * a + b - d - g + 15) % 30;
+	const h = mod(19 * a + b - d - g + 15, 30);
 	const i = Math.floor(c / 4);
-	const k = c % 4;
-	const l = (32 + 2 * e + 2 * i - h - k) % 7;
+	const k = mod(c, 4);
+	const l = mod(32 + 2 * e + 2 * i - h - k, 7);
 	const m = Math.floor((a + 11 * h + 22 * l) / 451);
 	const month = Math.floor((h + l - 7 * m + 114) / 31);
-	const day = ((h + l - 7 * m + 114) % 31) + 1;
+	const day = mod(h + l - 7 * m + 114, 31) + 1;
 	return toEpochDay(year, month, day);
 }
 
@@ -157,6 +167,9 @@ function actualDay(rule: HolidayRule, year: number): EpochDay | null {
 	const found = last - ((dayOfWeek(last) - iso + 7) % 7) + (n + 1) * 7;
 	return found >= first ? found : null;
 }
+
+/** How far after its day a holiday's substitute day is looked for. */
+const MAX_SUBSTITUTE = 366;
 
 /** A holiday a rule gives, on its own day, and where it is kept when that is a weekend. */
 export interface RuleHoliday {
@@ -194,7 +207,12 @@ export function observedDays(
 		if (observed === "none" || !isWeekend(day)) continue;
 		if (observed === "next") {
 			let next = day + 1;
-			while (isWeekend(next) || isTaken(next) || placed.includes(next)) next++;
+			while (isWeekend(next) || isTaken(next) || placed.includes(next)) {
+				if (++next - day > MAX_SUBSTITUTE)
+					throw new PayruleError(
+						`No day to observe the holiday of ${isoDateAdapter.fromParts(fromEpochDay(day))} on within ${MAX_SUBSTITUTE} days; check the holidays`,
+					);
+			}
 			placed.push(next);
 			continue;
 		}

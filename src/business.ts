@@ -35,6 +35,14 @@ export interface BusinessCalendar {
 	isBusinessDay(day: EpochDay): boolean;
 	/** The days the holidays are known for, or null for all of them. */
 	readonly covers: { readonly from: EpochDay; readonly to: EpochDay } | null;
+	/**
+	 * The last day the holidays don't simply repeat after: the last listed holiday, the end of
+	 * the last year a rule starts or stops in, the end of `covers`. Past it they follow the
+	 * rules alone, which repeat; before it a rule can go any time without a date.
+	 */
+	readonly horizon: EpochDay;
+	/** Whether some holiday is observed on another day, which other holidays can move. */
+	readonly observes: boolean;
 }
 
 /** Holidays that are found a year at a time, as the calendar is asked about days. */
@@ -43,6 +51,17 @@ export interface YearlyHolidays {
 	/** A year's holidays, as epoch days. */
 	byYear: ((year: number) => Iterable<EpochDay>) | null;
 	covers: { from: EpochDay; to: EpochDay } | null;
+}
+
+/** The last day a calendar's holidays can stop repeating on: see `BusinessCalendar.horizon`. */
+function horizonOf(holidays: readonly EpochDay[], yearly: YearlyHolidays) {
+	let last = Number.NEGATIVE_INFINITY;
+	for (const day of holidays) last = Math.max(last, day);
+	for (const rule of yearly.rules)
+		for (const year of [rule.fromYear, rule.toYear])
+			if (year != null) last = Math.max(last, toEpochDay(year, 12, 31));
+	if (yearly.covers) last = Math.max(last, yearly.covers.to);
+	return last;
 }
 
 export function createBusinessCalendar(
@@ -67,9 +86,11 @@ export function createBusinessCalendar(
 	const { rules, byYear } = yearly;
 	let isHoliday = (day: EpochDay) => holidaySet.has(day);
 	if (rules.length > 0 || byYear) {
-		// Each year's days off are worked out from that year and the two beside it alone (a
-		// holiday can be observed across New Year), so they are the same whichever days were
-		// asked about first. A day is answered once its year and both neighbours are in.
+		// A rule's holiday is within a year of its year (Easter moved by up to 366 days), and is
+		// observed within a year of that (a substitute day is looked for 366 days at most), so
+		// a day can be a holiday only because of the two years before it and the two after.
+		// Each year's days off are worked out from fixed years around it alone, so they are the
+		// same whichever days were asked about first.
 		const own = new Map<number, { days: EpochDay[]; ruled: RuleHoliday[] }>();
 		const ownOf = (year: number) => {
 			let found = own.get(year);
@@ -87,14 +108,16 @@ export function createBusinessCalendar(
 			return found;
 		};
 		/**
-		 * The year's substitute days, stepping over the holidays of it and its neighbours and,
+		 * The year's substitute days, stepping over the holidays of the years around it and,
 		 * with `after`, over the days the year before was observed on (31 December and
 		 * 1 January both on a weekend). The year before's are worked out without that step,
-		 * so each year still depends on a fixed few years alone.
+		 * so each year depends on a fixed few years alone.
 		 */
 		const substitutes = (year: number, after: ReadonlySet<EpochDay>) => {
 			const near = new Set(
-				[year - 1, year, year + 1].flatMap((y) => ownOf(y).days),
+				[year - 2, year - 1, year, year + 1, year + 2].flatMap(
+					(y) => ownOf(y).days,
+				),
 			);
 			return observedDays(
 				ownOf(year).ruled,
@@ -104,21 +127,21 @@ export function createBusinessCalendar(
 		};
 		const extra = new Set<EpochDay>();
 		const added = new Set<number>();
+		// A year counts as added only once all of it is worked out: a function that throws for
+		// it throws again the next time, instead of leaving the year half done.
 		const addYear = (year: number) => {
 			if (added.has(year)) return;
-			added.add(year);
-			for (const day of ownOf(year).days) extra.add(day);
 			const before = new Set(substitutes(year - 1, new Set()));
-			for (const day of substitutes(year, before)) extra.add(day);
+			const days = [...ownOf(year).days, ...substitutes(year, before)];
+			for (const day of days) extra.add(day);
+			added.add(year);
 		};
 		let safeFrom = Number.POSITIVE_INFINITY;
 		let safeTo = Number.NEGATIVE_INFINITY;
 		isHoliday = (day) => {
 			if (day < safeFrom || day > safeTo) {
 				const { year } = fromEpochDay(day);
-				addYear(year - 1);
-				addYear(year);
-				addYear(year + 1);
+				for (let y = year - 2; y <= year + 2; y++) addYear(y);
 				safeFrom = toEpochDay(year, 1, 1);
 				safeTo = toEpochDay(year, 12, 31);
 			}
@@ -130,6 +153,8 @@ export function createBusinessCalendar(
 		isHoliday,
 		isBusinessDay: (day) => !isWeekend(day) && !isHoliday(day),
 		covers: yearly.covers,
+		horizon: horizonOf([...holidaySet], yearly),
+		observes: rules.some((rule) => (rule.observed ?? "none") !== "none"),
 	};
 }
 

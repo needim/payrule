@@ -47,7 +47,9 @@ export type RuleDays =
 	  }
 	/**
 	 * Days of the month: "the 1st and the 15th". With `dayType` or `weekdays`, only when the
-	 * day is one ("the 13th when it is a Friday"). `everyMonth` is set for a yearly rule that
+	 * day is one ("the 13th when it is a Friday"). `positions` go with `weekdays`, one each,
+	 * 0 for any of that weekday: with 1, only when the day is the month's first of it ("the
+	 * 1st to the 7th when it is the first Monday"). `everyMonth` is set for a yearly rule that
 	 * names no months, whose days are those of every month.
 	 */
 	| {
@@ -55,6 +57,7 @@ export type RuleDays =
 			monthDays: readonly number[];
 			dayType: NonNullable<Rule["byDayType"]> | null;
 			weekdays: readonly WeekdayCode[];
+			positions: readonly number[];
 			everyMonth: boolean;
 	  }
 	/** Every day of a kind: "every business day", "every business day that is a Friday". */
@@ -241,6 +244,7 @@ export function describeRule(
 				monthDays,
 				dayType,
 				weekdays: codes,
+				positions: weekdays.map((w) => w.nth),
 				everyMonth,
 			};
 		else days = { type: "every", dayType, weekdays: codes };
@@ -250,6 +254,7 @@ export function describeRule(
 			monthDays,
 			dayType,
 			weekdays: codes,
+			positions: weekdays.map((w) => w.nth),
 			everyMonth,
 		};
 	} else if (weekdays.length) {
@@ -279,6 +284,7 @@ export function describeRule(
 			monthDays: dayNumbers,
 			dayType,
 			weekdays: codes,
+			positions: [],
 			everyMonth,
 		};
 	} else if (start && freq === "weekly") {

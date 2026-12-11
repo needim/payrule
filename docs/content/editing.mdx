@@ -166,7 +166,7 @@ const compiled = engine.compile(plan);
 compiled.ordinal("2027-01-15"); // 13: the deferred one keeps its number, 3
 ```
 
-The series needs an end, and an occurrence already cancelled can't be deferred again. If an edit is stored for the date the plan grows onto (left there by an earlier schedule), it throws rather than hand that edit to the deferred payment: carry it over or drop it first.
+The added payment is the deferred one: its data (an amount of its own included) goes with it, so the plan still adds up to the same total. When some of that data describes the old date rather than the payment, name what goes with `carry: ["amount"]`. The series needs an end, and an occurrence already cancelled can't be deferred again. If an edit is stored for the date the plan grows onto (left there by an earlier schedule), it throws rather than hand that edit to the deferred payment: carry it over or drop it first.
 
 ## Changes: this and following
 
@@ -283,7 +283,7 @@ Three things come back to look at before saving, besides the conflicts:
 
 ## Fewer records
 
-Edits pile up: several rows for one date, a change that repeats what it inherits, an exception that says nothing any more. `compact` gives the same series in fewer records, every occurrence as it was:
+Edits pile up: several rows for one date, an exception that says nothing any more. `compact` gives the same series in fewer records, every occurrence as it was (a value a change repeats from the one before is kept, since it holds that value if the earlier change is edited later):
 
 ```ts twoslash
 import { createEngine } from "payrule";

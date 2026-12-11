@@ -192,12 +192,14 @@ describe("compact", () => {
 			rule: { freq: "monthly" },
 			payment: { roll: "following" },
 			exceptions: [{ date: "2026-03-01", patch: { paid: true, amount: 90 } }],
+			// Repeated values stay: each holds if the change before it is edited.
 			changes: [
-				{ from: "2026-06-01", patch: { amount: 90 } },
-				{ from: "2026-08-01", patch: { note: "x" } },
-				{ from: "2026-09-01", shift: 2 },
-				{ from: "2026-10-01", payment: null },
-				{ from: "2026-12-01", rule: { freq: "monthly" } },
+				{ from: "2026-06-01", patch: { amount: 90 }, shift: 0 },
+				{ from: "2026-08-01", patch: { amount: 90, note: "x" } },
+				{ from: "2026-09-01", payment: { roll: "following" }, shift: 2 },
+				{ from: "2026-10-01", shift: 2, payment: null },
+				{ from: "2026-11-01", payment: {} },
+				{ from: "2026-12-01", rule: { freq: "monthly" }, patch: { note: "x" } },
 			],
 		});
 		const range = ["2026-01-01", "2027-12-31"] as const;
@@ -209,7 +211,7 @@ describe("compact", () => {
 			engine.compact({
 				start: "2026-01-01",
 				exceptions: [{ date: "2026-01-01", cancelled: false }],
-				changes: [{ from: "2026-02-01", shift: 0 }],
+				changes: [{ from: "2026-02-01" }],
 			}),
 		).toEqual({ start: "2026-01-01" });
 	});
@@ -449,4 +451,21 @@ it("compact drops a change that says nothing", () => {
 			changes: [{ from: "2026-02-01" }],
 		}),
 	).toEqual({ start: "2026-01-01", rule: { freq: "monthly" } });
+});
+
+it("compact keeps a value a change repeats, for an edit to the change before it", () => {
+	const series: Series<string, Bill> = {
+		start: "2026-01-01",
+		rule: { freq: "monthly" },
+		changes: [
+			{ from: "2026-01-01", patch: { amount: 100 } },
+			{ from: "2026-02-01", patch: { amount: 100 } },
+		],
+	};
+	const later = (s: Series<string, Bill>) =>
+		engine
+			.compile(engine.editFollowing(s, "2026-01-01", { patch: { amount: 80 } }))
+			.occurrence("2026-02-01")?.patch?.amount;
+	expect(later(engine.compact(series))).toBe(later(series));
+	expect(later(series)).toBe(100);
 });

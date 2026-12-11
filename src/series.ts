@@ -240,6 +240,8 @@ interface Segment<P> {
 	readonly rule: CompiledRule | null;
 	/** Whether the rule picks business days, so its dates depend on the holidays. */
 	readonly businessDays: boolean;
+	/** Whether a day can spill into the next period (`skip: "forward"`). */
+	readonly spills: boolean;
 	/** The single day of a series without a rule. */
 	readonly single: EpochDay | null;
 	readonly shift: number;
@@ -418,6 +420,7 @@ export function compileSeries<D, P>(
 			to: Math.min(seriesUntil, ruleEnd(rule, field)),
 			rule: compiled,
 			businessDays: rule?.byDayType === "businessDay",
+			spills: rule?.skip === "forward",
 			single,
 			shift,
 			policy,
@@ -480,7 +483,10 @@ export function compileSeries<D, P>(
 			Math.floor((compiled.periodOf(first) - 1) / compiled.step) *
 			compiled.step;
 		let last = Number.NEGATIVE_INFINITY;
-		let quietSince = first;
+		// A business-day rule can go any time without a date while the holidays don't repeat.
+		let quietSince = segment.businessDays
+			? Math.max(first, calendar.horizon)
+			: first;
 		const days: EpochDay[] = [];
 		for (; ; i += compiled.step) {
 			const periodStart = compiled.periodStart(i);
@@ -519,12 +525,21 @@ export function compileSeries<D, P>(
 				segment.to = segment.from - 1;
 				return;
 			}
+			let last = segment.from;
 			for (const day of segmentOriginals(segment, segment.from)) {
 				if (--remaining === 0) {
 					segment.to = Math.min(segment.to, day);
 					return;
 				}
+				last = day;
 			}
+			// The walk ended short of the count. An endless one gave up after a long quiet: the
+			// rule has no dates after that, so a range doesn't look for any either, and no range
+			// gives more than the count.
+			const quiet =
+				(segment.businessDays ? Math.max(last, calendar.horizon) : last) +
+				QUIET_DAYS * segment.rule.step;
+			segment.to = Math.min(segment.to, quiet);
 		});
 	}
 
@@ -859,9 +874,12 @@ export function compileSeries<D, P>(
 				lo <= end && found.length < count;
 				lo += span, span *= 2
 			) {
-				found.push(...collect(lo, Math.min(lo + span - 1, end), byDue));
+				for (const hit of collect(lo, Math.min(lo + span - 1, end), byDue)) {
+					if (found.length === count) break;
+					found.push(hit);
+				}
 			}
-			return found.slice(0, count).map(build);
+			return found.map(build);
 		},
 
 		bounds() {
@@ -941,15 +959,29 @@ export function compileSeries<D, P>(
 			};
 			const rule = segment.rule;
 			if (rule && segment.businessDays) {
-				// Which day of its period is a business day depends on the whole period.
+				// Which day of its period is a business day depends on the whole period: the one
+				// before, too, when a day of it can spill into this one.
 				const i = rule.periodOf(original);
-				see(Math.min(rule.periodStart(i), original));
+				const own = segment.spills
+					? Math.floor((i - 1) / rule.step) * rule.step
+					: i;
+				see(Math.min(rule.periodStart(own), original));
 				see(Math.max(rule.periodStart(i + 1) - 1, original));
 			}
 			const exception = exceptions.get(original);
 			if (exception?.dueDate == null) {
 				const isHoliday = (day: EpochDay) => {
 					see(day);
+					// A substitute day moves with the holidays before it, and a holiday observed
+					// the day before (Saturday's on Friday) with the one after: the days off on
+					// either side count too.
+					// Once outside `covers`, the answer is known: the walk stops there.
+					if (calendar.observes)
+						for (const step of [-1, 1])
+							for (let d = day + step; !calendar.isBusinessDay(d); d += step) {
+								see(d);
+								if (d < covers.from || d > covers.to) break;
+							}
 					return calendar.isHoliday(day);
 				};
 				dueDay(exception?.moveTo ?? original + segment.shift, segment.policy, {

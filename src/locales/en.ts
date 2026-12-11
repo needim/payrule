@@ -128,7 +128,20 @@ function on(
 			date ||
 			`${monthDays(days.monthDays)}${days.everyMonth ? " of every month" : ofMonth}`
 		}${note}${
-			days.dayType || days.weekdays.length ? ` when it is a ${kind(days)}` : ""
+			days.positions.some(Boolean)
+				? ` when it is ${days.weekdays
+						.map((code, k) => {
+							const n = days.positions[k] as number;
+							return n
+								? `the ${position(n)} ${WEEKDAYS[code]}`
+								: `a ${WEEKDAYS[code]}`;
+						})
+						.join(
+							" or ",
+						)}${days.dayType ? ` and a ${DAY_TYPES[days.dayType]}` : ""}`
+				: days.dayType || days.weekdays.length
+					? ` when it is a ${kind(days)}`
+					: ""
 		}`;
 	if (days.type === "every") return `every ${kind(days)}`;
 	// Weekdays without positions share one "every", or need none where the period already says

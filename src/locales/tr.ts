@@ -147,9 +147,17 @@ function on(
 	}
 	if (days.type === "monthDays")
 		return `${date || monthDays(days.monthDays, days.everyMonth)}${note}${
-			days.dayType || days.weekdays.length
-				? `, ${kind(days)}ne denk gelirse`
-				: ""
+			days.positions.some(Boolean)
+				? `, ayın ${list(
+						days.weekdays.map((code, k) => {
+							const n = days.positions[k] as number;
+							return n ? `${position(n)} ${WEEKDAYS[code]}` : WEEKDAYS[code];
+						}),
+						"veya",
+					)} gününe denk gelirse${days.dayType ? ` ve ${DAY_TYPES[days.dayType]}yse` : ""}`
+				: days.dayType || days.weekdays.length
+					? `, ${kind(days)}ne denk gelirse`
+					: ""
 		}`;
 	// "cumartesi olan her hafta sonu günü": "her" belongs to the kind of day, not the weekday.
 	if (days.type === "every")

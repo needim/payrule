@@ -1339,6 +1339,7 @@ describe("describeRule", () => {
 					monthDays: [1, 31],
 					dayType: null,
 					weekdays: [],
+					positions: [],
 					everyMonth: false,
 				},
 				missing: ["lastDay"],

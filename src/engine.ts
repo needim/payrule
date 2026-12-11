@@ -19,7 +19,7 @@ import {
 } from "./edits";
 import { PayruleError } from "./errors";
 import { validateHolidayRule } from "./holidays";
-import { type Rule, weekStartOf } from "./rule";
+import { type Rule, validateRule, weekStartOf } from "./rule";
 import { issueTexts, type SeriesIssue, seriesIssues } from "./validate";
 import {
 	COLLECT,
@@ -29,7 +29,6 @@ import {
 	MAX_SEARCH_DAYS,
 	type Change,
 	type Exception,
-	mergePatch,
 	type Occurrence,
 	type Orphan,
 	type Series,
@@ -233,6 +232,11 @@ export interface Engine<D> {
 	 * the next date the rule gives. The series needs an end; an occurrence already cancelled
 	 * can't be deferred again.
 	 *
+	 * The added payment is the deferred one: the data its occurrence has (its `patch`, the
+	 * series' and its own, an amount of its own included) goes with it, where it differs from
+	 * what the new date would have. `carry` names the patch fields that go, when some describe
+	 * the old date rather than the payment (a note, a status): `carry: ["amount"]`.
+	 *
 	 * @example
 	 * ```ts
 	 * // Twelve installments from January; March's is paid after December's instead.
@@ -244,6 +248,10 @@ export interface Engine<D> {
 	deferOccurrence<P = Record<string, unknown>>(
 		series: Series<D, P>,
 		originalDate: D,
+		options?: {
+			/** The patch fields that go with the payment. Defaults to all of them. */
+			carry?: readonly (keyof P & string)[] | null;
+		},
 	): Series<D, P>;
 	/**
 	 * Merges two versions of a series made from the same one, `base`: two devices that edited
@@ -279,9 +287,10 @@ export interface Engine<D> {
 	): SeriesMerge<D, P>;
 	/**
 	 * The same series in fewer records: several exceptions for one date become one, as do
-	 * several changes from one date; an exception that says nothing is dropped, and so is
-	 * what a change repeats of what it inherits (the same shift, payment policy or patch
-	 * values), the change too when nothing is left. Every occurrence stays as it was.
+	 * several changes from one date, and a record that says nothing is dropped. Every
+	 * occurrence stays as it was, and so does what any later edit does: a value a change
+	 * repeats from the one before is kept, since it holds that value if the earlier change is
+	 * edited.
 	 *
 	 * With `dropOrphansBefore`, exceptions before that date whose date the rule doesn't give
 	 * (see `orphans()`) are dropped too: they have no effect, and only a schedule change could
@@ -406,19 +415,32 @@ const DATE_FIELDS = new Set([
 ]);
 
 /**
- * A value as text that is the same whatever order its fields were written in. A `bigint` (an
- * amount in minor units) is written with its type, so it is never equal to a number or a string.
+ * A value as text, to compare: the same whatever order an object's fields were written in, and
+ * different for different values of different types. Every value is tagged with its type, so
+ * `100n`, `100`, `"100"` and `{ bigint: "100" }` are four values; a string is quoted, so no
+ * string reads as anything else. A field set to `undefined` is no field, as in a patch.
  */
 function canonical(value: unknown): string {
-	return JSON.stringify(value, (_, inner: unknown) =>
-		typeof inner === "bigint"
-			? { bigint: inner.toString() }
-			: inner !== null && typeof inner === "object" && !Array.isArray(inner)
-				? Object.fromEntries(
-						Object.entries(inner).sort(([a], [b]) => (a < b ? -1 : 1)),
-					)
-				: inner,
-	);
+	if (value === undefined) return "u";
+	if (value === null) return "n";
+	switch (typeof value) {
+		case "string":
+			return `s${JSON.stringify(value)}`;
+		case "bigint":
+			return `i${value.toString()}`;
+		case "object":
+			break;
+		default:
+			// Numbers (with -0 and NaN as themselves) and booleans.
+			return `${typeof value}${Object.is(value, -0) ? "-0" : String(value as number | boolean)}`;
+	}
+	if (value instanceof Date) return `t${value.getTime()}`;
+	if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
+	const fields = Object.entries(value)
+		.filter(([, inner]) => inner !== undefined)
+		.sort(([a], [b]) => (a < b ? -1 : 1))
+		.map(([key, inner]) => `${JSON.stringify(key)}:${canonical(inner)}`);
+	return `{${fields.join(",")}}`;
 }
 
 const isCompiled = <D, P>(
@@ -485,7 +507,8 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 		calendars.set(
 			name,
 			createBusinessCalendar(spec.weekendDays ?? [6, 7], holidays, {
-				rules: spec.holidayRules ?? [],
+				// Copies: editing a rule after the engine is made changes nothing.
+				rules: (spec.holidayRules ?? []).map((rule) => ({ ...rule })),
 				byYear,
 				covers,
 			}),
@@ -519,44 +542,15 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 			const lo = toDay(from, "from");
 			const hi = toDay(to, "to");
 			if (lo > hi) return [];
-			const result: {
-				day: EpochDay;
-				occurrence: Occurrence<D, never> & { key: unknown };
-			}[] = [];
-			const byDue = betweenOptions?.by === "dueDate";
-			for (const { key, series } of items) {
-				const compiled = isCompiled(series) ? series : compile(series);
-				const collect = (compiled as Partial<InternalSeries<D, never>>)[
-					COLLECT
-				];
-				if (collect) {
-					// Our own series: merge by epoch day without reading dates back.
-					for (const { day, occurrence } of collect(
-						lo,
-						hi,
-						byDue,
-						betweenOptions?.includeCancelled ?? false,
-					)) {
-						result.push({
-							day,
-							occurrence: Object.assign(occurrence, { key }),
-						});
-					}
-					continue;
-				}
-				for (const occurrence of compiled.between(from, to, betweenOptions)) {
-					result.push({
-						day: byDue
-							? toDay(occurrence.dueDate, "dueDate")
-							: toDay(occurrence.date, "date"),
-						occurrence: { ...occurrence, key } as never,
-					});
-				}
-			}
-			// Stable: occurrences on the same day keep the order of `items`.
-			return result
-				.sort((a, b) => a.day - b.day)
-				.map((r) => r.occurrence) as never;
+			return gather(
+				Array.from(items, ({ key, series }) => ({
+					key,
+					series: isCompiled(series) ? series : compile(series),
+				})),
+				lo,
+				hi,
+				betweenOptions,
+			) as never;
 		},
 
 		upcoming(items, from, count, upcomingOptions) {
@@ -576,22 +570,25 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 				lo <= end && found.length < count;
 				lo += span, span *= 2
 			) {
-				found.push(
-					...engine.between(
-						list,
-						dateOf(lo),
-						dateOf(Math.min(lo + span - 1, end)),
-						upcomingOptions,
-					),
-				);
+				// Each window is in order, and so are the windows: take what is needed.
+				for (const occurrence of gather(
+					list,
+					lo,
+					Math.min(lo + span - 1, end),
+					upcomingOptions,
+				)) {
+					if (found.length === count) break;
+					found.push(occurrence);
+				}
 			}
-			return found.slice(0, count) as never;
+			return found as never;
 		},
 
-		deferOccurrence(series, originalDate) {
+		deferOccurrence(series, originalDate, deferOptions) {
 			const compiled = compile(series);
 			requireOriginal(compiled, originalDate);
-			if (compiled.occurrence(originalDate)?.cancelled)
+			const deferred = compiled.occurrence(originalDate);
+			if (deferred?.cancelled)
 				throw new PayruleError(`${iso(originalDate)} is already cancelled`);
 			if (compiled.size() === null)
 				throw new PayruleError(
@@ -656,9 +653,19 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 					? { until: copy(next) }
 					: {}),
 			};
-			return engine.editOccurrence(lengthened, originalDate, {
-				cancelled: true,
-			});
+			// The payment's data goes with it, where the new date would have other data.
+			const data = (deferred?.patch ?? {}) as Record<string, unknown>;
+			const there = (compile(lengthened).occurrence(next)?.patch ??
+				{}) as Record<string, unknown>;
+			const carried = Object.fromEntries(
+				(deferOptions?.carry ?? Object.keys(data))
+					.filter((key) => canonical(data[key]) !== canonical(there[key]))
+					.map((key) => [key, data[key]]),
+			);
+			const moved = Object.keys(carried).length
+				? engine.editOccurrence(lengthened, next, { patch: carried as never })
+				: lengthened;
+			return engine.editOccurrence(moved, originalDate, { cancelled: true });
 		},
 
 		merge(base, mine, theirs, mergeOptions) {
@@ -897,44 +904,12 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 				const next = mergeException(copy(date), records, {});
 				if (next) exceptions.push(next as never);
 			}
-			// What each change inherits, to drop what it only repeats.
-			let shift = 0;
-			let policy = canonical({ ...series.payment });
-			let patch: Record<string, unknown> = {};
+			// A value a change repeats stays: it holds that value if an earlier change is edited.
 			const changes: Change<D, never>[] = [];
 			for (const [, records] of groupByDay(series.changes, (c) => c.from)) {
 				const from = (records[0] as Change<D, unknown>).from;
-				const change = mergeChange(copy(from), records, {}) as Change<
-					D,
-					Record<string, unknown>
-				> | null;
-				if (!change) continue;
-				if (change.shift != null && change.shift === shift) delete change.shift;
-				if (
-					change.payment !== undefined &&
-					canonical({ ...change.payment }) === policy
-				)
-					delete change.payment;
-				if (change.patch != null) {
-					const own = { ...change.patch };
-					for (const [key, value] of Object.entries(own))
-						if (key in patch && canonical(value) === canonical(patch[key]))
-							delete own[key];
-					if (Object.keys(own).length) change.patch = own;
-					else delete change.patch;
-				}
-				shift = change.shift ?? shift;
-				if (change.payment !== undefined)
-					policy = canonical({ ...change.payment });
-				patch = mergePatch(patch, change.patch) as Record<string, unknown>;
-				if (
-					change.rule !== undefined ||
-					change.start != null ||
-					change.shift != null ||
-					change.payment !== undefined ||
-					change.patch != null
-				)
-					changes.push(change as never);
+				const change = mergeChange(copy(from), records, {});
+				if (change) changes.push(change as never);
 			}
 			const result: Series<D, never> = { ...(series as Series<D, never>) };
 			delete result.changes;
@@ -1158,6 +1133,10 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 			const day = toDay(originalDate, "originalDate");
 			const compiled = compile(series);
 			requireOriginal(compiled, originalDate);
+			// Checked before it is used: a count of a trillion would be walked.
+			const problems = validateRule(rule as Rule<unknown>);
+			if (problems.length)
+				throw new PayruleError(`Invalid rule: ${problems.join("; ")}`);
 
 			// The rule in effect, and where the next change of rule starts.
 			const changes = byDay([...(series.changes ?? [])], (c) => c.from);
@@ -1325,7 +1304,16 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 					: null;
 			const ruleEnd = past(keptUntil);
 			if (ruleEnd !== null) next = { ...next, until: ruleEnd };
-			const seriesEnd = past(series.until);
+			// The series' own end moves past what it held, too: the moved occurrence, and the
+			// last of those the rules pushed on kept.
+			const held = Math.max(
+				moved ?? Number.NEGATIVE_INFINITY,
+				pushed.size > 0 ? reach : Number.NEGATIVE_INFINITY,
+			);
+			const seriesEnd =
+				series.until != null && toDay(series.until, "until") < held
+					? adapter.fromParts(fromEpochDay(held))
+					: null;
 			const ended =
 				seriesEnd === null ? series : { ...series, until: seriesEnd };
 			return writeChange({ ...ended, changes: stepped }, from, {
@@ -1335,6 +1323,49 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 		},
 	};
 	return engine;
+
+	/**
+	 * The occurrences of compiled series with their match day in `[lo, hi]`, merged in order.
+	 * The engine's own series are read by epoch day, so no date is made for the range's ends;
+	 * another `between` is asked with dates.
+	 */
+	function gather(
+		list: readonly {
+			key: unknown;
+			series: Pick<CompiledSeries<D, unknown>, "between">;
+		}[],
+		lo: EpochDay,
+		hi: EpochDay,
+		options?: { by?: "date" | "dueDate"; includeCancelled?: boolean },
+	): (Occurrence<D, unknown> & { key: unknown })[] {
+		const result: {
+			day: EpochDay;
+			occurrence: Occurrence<D, unknown> & { key: unknown };
+		}[] = [];
+		const byDue = options?.by === "dueDate";
+		for (const { key, series } of list) {
+			const collect = (series as Partial<InternalSeries<D, unknown>>)[COLLECT];
+			if (collect) {
+				for (const { day, occurrence } of collect(
+					lo,
+					hi,
+					byDue,
+					options?.includeCancelled ?? false,
+				))
+					result.push({ day, occurrence: Object.assign(occurrence, { key }) });
+				continue;
+			}
+			for (const occurrence of series.between(dateOf(lo), dateOf(hi), options))
+				result.push({
+					day: byDue
+						? toDay(occurrence.dueDate, "dueDate")
+						: toDay(occurrence.date, "date"),
+					occurrence: { ...occurrence, key },
+				});
+		}
+		// Stable: occurrences on the same day keep the order of the list.
+		return result.sort((a, b) => a.day - b.day).map((r) => r.occurrence);
+	}
 
 	function dateOf(day: EpochDay): D {
 		return adapter.fromParts(fromEpochDay(day));
@@ -1372,7 +1403,9 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 		const groups = new Map<EpochDay, T[]>();
 		for (const item of items ?? []) {
 			const day = toDay(date(item), "date");
-			groups.set(day, [...(groups.get(day) ?? []), item]);
+			const group = groups.get(day);
+			if (group) group.push(item);
+			else groups.set(day, [item]);
 		}
 		return [...groups].sort(([a], [b]) => a - b);
 	}
