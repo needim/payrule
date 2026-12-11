@@ -160,20 +160,39 @@ export function exportInput(
 	};
 }
 
+/** FNV-1a, as eight hex digits: a short, stable name for a string. */
+const hash = (text: string): string => {
+	let h = 0x811c9dc5;
+	for (let i = 0; i < text.length; i++) {
+		h ^= text.charCodeAt(i);
+		h = Math.imul(h, 0x01000193);
+	}
+	return (h >>> 0).toString(16).padStart(8, "0");
+};
+
 /**
  * The entry's next twelve months from `today` as an iCalendar file: one event per occurrence on
  * its due date, cancelled ones included so a calendar that had them removes them.
+ *
+ * `created` is the story's first step (the entry as it was created): the key comes from it, so
+ * two entries get different UIDs while one entry keeps its UIDs through every later edit.
  */
 export function exportICS(
 	engine: Engine<string>,
 	state: PlaygroundState,
 	today: string,
+	created: unknown,
 ): string {
 	const end = new Date(`${today}T00:00:00Z`);
 	end.setUTCFullYear(end.getUTCFullYear() + 1);
 	end.setUTCDate(end.getUTCDate() - 1);
 	const occurrences = engine.between(
-		[{ key: "playground", series: state.series }],
+		[
+			{
+				key: `entry-${hash(JSON.stringify(created) ?? "")}`,
+				series: state.series,
+			},
+		],
 		today,
 		end.toISOString().slice(0, 10),
 		{ by: "dueDate", includeCancelled: true },

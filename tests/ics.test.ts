@@ -41,7 +41,6 @@ describe("formatICS", () => {
 			"VERSION:2.0",
 			"PRODID:-//PayRule//payrule//EN",
 			"CALSCALE:GREGORIAN",
-			"METHOD:PUBLISH",
 			"BEGIN:VEVENT",
 			"UID:rent-20261231@payrule",
 			"DTSTAMP:20261211T000000Z",
@@ -219,7 +218,7 @@ describe("formatICS", () => {
 
 	it("writes a calendar without events", () => {
 		expect(formatICS([], { summary: () => "", stamp: "2027-01-01" })).toBe(
-			"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//PayRule//payrule//EN\r\nCALSCALE:GREGORIAN\r\nMETHOD:PUBLISH\r\nEND:VCALENDAR\r\n",
+			"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//PayRule//payrule//EN\r\nCALSCALE:GREGORIAN\r\nEND:VCALENDAR\r\n",
 		);
 	});
 
