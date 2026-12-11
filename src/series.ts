@@ -750,9 +750,15 @@ export function compileSeries<D, P>(
 
 	// Original days in order, counted as far as `ordinal` and `size` have needed.
 	const counted: EpochDay[] = [];
-	const walk = (function* () {
-		for (const segment of segments) yield* segmentOriginals(segment, start);
-	})();
+	/**
+	 * Counts on to `hi`. A walk with an end runs to it, however long the rule goes without a
+	 * date (an endless one gives up after 400 quiet years, and would never reach `hi`).
+	 */
+	const countTo = (hi: EpochDay) => {
+		const from = (counted.at(-1) ?? start - 1) + 1;
+		for (const segment of segments)
+			for (const day of segmentOriginals(segment, from, hi)) counted.push(day);
+	};
 
 	const compiled: InternalSeries<D, P> = {
 		[COLLECT]: collect,
@@ -854,9 +860,7 @@ export function compileSeries<D, P>(
 		ordinal(originalDate) {
 			const day = read(originalDate, "originalDate");
 			if (!isOriginalDay(day)) return null;
-			// Every original before it is counted, so the walk reaches it.
-			while ((counted.at(-1) ?? Number.NEGATIVE_INFINITY) < day)
-				counted.push(walk.next().value as EpochDay);
+			if ((counted.at(-1) ?? Number.NEGATIVE_INFINITY) < day) countTo(day);
 			let lo = 0;
 			for (let hi = counted.length - 1; lo < hi;) {
 				const mid = (lo + hi) >> 1;
@@ -869,8 +873,8 @@ export function compileSeries<D, P>(
 		size() {
 			if (segments.some((s) => s.rule && s.to === Number.POSITIVE_INFINITY))
 				return null;
-			for (let next = walk.next(); !next.done; next = walk.next())
-				counted.push(next.value);
+			// Every segment that gives dates ends, so this is the series' last day.
+			countTo(Math.max(...segments.map((s) => s.to)));
 			return counted.length;
 		},
 

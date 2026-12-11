@@ -86,22 +86,30 @@ export function createBusinessCalendar(
 			}
 			return found;
 		};
+		/**
+		 * The year's substitute days, stepping over the holidays of it and its neighbours and,
+		 * with `after`, over the days the year before was observed on (31 December and
+		 * 1 January both on a weekend). The year before's are worked out without that step,
+		 * so each year still depends on a fixed few years alone.
+		 */
+		const substitutes = (year: number, after: ReadonlySet<EpochDay>) => {
+			const near = new Set(
+				[year - 1, year, year + 1].flatMap((y) => ownOf(y).days),
+			);
+			return observedDays(
+				ownOf(year).ruled,
+				isWeekend,
+				(d) => holidaySet.has(d) || near.has(d) || after.has(d),
+			);
+		};
 		const extra = new Set<EpochDay>();
 		const added = new Set<number>();
 		const addYear = (year: number) => {
 			if (added.has(year)) return;
 			added.add(year);
-			const near = new Set(
-				[year - 1, year, year + 1].flatMap((y) => ownOf(y).days),
-			);
-			const { days, ruled } = ownOf(year);
-			for (const day of days) extra.add(day);
-			for (const day of observedDays(
-				ruled,
-				isWeekend,
-				(d) => holidaySet.has(d) || near.has(d),
-			))
-				extra.add(day);
+			for (const day of ownOf(year).days) extra.add(day);
+			const before = new Set(substitutes(year - 1, new Set()));
+			for (const day of substitutes(year, before)) extra.add(day);
 		};
 		let safeFrom = Number.POSITIVE_INFINITY;
 		let safeTo = Number.NEGATIVE_INFINITY;

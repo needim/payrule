@@ -409,3 +409,34 @@ function daysOffWith(
 		.compile({ start: from, rule: { freq: "daily", byDayType: "businessDay" } })
 		.between(from, to);
 }
+
+describe("second review", () => {
+	it("gives two weekend holidays either side of New Year two substitute days", () => {
+		// 31 December 2022 was a Saturday and 1 January 2023 a Sunday.
+		expect(
+			daysOff(
+				rules([
+					{ month: 12, day: 31, observed: "next" },
+					{ month: 1, day: 1, observed: "next" },
+				]),
+				"2022-12-26",
+				"2023-01-06",
+			),
+		).toEqual(["2023-01-02", "2023-01-03"]);
+	});
+
+	it("numbers dates of a rule that goes centuries without one", () => {
+		const rare = createEngine().compile({
+			start: "2026-01-01",
+			rule: { freq: "yearly", interval: 401 },
+		});
+		expect(rare.ordinal("2427-01-01")).toBe(2);
+		expect(rare.ordinal("2026-01-01")).toBe(1);
+		const ended = createEngine().compile({
+			start: "2026-01-01",
+			rule: { freq: "yearly", interval: 401, until: "2900-01-01" },
+		});
+		expect(ended.size()).toBe(3);
+		expect(ended.ordinal("2828-01-01")).toBe(3);
+	});
+});
