@@ -12,7 +12,10 @@ import { parseWeekday, type WeekdaySpec } from "./rule";
  *
  * - `"none"` (the default): nowhere else, the weekend day was off anyway.
  * - `"nearest"`: the nearest weekday, the later one when two are as near (Saturday to
- *   Friday, Sunday to Monday, as in the United States).
+ *   Friday, Sunday to Monday, as in the United States). That day is taken even when it is a
+ *   holiday already: with 25 and 26 December both `"nearest"`, a Saturday the 26th is kept on
+ *   Friday the 25th, and the two give one day off. Use `"next"` for holidays that must each
+ *   get a day of their own.
  * - `"next"`: the next day that is neither a weekend day nor another holiday (a substitute
  *   day, as in the United Kingdom: Christmas on a Saturday and Boxing Day on a Sunday give
  *   Monday and Tuesday).

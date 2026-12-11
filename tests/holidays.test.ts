@@ -440,3 +440,19 @@ describe("second review", () => {
 		expect(ended.ordinal("2828-01-01")).toBe(3);
 	});
 });
+
+describe("nearest", () => {
+	it("takes the nearest weekday even when it is a holiday already", () => {
+		// 26 December 2026 is a Saturday: kept on Friday the 25th, Christmas itself.
+		expect(
+			daysOff(
+				rules([
+					{ month: 12, day: 25, observed: "nearest" },
+					{ month: 12, day: 26, observed: "nearest" },
+				]),
+				"2026-12-21",
+				"2026-12-31",
+			),
+		).toEqual(["2026-12-25"]);
+	});
+});

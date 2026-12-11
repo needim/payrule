@@ -70,7 +70,7 @@ const engine = createEngine({
 ```
 
 - A rule is a fixed date (`{ month, day }`), a weekday of a month by its position (`{ month, weekday: "-1MO" }`), or days from Easter Sunday (`{ easter: -2 }`). `fromYear` and `toYear` limit it to the years it was kept.
-- `observed` keeps a holiday that falls on a weekend on another day: `"nearest"` the nearest weekday (Saturday to Friday, Sunday to Monday), `"next"` the next day that is neither a weekend day nor another holiday, so Christmas on a Saturday and Boxing Day on a Sunday give Monday and Tuesday.
+- `observed` keeps a holiday that falls on a weekend on another day: `"nearest"` the nearest weekday (Saturday to Friday, Sunday to Monday), `"next"` the next day that is neither a weekend day nor another holiday, so Christmas on a Saturday and Boxing Day on a Sunday give Monday and Tuesday. `"nearest"` takes that weekday even when it is a holiday already: two holidays side by side (25 and 26 December, the 26th on a Saturday) then give one day off, the Friday. Use `"next"` where each must get a day of its own.
 - Holidays that follow another calendar (the Islamic or the Hebrew one) have no rule: list their dates in `holidays`, which also takes a function of the year, `(year) => dates`, for a table or a computation of your own. Rules and dates can be given together.
 
 ## How far the holidays are known
