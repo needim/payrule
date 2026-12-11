@@ -450,11 +450,27 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 			// The first occurrence each side has alone says which way the schedule moved and
 			// how far ("the 12th became the 31st": 19 days later), as long as that is less
 			// than a period of either schedule. An old one, moved that far, and a new one are
-			// a pair when each is the other's nearest, at most PAIR_DAYS apart. The first
-			// ones are looked for from the start of each series, so the shift doesn't depend
-			// on the range, and both sides are read as far past the range as a pair with one
-			// end in it can reach: a narrower range gives the same pairs.
-			const reach = last + MAX_SHIFT + 2 * PAIR_DAYS;
+			// a pair when each is the other's nearest, at most PAIR_DAYS apart.
+			//
+			// Both sides are read as far past the range as a pair with one end in it can
+			// reach, whatever the shift. The first ones are looked for from the start of each
+			// series, up to the last original date any of those has (an occurrence moved far
+			// from its original date is in the range long before it), so every occurrence that
+			// could be in a pair here has been counted: a narrower range gives the same shift
+			// and the same pairs.
+			const date = (d: EpochDay) => adapter.fromParts(fromEpochDay(d));
+			const wide = MAX_SHIFT + 2 * PAIR_DAYS;
+			const lo = date(first - wide);
+			const hi = date(last + wide);
+			const lone = (side: typeof old, other: typeof old): Any[] =>
+				side
+					.between(lo, hi, all)
+					.filter((o) => !other.occurrence(o.originalDate));
+			const gone = lone(old, now);
+			const come = lone(now, old);
+			const reach = Math.max(
+				...[...gone, ...come].map((o) => day(o.originalDate)),
+			);
 			const firstLone = (side: typeof old, other: typeof old): Any | null => {
 				for (const original of side.originals()) {
 					if (day(original) > reach) break;
@@ -481,15 +497,6 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 				);
 				if (Math.abs(moved) < within) shift = moved;
 			}
-			const date = (d: EpochDay) => adapter.fromParts(fromEpochDay(d));
-			const lo = date(first - 2 * PAIR_DAYS - Math.abs(shift));
-			const hi = date(last + 2 * PAIR_DAYS + Math.abs(shift));
-			const lone = (side: typeof old, other: typeof old): Any[] =>
-				side
-					.between(lo, hi, all)
-					.filter((o) => !other.occurrence(o.originalDate));
-			const gone = lone(old, now);
-			const come = lone(now, old);
 			// Both lists are in date order. The nearest of `among` to a day, at most PAIR_DAYS
 			// away: its place in the list, or -1. Of two as near, the later one when `later`.
 			// The old ones where the shift puts them, to compare with the new ones' days.
