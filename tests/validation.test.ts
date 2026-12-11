@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vite-plus/test";
-import { createEngine, PayruleError, type Rule, validateRule } from "../src";
+import {
+	createEngine,
+	PayruleError,
+	type Rule,
+	SERIES_VERSION,
+	validateRule,
+} from "../src";
 
 // Bad input fails loudly, with a message that names the field. A wrong date is a wrong number
 // in someone's budget, so nothing here is silently corrected.
@@ -202,5 +208,34 @@ describe("compiling", () => {
 			adapter: { toParts: () => bad(undefined), fromParts: () => "" },
 		});
 		expect(() => empty.compile({ start: "x" })).toThrow(/Invalid start/);
+	});
+});
+
+describe("version", () => {
+	it("is read when it is one this PayRule knows", () => {
+		const series = {
+			version: SERIES_VERSION,
+			start: "2026-01-01",
+			rule: { freq: "monthly" as const },
+		};
+		expect(engine.validate(series)).toEqual([]);
+		expect(
+			engine.compile({ ...series, version: null }).isOriginal("2026-02-01"),
+		).toBe(true);
+	});
+
+	it("is refused, not misread, when it is another", () => {
+		const series = bad({ version: 2, start: "2026-01-01" });
+		const message =
+			"Invalid version: unsupported version 2: this PayRule reads version 1";
+		expect(() => engine.compile(series)).toThrow(message);
+		expect(engine.validate(series)).toEqual([message]);
+		expect(engine.issues(series)).toEqual([
+			{
+				path: "version",
+				code: "version",
+				message: "unsupported version 2: this PayRule reads version 1",
+			},
+		]);
 	});
 });

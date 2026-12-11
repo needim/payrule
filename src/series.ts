@@ -59,8 +59,26 @@ export interface Exception<D = string, P = Record<string, unknown>> {
 }
 // Two exceptions for one date are merged, the later one's fields over the earlier one's.
 
+/**
+ * The version of the stored shape of a series this PayRule reads. A series may carry it as
+ * `version`, so a later PayRule that changes the shape can tell old records from new ones.
+ */
+export const SERIES_VERSION = 1 as const;
+
+/** What is wrong with a series' `version`, or null when this PayRule reads it. */
+export function versionIssue(version: unknown): string | null {
+	return version == null || version === SERIES_VERSION
+		? null
+		: `unsupported version ${JSON.stringify(version)}: this PayRule reads version ${String(SERIES_VERSION)}`;
+}
+
 /** A recurring series: a rule, the changes made to it over time, and per-occurrence exceptions. */
 export interface Series<D = string, P = Record<string, unknown>> {
+	/**
+	 * The shape this record was stored in: `SERIES_VERSION` when it was written. Optional;
+	 * `compile` refuses a version it doesn't know rather than misread it.
+	 */
+	version?: typeof SERIES_VERSION | null;
 	/**
 	 * First day of the series: the rule gives no date before it (a negative shift or a move can
 	 * still put an occurrence earlier). Also anchors the rule.
@@ -339,6 +357,8 @@ export function compileSeries<D, P>(
 			fail(`Invalid ${field}: must be an object`);
 	};
 
+	const version = versionIssue(series.version);
+	if (version) fail(`Invalid version: ${version}`);
 	const start = read(series.start, "start");
 	const seriesUntil =
 		series.until != null

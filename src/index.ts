@@ -58,4 +58,5 @@ export {
 	type Occurrence,
 	type Orphan,
 	type Series,
+	SERIES_VERSION,
 } from "./series";
