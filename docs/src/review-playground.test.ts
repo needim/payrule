@@ -1,11 +1,10 @@
 import { spawnSync } from "node:child_process";
-import { describe, expect, it } from "vite-plus/test";
+import { assert, describe, expect, it } from "vite-plus/test";
 import { createEngine } from "../../src";
 import { exportCode, exportICS, exportTest, exportInput } from "./export";
 import { dayDiff, type PlaygroundState, removeEntry } from "./model";
-import { applyOp, type Op } from "./story";
+import { applyOp, followingEdit, newStory, type Op, type Step } from "./story";
 import { encodeShared, decodeShared } from "./share";
-import { newStory, type Step } from "./story";
 import { buildRows } from "./support";
 
 const engine = createEngine();
@@ -154,15 +153,16 @@ describe("the selected ledger date", () => {
 			{ type: "editOnly", date: start, patch: {}, moveTo: "2026-01-07" },
 			engine,
 		);
+		const [selected] = buildRows(moved, engine.compile(moved.series), 1).rows;
+		assert.isDefined(selected);
 		const result = applyOp(
 			moved,
-			{
-				type: "editFollowing",
-				date: start,
-				patch: {},
-				days: 2,
-				moveTo: "2026-01-09",
-			},
+			followingEdit(
+				selected.original,
+				{},
+				selected.occurrence.date,
+				"2026-01-09",
+			),
 			engine,
 		);
 		expect(

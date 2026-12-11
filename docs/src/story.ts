@@ -1,5 +1,6 @@
 import type { Engine, PaymentPolicy, Rule } from "../../src";
 import {
+	dayDiff,
 	editFollowing,
 	type PlaygroundState,
 	deleteFollowing,
@@ -99,6 +100,23 @@ const formatDay = (iso: string) =>
 /** The occurrence date a step targets, if any. */
 export const targetOf = (op: Op): string | undefined =>
 	"date" in op ? op.date : undefined;
+
+/** The selected row keeps its absolute target. Later payments move by the displayed difference. */
+export function followingEdit(
+	date: string,
+	patch: Patch,
+	current: string,
+	target?: string,
+): Extract<Op, { type: "editFollowing" }> {
+	return {
+		type: "editFollowing",
+		date,
+		patch,
+		...(target && target !== current
+			? { days: dayDiff(current, target), moveTo: target }
+			: {}),
+	};
+}
 
 /** Applies one step. Throws with a readable reason when the step no longer fits. */
 export function applyOp(

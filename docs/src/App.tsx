@@ -69,13 +69,13 @@ import {
 } from "./views";
 import {
 	type PlaygroundState,
-	dayDiff,
 	type EntryData,
 	type Patch,
 	patchesTouching,
 } from "./model";
 import { describe, formatDate, WEEKDAYS } from "./schedule";
 import {
+	followingEdit,
 	newStory,
 	numberOf,
 	type Op,
@@ -484,19 +484,12 @@ export function App() {
 				"Only this occurrence",
 			);
 		} else if (row && scope === "following") {
-			const days =
-				date && date !== current ? dayDiff(current, date) : undefined;
+			const op = followingEdit(row.original, patch, current, date);
 			run(
-				{
-					type: "editFollowing",
-					date: row.original,
-					patch,
-					days,
-					moveTo: days === undefined ? undefined : date,
-				},
+				op,
 				what,
 				"edit",
-				days
+				op.days
 					? "This and following occurrences, all shifted by the same days"
 					: "This and following occurrences",
 			);
