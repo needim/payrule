@@ -1,0 +1,970 @@
+import {
+	AlertDialog,
+	AlertDialogBackdrop,
+	AlertDialogClose,
+	AlertDialogContent,
+	AlertDialogDescription,
+	AlertDialogTitle,
+	AlertDialogTrigger,
+} from "@ui-sdk/react/alert-dialog";
+import { Button } from "@ui-sdk/react/button";
+import { DrawerClose } from "@ui-sdk/react/drawer";
+import { Input } from "@ui-sdk/react/input";
+import { Switch, SwitchThumb } from "@ui-sdk/react/switch";
+import {
+	ArrowDownLeft,
+	ArrowUpRight,
+	Ban,
+	CalendarClock,
+	Download,
+	PencilLine,
+	RotateCcw,
+	SlidersHorizontal,
+	Sparkles,
+	Trash2,
+} from "lucide-react";
+import { formatICS } from "payrule";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { useApp } from "./App.tsx";
+import { addDays } from "./dates.ts";
+import {
+	type Lang,
+	REPEAT_LABELS,
+	ROLL_LABELS,
+	STATUS_LABELS,
+} from "./i18n.ts";
+import {
+	around,
+	cancelOccurrence,
+	changeAmount,
+	createEntry,
+	type Draft,
+	draftOf,
+	type Entry,
+	installment,
+	type Kind,
+	makeEngine,
+	markPaid,
+	moveOccurrence,
+	nextOriginal,
+	PEOPLE,
+	planRule,
+	previewDates,
+	previewUpdate,
+	REPEATS,
+	type Repeat,
+	resetOccurrence,
+	type Roll,
+	rollApplies,
+	type Row,
+	rowOf,
+	ruleOf,
+	type Scope,
+	untouched,
+	updateEntry,
+} from "./model.ts";
+import { seedEntries } from "./seed.ts";
+import {
+	ActionRow,
+	AmountInput,
+	Choice,
+	CountInput,
+	DateInput,
+	Group,
+	Line,
+	Segmented,
+	Sheet,
+	Avatar,
+	fit,
+	MAX_NAME,
+} from "./ui.tsx";
+import { Count, Marks, useScrolledPast } from "./views.tsx";
+
+const avatar = (person: string) =>
+	`${import.meta.env.BASE_URL}avatars/${person.toLowerCase()}.svg`;
+
+const sign = (kind: Kind) => (kind === "income" ? "+" : "−");
+
+/** A row that only states something: its label and the value. */
+function Fact({ label, children }: { label: string; children: ReactNode }) {
+	return (
+		<div className="mw-line">
+			<span>{label}</span>
+			<span className="mw-line-value">{children}</span>
+		</div>
+	);
+}
+
+/**
+ * The payments before and after this one in the same entry, this one in the middle; pressing
+ * one shows it in the sheet. A place the series doesn't reach stays empty, so the middle
+ * doesn't move.
+ */
+function Around({ row }: { row: Row }) {
+	const { engine, today, f, openRow } = useApp();
+	const rows = around(engine, row.entry, row.occurrence.originalDate, today, 2);
+	return (
+		<nav className="mw-around" aria-label={f.t.around}>
+			{rows.map((near, i) =>
+				near ? (
+					<button
+						key={near.id}
+						type="button"
+						className="mw-near"
+						data-status={near.status}
+						aria-current={near.id === row.id ? "true" : undefined}
+						onClick={() => near.id !== row.id && openRow(near)}
+					>
+						<span className="mw-near-date">
+							{f.day(near.occurrence.dueDate)}
+						</span>
+						<span className="mw-near-amount">{f.shortMoney(near.amount)}</span>
+						<span className="mw-near-foot">
+							<span
+								className="mw-near-dot"
+								data-mark={near.status === "upcoming" ? "neutral" : near.status}
+								title={STATUS_LABELS[f.lang][near.status]}
+							/>
+							<Count entry={near.entry} date={near.occurrence.originalDate} />
+						</span>
+					</button>
+				) : (
+					<span
+						key={i < 2 ? `before${i}` : `after${i}`}
+						className="mw-near"
+						data-empty=""
+					/>
+				),
+			)}
+		</nav>
+	);
+}
+
+function ScopeChoice({
+	value,
+	onChange,
+}: {
+	value: Scope;
+	onChange: (scope: Scope) => void;
+}) {
+	const { f } = useApp();
+	return (
+		<Segmented
+			label={f.t.applyTo}
+			value={value}
+			onChange={onChange}
+			options={[
+				{ value: "one", label: f.t.onlyThis },
+				{ value: "following", label: f.t.thisAndFollowing },
+			]}
+		/>
+	);
+}
+
+export function OccurrenceSheet({
+	target,
+	onClose,
+	request,
+}: {
+	target: { id: string; date: string } | null;
+	onClose: () => void;
+	request?: number;
+}) {
+	const { engine, today, f, state } = useApp();
+	const entry = target
+		? state.entries.find((candidate) => candidate.id === target.id)
+		: undefined;
+	const live =
+		entry && target ? rowOf(engine, entry, target.date, today) : null;
+	// The sheet keeps its last row while it slides away.
+	const last = useRef<Row | null>(null);
+	if (live) last.current = live;
+	const row = live ?? last.current;
+	// "This and following" can take the occurrence itself away.
+	useEffect(() => {
+		if (target && !live) onClose();
+	}, [target, live, onClose]);
+	const [step, setStep] = useState<Step | null>(null);
+	const [editing, setEditing] = useState(false);
+	// The amount has scrolled out of the sheet: the bar says it, small, under the name.
+	const [away, setAway] = useState(false);
+	useEffect(() => {
+		setStep(null);
+		setEditing(false);
+		setAway(false);
+	}, [target?.id, target?.date]);
+
+	return (
+		<Sheet
+			open={live !== null}
+			onClose={onClose}
+			driver="pointer"
+			{...(request !== undefined && { request })}
+			title={row?.entry.name ?? ""}
+			{...(row && {
+				subtitle: {
+					text: `${sign(row.entry.kind)}${f.money(row.amount)} · ${f.day(row.occurrence.dueDate)}`,
+					shown: away,
+				},
+			})}
+			closeLabel={f.t.close}
+			// What is done to the payment (a new amount, a new date, cancelling it, the entry's
+			// form) opens as a sheet of its own over this one, at its own height, and closes
+			// back onto it: this sheet never changes size under them.
+			nested={
+				<>
+					<EntrySheet
+						target={editing && entry ? entry.id : undefined}
+						onClose={() => setEditing(false)}
+					/>
+					<StepSheet row={live} step={step} onClose={() => setStep(null)} />
+				</>
+			}
+		>
+			{row && (
+				<OccurrenceView
+					key={row.id}
+					row={row}
+					onStep={setStep}
+					onEdit={() => setEditing(true)}
+					onAway={setAway}
+				/>
+			)}
+		</Sheet>
+	);
+}
+
+type Step = "amount" | "move" | "cancel";
+
+/** One thing done to a payment, in a sheet over the payment's own. */
+function StepSheet({
+	row,
+	step,
+	onClose,
+}: {
+	row: Row | null;
+	step: Step | null;
+	onClose: () => void;
+}) {
+	const { f } = useApp();
+	// The sheet keeps what it showed while it slides away.
+	const last = useRef<{ row: Row; step: Step } | null>(null);
+	if (row && step) last.current = { row, step };
+	const shown = last.current;
+	const titles: Record<Step, string> = {
+		amount: f.t.changeAmount,
+		move: f.t.moveDate,
+		cancel: f.t.cancel,
+	};
+	return (
+		<Sheet
+			open={row !== null && step !== null}
+			onClose={onClose}
+			{...(shown?.step !== "cancel" && { driver: "pointer" })}
+			title={shown ? titles[shown.step] : ""}
+			closeLabel={f.t.close}
+		>
+			{shown && (
+				<StepBody
+					key={`${shown.row.id}:${shown.step}`}
+					row={shown.row}
+					step={shown.step}
+					onDone={onClose}
+				/>
+			)}
+		</Sheet>
+	);
+}
+
+function StepBody({
+	row,
+	step,
+	onDone,
+}: {
+	row: Row;
+	step: Step;
+	onDone: () => void;
+}) {
+	const { engine, f, apply } = useApp();
+	const { t } = f;
+	const { entry, occurrence } = row;
+	const date = occurrence.originalDate;
+	const recurring = entry.plan.repeat !== "once";
+	const [amount, setAmount] = useState(row.amount);
+	const [moveTo, setMoveTo] = useState(occurrence.date);
+	const [scope, setScope] = useState<Scope>("one");
+
+	if (step === "amount")
+		return (
+			<>
+				<AmountInput
+					label={t.newAmount}
+					value={amount}
+					onChange={setAmount}
+					locale={f.locale}
+					sign={sign(entry.kind)}
+				/>
+				{recurring && <ScopeChoice value={scope} onChange={setScope} />}
+				<Button
+					className="mw-primary"
+					data-variant="solid"
+					disabled={!(amount > 0)}
+					onClick={() => {
+						apply(changeAmount(engine, entry, date, amount, scope), t.saved);
+						onDone();
+					}}
+				>
+					{t.save}
+				</Button>
+			</>
+		);
+
+	if (step === "move")
+		return (
+			<>
+				<Group>
+					<Fact label={t.ruleDate}>{f.fullDay(occurrence.originalDate)}</Fact>
+					<Line label={t.newDate}>
+						<DateInput
+							label={t.newDate}
+							value={moveTo}
+							onChange={setMoveTo}
+							locale={f.locale}
+						/>
+					</Line>
+				</Group>
+				<Button
+					className="mw-primary"
+					data-variant="solid"
+					onClick={() => {
+						apply(moveOccurrence(engine, entry, date, moveTo), t.saved);
+						onDone();
+					}}
+				>
+					{t.save}
+				</Button>
+			</>
+		);
+
+	return (
+		<>
+			<Group>
+				<Fact label={t.amount}>
+					{sign(entry.kind)}
+					{f.money(row.amount)}
+				</Fact>
+				<Fact label={t.dueDate}>{f.fullDay(occurrence.dueDate)}</Fact>
+			</Group>
+			{recurring && <ScopeChoice value={scope} onChange={setScope} />}
+			<p className="mw-sheet-note">
+				{scope === "one" ? t.cancelOne : t.cancelFollowing}
+			</p>
+			<Button
+				className="mw-primary"
+				data-danger
+				onClick={() => {
+					apply(cancelOccurrence(engine, entry, date, scope), t.cancelled);
+					onDone();
+				}}
+			>
+				{t.confirmCancel}
+			</Button>
+		</>
+	);
+}
+
+function OccurrenceView({
+	row,
+	onStep,
+	onEdit,
+	onAway,
+}: {
+	row: Row;
+	onStep: (step: Step) => void;
+	onEdit: () => void;
+	/** Whether the amount has scrolled out of the sheet. */
+	onAway: (away: boolean) => void;
+}) {
+	const figure = useRef<HTMLParagraphElement>(null);
+	const away = useScrolledPast(figure, ".mw-sheet-body");
+	useEffect(() => onAway(away), [away, onAway]);
+	const { engine, f, apply } = useApp();
+	const { t } = f;
+	const { entry, occurrence } = row;
+	const date = occurrence.originalDate;
+	const recurring = entry.plan.repeat !== "once";
+	const cancelled = row.status === "cancelled";
+	const paid = row.status === "paid";
+	const hasEdits = entry.series.exceptions?.some((e) => e.date === date);
+	const KindIcon = entry.kind === "income" ? ArrowDownLeft : ArrowUpRight;
+
+	return (
+		<>
+			<div className="mw-hero" data-status={row.status}>
+				<span className="mw-hero-icon" data-kind={entry.kind}>
+					<KindIcon size={20} aria-hidden="true" />
+				</span>
+				<p
+					ref={figure}
+					className="mw-hero-amount mw-fit"
+					style={fit(`${sign(entry.kind)}${f.money(row.amount)}`)}
+				>
+					{sign(entry.kind)}
+					{f.money(row.amount)}
+				</p>
+				<p className="mw-hero-sub">
+					<Avatar person={entry.person} />
+					{entry.person} · {f.sentence(ruleOf(entry), entry.series.start)}
+				</p>
+				<div className="mw-hero-marks">
+					<span
+						className="mw-chip"
+						data-mark={row.status === "upcoming" ? "neutral" : row.status}
+					>
+						{STATUS_LABELS[f.lang][row.status]}
+					</span>
+					{installment(engine, entry, date) && (
+						<span className="mw-chip" data-mark="neutral" title={t.payment}>
+							<Count entry={entry} date={date} />
+						</span>
+					)}
+					<Marks row={{ ...row, status: "upcoming" }} />
+				</div>
+			</div>
+
+			{recurring && <Around row={row} />}
+
+			<Group>
+				<Fact label={t.dueDate}>{f.fullDay(occurrence.dueDate)}</Fact>
+				{occurrence.date !== occurrence.dueDate && (
+					<Fact label={t.date}>{f.fullDay(occurrence.date)}</Fact>
+				)}
+				{occurrence.originalDate !== occurrence.date && (
+					<Fact label={t.ruleDate}>{f.fullDay(occurrence.originalDate)}</Fact>
+				)}
+			</Group>
+
+			{/* The same button and the same rows in every state, so marking a payment paid
+			    (or cancelling it) changes what they say, not where they are. */}
+			<Button
+				className="mw-primary"
+				{...(!paid && { "data-variant": "solid" })}
+				onClick={() =>
+					cancelled
+						? apply(resetOccurrence(engine, entry, date), t.restored)
+						: apply(
+								markPaid(engine, entry, date, !paid),
+								paid ? t.markedUnpaid : t.markedPaid,
+							)
+				}
+			>
+				{cancelled ? t.restore : paid ? t.markUnpaid : t.markPaid}
+			</Button>
+
+			<Group>
+				<ActionRow
+					icon={PencilLine}
+					disabled={cancelled}
+					onPress={() => onStep("amount")}
+				>
+					{t.changeAmount}
+				</ActionRow>
+				<ActionRow
+					icon={CalendarClock}
+					disabled={cancelled}
+					onPress={() => onStep("move")}
+				>
+					{t.moveDate}
+				</ActionRow>
+				<ActionRow icon={SlidersHorizontal} onPress={onEdit}>
+					{t.editEntry}
+				</ActionRow>
+				<ActionRow
+					icon={RotateCcw}
+					disabled={!hasEdits}
+					onPress={() =>
+						apply(resetOccurrence(engine, entry, date), t.restored)
+					}
+				>
+					{t.undoEdits}
+				</ActionRow>
+				<ActionRow
+					icon={Ban}
+					danger
+					disabled={cancelled}
+					onPress={() => onStep("cancel")}
+				>
+					{t.cancel}
+				</ActionRow>
+			</Group>
+		</>
+	);
+}
+
+export function EntrySheet({
+	target,
+	onClose,
+	request,
+}: {
+	/** undefined: closed; null: a new entry; otherwise the entry's id. */
+	target: string | null | undefined;
+	onClose: () => void;
+	request?: number;
+}) {
+	const { f, state } = useApp();
+	const entry =
+		typeof target === "string"
+			? state.entries.find((candidate) => candidate.id === target)
+			: undefined;
+	const open = target === null || entry !== undefined;
+	const last = useRef<{ key: string; entry: Entry | undefined }>({
+		key: "new",
+		entry: undefined,
+	});
+	// A fresh form each time the sheet opens, kept while it slides away.
+	const opens = useRef(0);
+	const wasOpen = useRef(false);
+	if (open && !wasOpen.current) opens.current++;
+	wasOpen.current = open;
+	if (open) last.current = { key: entry?.id ?? "new", entry };
+	const formId = useId();
+	const shown = last.current.entry;
+	return (
+		<Sheet
+			open={open}
+			onClose={onClose}
+			// Keep keyboard resizing separate from the drawer's drag position.
+			driver="pointer"
+			{...(request !== undefined && { request })}
+			title={shown ? f.t.editing : f.t.newEntry}
+			closeLabel={f.t.close}
+			leading={<DrawerClose className="mw-text">{f.t.dismiss}</DrawerClose>}
+			trailing={
+				<Button
+					className="mw-pill"
+					data-variant="solid"
+					type="submit"
+					form={formId}
+				>
+					{shown ? f.t.save : f.t.add}
+				</Button>
+			}
+		>
+			<EntryForm
+				key={`${last.current.key}:${opens.current}`}
+				formId={formId}
+				entry={shown}
+				onClose={onClose}
+			/>
+		</Sheet>
+	);
+}
+
+function EntryForm({
+	formId,
+	entry,
+	onClose,
+}: {
+	formId: string;
+	entry: Entry | undefined;
+	onClose: () => void;
+}) {
+	const { engine, today, f, apply, dispatch, notify } = useApp();
+	const { t, lang } = f;
+	const [draft, setDraft] = useState<Draft>(() =>
+		entry
+			? draftOf(engine, entry, today)
+			: {
+					name: "",
+					kind: "expense",
+					amount: 0,
+					person: PEOPLE[0],
+					start: today,
+					plan: { repeat: "monthly", roll: "none", count: null },
+				},
+	);
+	const [tried, setTried] = useState(false);
+	const set = (part: Partial<Draft>) => setDraft((d) => ({ ...d, ...part }));
+	const setPlan = (part: Partial<Draft["plan"]>) =>
+		setDraft((d) => ({ ...d, plan: { ...d.plan, ...part } }));
+
+	// A series with history keeps its past: the form then edits from the next payment on.
+	const locked = entry !== undefined && !untouched(entry);
+	const once = draft.plan.repeat === "once";
+	const next = locked && entry ? nextOriginal(engine, entry, today) : null;
+	const ended = locked && !once && next === null;
+	const repeats: readonly Repeat[] = !locked
+		? REPEATS
+		: once
+			? ["once"]
+			: REPEATS.filter((repeat) => repeat !== "once");
+
+	const errors = {
+		name: draft.name.trim() ? undefined : t.required,
+		amount: draft.amount > 0 ? undefined : t.positive,
+	};
+	const valid = !errors.name && !errors.amount;
+
+	const submit = () => {
+		setTried(true);
+		if (!valid) return;
+		const clean = { ...draft, name: draft.name.trim() };
+		apply(
+			entry
+				? updateEntry(engine, entry, clean, today)
+				: createEntry(
+						crypto.getRandomValues(new Uint32Array(4)).join("-"),
+						clean,
+					),
+			t.saved,
+		);
+		onClose();
+	};
+
+	const change =
+		locked && entry && !once && !ended && valid
+			? previewUpdate(engine, entry, draft, today)
+			: null;
+
+	return (
+		<>
+			<form
+				id={formId}
+				className="mw-form"
+				noValidate
+				onSubmit={(event) => {
+					event.preventDefault();
+					submit();
+				}}
+			>
+				<Segmented<Kind>
+					label={t.type}
+					value={draft.kind}
+					onChange={(kind) => set({ kind })}
+					options={[
+						{ value: "expense", label: t.expense },
+						{ value: "income", label: t.income },
+					]}
+				/>
+
+				{!ended && (
+					<div>
+						<AmountInput
+							label={t.amount}
+							value={draft.amount}
+							onChange={(amount) => set({ amount })}
+							locale={f.locale}
+							sign={sign(draft.kind)}
+						/>
+						{tried && errors.amount && (
+							<p className="mw-error" role="alert">
+								{errors.amount}
+							</p>
+						)}
+					</div>
+				)}
+
+				<Group
+					note={
+						tried && errors.name ? (
+							<span className="mw-error" role="alert">
+								{errors.name}
+							</span>
+						) : undefined
+					}
+				>
+					<Line label={t.name}>
+						<Input
+							value={draft.name}
+							onValueChange={(name) => set({ name })}
+							placeholder={t.namePlaceholder}
+							maxLength={MAX_NAME}
+							autoComplete="off"
+							enterKeyHint="done"
+						/>
+					</Line>
+					<Line label={t.people}>
+						<Segmented
+							label={t.people}
+							value={draft.person}
+							onChange={(person) => set({ person })}
+							options={PEOPLE.map((name) => ({
+								value: name,
+								label: name,
+								image: avatar(name),
+							}))}
+						/>
+					</Line>
+				</Group>
+
+				{ended ? (
+					<p className="mw-sheet-note">{t.endedNote}</p>
+				) : (
+					<>
+						<Group
+							title={t.schedule}
+							note={
+								locked && !once && next
+									? `${t.fromNext} (${f.day(next)}).`
+									: !locked && !once
+										? `${t.count}: 0 = ${t.countNone.toLowerCase()}.`
+										: undefined
+							}
+						>
+							{(!locked || once) && (
+								<Line label={once ? t.date : t.startDate}>
+									<DateInput
+										label={once ? t.date : t.startDate}
+										value={draft.start}
+										onChange={(start) => set({ start })}
+										locale={f.locale}
+									/>
+								</Line>
+							)}
+							{repeats.length > 1 && (
+								<Line label={t.repeat}>
+									<Choice<Repeat>
+										value={draft.plan.repeat}
+										onChange={(repeat) => setPlan({ repeat })}
+										options={repeats.map((repeat) => ({
+											value: repeat,
+											label: REPEAT_LABELS[lang][repeat],
+										}))}
+									/>
+								</Line>
+							)}
+							{rollApplies(draft.plan.repeat) && (
+								<Line label={t.roll}>
+									<Choice<Roll>
+										value={draft.plan.roll}
+										onChange={(roll) => setPlan({ roll })}
+										options={(["none", "following", "preceding"] as const).map(
+											(roll) => ({
+												value: roll,
+												label: ROLL_LABELS[lang][roll],
+											}),
+										)}
+									/>
+								</Line>
+							)}
+							{!locked && !once && (
+								<Line label={t.count}>
+									<CountInput
+										value={draft.plan.count ?? 0}
+										onChange={(count) => setPlan({ count: count || null })}
+										less={t.fewer}
+										more={t.more}
+									/>
+								</Line>
+							)}
+						</Group>
+
+						<Group title={change ? t.preview : t.nextDates}>
+							{change ? (
+								<p className="mw-preview-text">
+									{change.changed + change.added + change.removed === 0
+										? t.noChange
+										: [
+												change.changed && `${change.changed} ${t.willChange}`,
+												change.added && `${change.added} ${t.willAdd}`,
+												change.removed && `${change.removed} ${t.willRemove}`,
+											]
+												.filter(Boolean)
+												.join(", ")}
+								</p>
+							) : (
+								<>
+									<p className="mw-preview-text">
+										<Sparkles size={15} aria-hidden="true" />
+										{f.sentence(planRule(draft.plan), draft.start)}
+									</p>
+									{previewDates(engine, draft, 3).map((o) => (
+										<Fact key={o.originalDate} label={f.fullDay(o.date)}>
+											{o.dueDate !== o.date && (
+												<span className="mw-chip" data-mark="moved">
+													{t.dueDate.toLowerCase()} {f.day(o.dueDate)}
+												</span>
+											)}
+										</Fact>
+									))}
+								</>
+							)}
+						</Group>
+					</>
+				)}
+			</form>
+
+			{/* Outside the form: the confirmation dialog holds buttons of its own. */}
+			{entry && (
+				<Group>
+					<AlertDialog>
+						<AlertDialogTrigger className="mw-action" data-danger>
+							<Trash2 size={18} aria-hidden="true" />
+							<span>{t.delete}</span>
+						</AlertDialogTrigger>
+						<AlertDialogBackdrop />
+						<AlertDialogContent>
+							<AlertDialogTitle>{t.deleteTitle}</AlertDialogTitle>
+							<AlertDialogDescription>{t.deleteText}</AlertDialogDescription>
+							<div className="mw-dialog-actions">
+								<AlertDialogClose>{t.keep}</AlertDialogClose>
+								<AlertDialogClose
+									value="confirm"
+									data-danger
+									data-agent-confirm={t.deleteText}
+									action={() => {
+										dispatch({ type: "remove", id: entry.id });
+										notify(t.deleted);
+										onClose();
+									}}
+								>
+									{t.deleteConfirm}
+								</AlertDialogClose>
+							</div>
+						</AlertDialogContent>
+					</AlertDialog>
+				</Group>
+			)}
+		</>
+	);
+}
+
+function download(name: string, text: string) {
+	const url = URL.createObjectURL(new Blob([text], { type: "text/calendar" }));
+	const link = Object.assign(document.createElement("a"), {
+		href: url,
+		download: name,
+	});
+	link.click();
+	URL.revokeObjectURL(url);
+}
+
+export function SettingsSheet({
+	open,
+	onClose,
+	request,
+}: {
+	open: boolean;
+	onClose: () => void;
+	request?: number;
+}) {
+	const { engine, today, f, state, dispatch, notify } = useApp();
+	const { t } = f;
+
+	const exportIcs = () => {
+		const names = new Map(state.entries.map((entry) => [entry.id, entry]));
+		const occurrences = engine.between(
+			state.entries.map((entry) => ({ key: entry.id, series: entry.series })),
+			today,
+			addDays(today, 365),
+			{ by: "dueDate" },
+		);
+		download(
+			"mini-wageso.ics",
+			formatICS(occurrences, {
+				summary: (o) => {
+					const entry = names.get(o.key);
+					return `${entry?.name ?? ""} ${f.money(o.patch?.amount ?? entry?.amount ?? 0)}`;
+				},
+				stamp: today,
+				name: "Mini Wageso",
+				domain: "payrule.ned.im",
+			}),
+		);
+	};
+
+	return (
+		<Sheet
+			open={open}
+			onClose={onClose}
+			{...(request !== undefined && { request })}
+			title={t.settings}
+			closeLabel={t.close}
+		>
+			<Group>
+				<Line label={t.language}>
+					<Segmented<Lang>
+						label={t.language}
+						value={state.lang}
+						onChange={(lang) => dispatch({ type: "lang", lang })}
+						options={[
+							{ value: "tr", label: "Türkçe" },
+							{ value: "en", label: "English" },
+						]}
+					/>
+				</Line>
+			</Group>
+
+			<Group note={t.holidaysHint}>
+				<Line label={t.holidays}>
+					<Switch
+						checked={state.holidays}
+						onCheckedChange={(on) => dispatch({ type: "holidays", on })}
+					>
+						<SwitchThumb />
+					</Switch>
+				</Line>
+			</Group>
+
+			<Group note={t.exportHint}>
+				<ActionRow icon={Download} onPress={exportIcs}>
+					{t.exportIcs}
+				</ActionRow>
+			</Group>
+
+			<Group note={t.storedHere}>
+				<ActionRow
+					icon={RotateCcw}
+					onPress={() => {
+						dispatch({
+							type: "replace",
+							entries: seedEntries(makeEngine(true), today, state.lang),
+						});
+						notify(t.loaded);
+						onClose();
+					}}
+				>
+					{t.resetSample}
+				</ActionRow>
+				<AlertDialog>
+					<AlertDialogTrigger className="mw-action" data-danger>
+						<Trash2 size={18} aria-hidden="true" />
+						<span>{t.clearAll}</span>
+					</AlertDialogTrigger>
+					<AlertDialogBackdrop />
+					<AlertDialogContent>
+						<AlertDialogTitle>{t.clearTitle}</AlertDialogTitle>
+						<AlertDialogDescription>{t.storedHere}</AlertDialogDescription>
+						<div className="mw-dialog-actions">
+							<AlertDialogClose>{t.keep}</AlertDialogClose>
+							<AlertDialogClose
+								value="confirm"
+								data-danger
+								data-agent-confirm={t.clearTitle}
+								action={() => {
+									dispatch({ type: "replace", entries: [] });
+									notify(t.cleared);
+									onClose();
+								}}
+							>
+								{t.clearConfirm}
+							</AlertDialogClose>
+						</div>
+					</AlertDialogContent>
+				</AlertDialog>
+			</Group>
+
+			<p className="mw-about">
+				{t.madeWith}{" "}
+				<a href="https://payrule.ned.im" target="_blank" rel="noreferrer">
+					PayRule
+				</a>
+				{" · "}
+				{t.fullApp}:{" "}
+				<a href="https://wageso.com" target="_blank" rel="noreferrer">
+					wageso.com
+				</a>
+			</p>
+		</Sheet>
+	);
+}

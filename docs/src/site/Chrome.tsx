@@ -164,6 +164,16 @@ export function Rail({
 				<a className="site-rail-playground" href={PLAYGROUND_PATH}>
 					<span className="shimmer">Playground</span>
 				</a>
+				{/* Built from demo/ into dist/demo: a page of its own, not one of the router's. */}
+				<a
+					className="site-rail-demo"
+					href="/demo"
+					target="_blank"
+					rel="noreferrer"
+				>
+					<span className="shimmer">Demo app</span>
+					<External />
+				</a>
 				<a href={REPO} target="_blank" rel="noreferrer">
 					GitHub
 					<External />

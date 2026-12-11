@@ -220,13 +220,18 @@
 }
 
 /* The playground link: the site's one blue, with a light sweeping across the word now and then
-   (3.6s: the sweep takes the first ~1.8s, then a rest). Reduced motion keeps the blue, still. */
+   (3.6s: the sweep takes the first ~1.8s, then a rest). The demo app's link is the same in
+   orange, half a turn later so the two never sweep together. Reduced motion keeps the colour,
+   still. */
 .shimmer {
+	--shimmer: #4ea1ff;
+	--shimmer-light: #dceeff;
+	--shimmer-hover: #8cc2ff;
 	background: linear-gradient(
 		100deg,
-		#4ea1ff 0% 40%,
-		#dceeff 50%,
-		#4ea1ff 60% 100%
+		var(--shimmer) 0% 40%,
+		var(--shimmer-light) 50%,
+		var(--shimmer) 60% 100%
 	);
 	background-size: 250% 100%;
 	background-position: 100% 0;
@@ -234,6 +239,13 @@
 	background-clip: text;
 	color: transparent;
 	animation: shimmer 3.6s ease-in-out infinite;
+}
+
+.site-rail-demo .shimmer {
+	--shimmer: #ff9a3c;
+	--shimmer-light: #ffe8d0;
+	--shimmer-hover: #ffbd80;
+	animation-delay: 1.8s;
 }
 
 @keyframes shimmer {
@@ -246,9 +258,13 @@
 	}
 }
 
-.site-rail-playground:hover .shimmer {
+:is(.site-rail-playground, .site-rail-demo):hover .shimmer {
 	background: none;
-	color: #8cc2ff;
+	color: var(--shimmer-hover);
+}
+
+.site-rail-demo .icon-external {
+	color: #ff9a3c;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1507,6 +1523,12 @@ button.code-copy {
 	outline: none;
 }
 
+@media (any-pointer: coarse) {
+	.search-field input {
+		font-size: 16px;
+	}
+}
+
 .search-field input::placeholder {
 	color: var(--fainter);
 }
@@ -1523,12 +1545,6 @@ button.code-copy {
 
 .search-list [cmdk-group-heading] {
 	padding: 10px 10px 6px;
-@media (any-pointer: coarse) {
-	.search-field input {
-		font-size: 16px;
-	}
-}
-
 	color: var(--fainter);
 	font: 400 11px / 1 var(--font-mono);
 	letter-spacing: 0.04em;
