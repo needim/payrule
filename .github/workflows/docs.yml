@@ -1,8 +1,11 @@
 name: Docs
 
 # Builds the docs site (docs/) on every pull request that touches it, checks that Cloudflare
-# would accept it, and deploys it from main. The Cloudflare token is only given to the deploy
-# step, and only on main.
+# would accept it, and deploys it from main. A pull request from a branch of this repository
+# also gets a Worker Preview (named pr-<number>, its address in a comment on the pull request),
+# deleted when the pull request closes. The Cloudflare token is only given to the deploy steps;
+# pull requests from forks and from Dependabot have no secrets, so they are only built and
+# checked.
 
 on:
   push:
@@ -16,6 +19,7 @@ on:
       - "pnpm-workspace.yaml"
       - ".github/workflows/docs.yml"
   pull_request:
+    types: [opened, synchronize, reopened, closed]
     paths: *paths
   workflow_dispatch:
 
@@ -27,9 +31,18 @@ concurrency:
   # Never cancel a deploy half way; pull request builds can go.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+  # A pull request that may have the Cloudflare token: a branch of this repository, not a bot's.
+  PREVIEW: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' }}
+
 jobs:
   build:
+    if: github.event.action != 'closed'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # The preview's address is a comment on the pull request.
+      pull-requests: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -53,5 +66,50 @@ jobs:
         working-directory: docs
         run: pnpm exec cf deploy ./dist
         env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      - name: Deploy the preview
+        id: preview
+        if: env.PREVIEW == 'true'
+        working-directory: docs
+        run: |
+          pnpm exec cf previews deploy ./dist --preview-name "pr-$NUMBER" | tee preview.json
+          url=$(jq -r '[.preview_urls, .deployment_urls] | flatten | map(strings) | first // empty' preview.json)
+          test -n "$url"
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+        env:
+          NUMBER: ${{ github.event.pull_request.number }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      - name: Comment the preview's address
+        if: steps.preview.outputs.url
+        run: |
+          body="Preview of \`${SHA:0:7}\`: [docs]($URL) · [playground]($URL/playground) · [demo app]($URL/demo)"
+          gh pr comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --edit-last --create-if-none --body "$body"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+          URL: ${{ steps.preview.outputs.url }}
+
+  # The preview goes with its pull request.
+  cleanup:
+    if: github.event.action == 'closed' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: voidzero-dev/setup-vp@cab1ab9eaff52d4857875f4f2c016e36af8f2c76 # v1.22.0
+        with:
+          node-version-file: .node-version
+          cache: true
+          run-install: true
+      - name: Delete the preview
+        working-directory: docs
+        # A pull request that never got a preview has nothing to delete.
+        run: pnpm exec cf previews delete "pr-$NUMBER" --worker payrule-docs --force || true
+        env:
+          NUMBER: ${{ github.event.pull_request.number }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
