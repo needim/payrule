@@ -26,6 +26,8 @@ import {
 	type CompiledSeries,
 	compileSeries,
 	type InternalSeries,
+	MAX_SEARCH_DAYS,
+	type Change,
 	type Occurrence,
 	type Orphan,
 	type Series,
@@ -102,6 +104,31 @@ export interface Engine<D> {
 		options?: { by?: "date" | "dueDate"; includeCancelled?: boolean },
 	): (Occurrence<D, P> & { key: K })[];
 	/**
+	 * The next `count` occurrences of many series on or after `from`, merged and in order: "the
+	 * next five payments", whoever they are for. By date, or by due date with `by: "dueDate"`;
+	 * on one day, in the order of `items`. Like `CompiledSeries.upcoming`, it looks 1,000 years
+	 * ahead.
+	 *
+	 * @example
+	 * ```ts
+	 * engine.upcoming(
+	 *   [
+	 *     { key: "rent", series: { start: "2026-01-01", rule: { freq: "monthly" } } },
+	 *     { key: "gym", series: { start: "2026-01-10", rule: { freq: "monthly" } } },
+	 *   ],
+	 *   "2026-03-05",
+	 *   3,
+	 * ).map((o) => `${o.key} ${o.date}`);
+	 * // ["gym 2026-03-10", "rent 2026-04-01", "gym 2026-04-10"]
+	 * ```
+	 */
+	upcoming<K, P = Record<string, unknown>>(
+		items: Iterable<KeyedSeries<K, D, P>>,
+		from: D,
+		count: number,
+		options?: { by?: "date" | "dueDate"; includeCancelled?: boolean },
+	): (Occurrence<D, P> & { key: K })[];
+	/**
 	 * "Only this one": a copy of `series` with an edit to the occurrence of one original date,
 	 * merged into the exception that date already has. A field left out stays as it is, `null`
 	 * clears it, and a `patch` is merged over the existing one. An exception left with nothing
@@ -158,6 +185,25 @@ export interface Engine<D> {
 	 * ```
 	 */
 	endBefore<P = Record<string, unknown>>(
+		series: Series<D, P>,
+		originalDate: D,
+	): Series<D, P>;
+	/**
+	 * "Skip this one, pay it at the end": a copy of `series` with the occurrence of one original
+	 * date cancelled and the series one occurrence longer, so a plan of twelve installments
+	 * still has twelve to pay. A counted rule gets one more (`count`), an end by date moves to
+	 * the next date the rule gives. The series needs an end; an occurrence already cancelled
+	 * can't be deferred again.
+	 *
+	 * @example
+	 * ```ts
+	 * // Twelve installments from January; March's is paid after December's instead.
+	 * let plan: Series = { start: "2026-01-15", rule: { freq: "monthly", count: 12 } };
+	 * plan = engine.deferOccurrence(plan, "2026-03-15");
+	 * // { start: "2026-01-15", rule: { freq: "monthly", count: 13 }, exceptions: [{ date: "2026-03-15", cancelled: true }] }
+	 * ```
+	 */
+	deferOccurrence<P = Record<string, unknown>>(
 		series: Series<D, P>,
 		originalDate: D,
 	): Series<D, P>;
@@ -397,6 +443,101 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 			return result
 				.sort((a, b) => a.day - b.day)
 				.map((r) => r.occurrence) as never;
+		},
+
+		upcoming(items, from, count, upcomingOptions) {
+			const first = toDay(from, "from");
+			if (!Number.isInteger(count) || count < 0)
+				throw new PayruleError(
+					`count must be a non-negative integer, got ${String(count)}`,
+				);
+			const list = Array.from(items, ({ key, series }) => ({
+				key,
+				series: isCompiled(series) ? series : compile(series),
+			}));
+			const end = first + MAX_SEARCH_DAYS;
+			const found: unknown[] = [];
+			for (
+				let span = 64, lo = first;
+				lo <= end && found.length < count;
+				lo += span, span *= 2
+			) {
+				found.push(
+					...engine.between(
+						list,
+						dateOf(lo),
+						dateOf(Math.min(lo + span - 1, end)),
+						upcomingOptions,
+					),
+				);
+			}
+			return found.slice(0, count) as never;
+		},
+
+		deferOccurrence(series, originalDate) {
+			const compiled = compile(series);
+			requireOriginal(compiled, originalDate);
+			if (compiled.occurrence(originalDate)?.cancelled)
+				throw new PayruleError(`${iso(originalDate)} is already cancelled`);
+			if (compiled.size() === null)
+				throw new PayruleError(
+					"The series has no end to defer to; cancel the occurrence instead",
+				);
+			let last: D | null = null;
+			for (const original of compiled.originals()) last = original;
+			// The series has an end, and the rule gives `originalDate`: there is a last one.
+			const lastDay = toDay(last as D, "date");
+			// The rule in effect on the last date: set by the latest change up to it (of several
+			// on one day, the last stored, as compile reads them), or the series' own.
+			const changes = [...(series.changes ?? [])];
+			let at = -1;
+			let atDay = Number.NEGATIVE_INFINITY;
+			changes.forEach((change, k) => {
+				const from = toDay(change.from, "from");
+				if (change.rule !== undefined && from <= lastDay && from >= atDay) {
+					at = k;
+					atDay = from;
+				}
+			});
+			const rule =
+				at < 0
+					? (series.rule ?? null)
+					: ((changes[at] as Change<D, unknown>).rule as Rule<D> | null);
+			// Without its ends, to find the date after the last.
+			const withRule = (next: Rule<D> | null) =>
+				at < 0
+					? { ...series, rule: next }
+					: {
+							...series,
+							changes: changes.map((change, k) =>
+								k === at ? { ...change, rule: next } : change,
+							),
+						};
+			const open = compile({
+				...withRule(rule && { ...rule, count: null, until: null }),
+				until: null,
+			});
+			const next = open.nextOriginal(last as D);
+			if (next === null)
+				throw new PayruleError(
+					`The rule gives no date after ${iso(last as D)} to defer to`,
+				);
+			const nextDay = toDay(next, "date");
+			const extended: Rule<D> | null =
+				rule?.count != null
+					? { ...rule, count: rule.count + 1 }
+					: rule?.until != null && toDay(rule.until, "until") < nextDay
+						? { ...rule, until: copy(next) }
+						: rule;
+			const lengthened = {
+				...withRule(extended),
+				...(series.until != null && toDay(series.until, "until") < nextDay
+					? { until: copy(next) }
+					: {}),
+			};
+			return engine.editOccurrence(lengthened, originalDate, {
+				cancelled: true,
+			});
 		},
 
 		editOccurrence(series, originalDate, edit, editOptions) {
@@ -760,6 +901,10 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 		},
 	};
 	return engine;
+
+	function dateOf(day: EpochDay): D {
+		return adapter.fromParts(fromEpochDay(day));
+	}
 
 	function iso(date: D): string {
 		return isoDateAdapter.fromParts(adapter.toParts(date));

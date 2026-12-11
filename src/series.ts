@@ -256,7 +256,7 @@ export function mergePatch<P>(
  */
 const QUIET_DAYS = 146_097;
 /** How far `next`/`previous` look, in days. */
-const MAX_SEARCH_DAYS = 366 * 1000;
+export const MAX_SEARCH_DAYS: number = 366 * 1000;
 
 /** Internal query by epoch days, used by the engine to merge series without re-reading dates. */
 export const COLLECT: unique symbol = Symbol("payrule.collect");
