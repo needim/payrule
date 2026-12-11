@@ -9,6 +9,10 @@ export default defineConfig({
 		// The docs' address (the ned.im zone is on the same account); DOCS_URL in the repository's
 		// variables matches it, for absolute links, canonical URLs and the sitemap.
 		domains: ["payrule.ned.im"],
+		// A Worker with a domain has no workers.dev address by default, and so no address for a
+		// pull request's Preview either (.github/workflows/docs.yml). This gives Previews theirs;
+		// production stays on the domain only.
+		previewUrls: true,
 		assets: {
 			// /rules serves rules/index.html; /rules/ redirects to /rules, the address the router,
 			// canonical links and the sitemap use. ("auto-trailing-slash" did the opposite for a
