@@ -322,20 +322,14 @@ export function rowsBefore(
 	before: string,
 	today: string,
 ): Row[] {
-	const first = entries.reduce<string | null>(
-		(min, entry) =>
-			min === null || entry.series.start < min ? entry.series.start : min,
-		null,
-	);
+	// The earliest day any of them can have a payment on: a payment moved or rolled to before
+	// its series' start included, however far.
+	const first = entries.reduce<string | null>((min, entry) => {
+		const from = engine.compile(entry.series).bounds().from;
+		return min === null || from < min ? from : min;
+	}, null);
 	if (first === null || first >= before) return [];
-	// A year back covers an occurrence moved or rolled to before its series' start.
-	return rowsBetween(
-		engine,
-		entries,
-		addDays(first, -366),
-		addDays(before, -1),
-		today,
-	);
+	return rowsBetween(engine, entries, first, addDays(before, -1), today);
 }
 
 /** Unpaid occurrences that were due before `before`. */
@@ -386,10 +380,25 @@ export function forecast(
 	months: number,
 	today: string,
 ): ForecastMonth[] {
+	if (months <= 0) return [];
+	// One query for the whole span, grouped by the month each payment is due in: every series
+	// compiled once, not once a month.
+	const last = addMonths(from, months - 1);
+	const byMonth = new Map<string, Row[]>();
+	for (const row of rowsBetween(
+		engine,
+		entries,
+		monthStart(from),
+		monthEnd(last),
+		today,
+	)) {
+		const month = row.occurrence.dueDate.slice(0, 7);
+		byMonth.set(month, [...(byMonth.get(month) ?? []), row]);
+	}
 	let running = 0;
 	return Array.from({ length: months }, (_, i) => {
 		const month = addMonths(from, i);
-		const sum = totals(monthRows(engine, entries, month, today));
+		const sum = totals(byMonth.get(month) ?? []);
 		running += sum.net;
 		return { month, ...sum, running };
 	});
@@ -417,7 +426,11 @@ export function draftOf(
 	entry: Entry,
 	today: string,
 ): Draft {
-	const next = nextOriginal(engine, entry, today);
+	// The amount of the payment the form changes: the next one, or a one-off's own, past or not.
+	const next =
+		entry.plan.repeat === "once"
+			? entry.series.start
+			: nextOriginal(engine, entry, today);
 	return {
 		name: entry.name,
 		kind: entry.kind,
@@ -572,14 +585,22 @@ export function updateEntry(
 			start: draft.start,
 			payment: planPayment(plan),
 		};
+		// The payment's own amount (one paid differently) stays unless the form changes it.
+		const changed = draft.amount !== amountOn(engine, entry, from);
 		if (exceptionOf(entry, from)) {
 			if (draft.start !== from)
 				series = engine.moveException(series, from, draft.start);
-			series = engine.editOccurrence(series, draft.start, {
-				unset: ["amount"],
-			});
+			if (changed)
+				series = engine.editOccurrence(series, draft.start, {
+					unset: ["amount"],
+				});
 		}
-		return { ...base, amount: draft.amount, plan, series };
+		return {
+			...base,
+			amount: changed ? draft.amount : entry.amount,
+			plan,
+			series,
+		};
 	}
 
 	const from = nextOriginal(engine, entry, today);

@@ -47,14 +47,18 @@ const RESERVED = new Set(
 	),
 );
 
+/** Names the exported snippet declares itself. */
+const TAKEN = new Set(["createEngine", "engine"]);
+
 const variable = (name: string) => {
 	const words = name.toLowerCase().match(/[a-z0-9]+/g) ?? ["series"];
 	const id = words
 		.map((w, i) => (i === 0 ? w : w.charAt(0).toUpperCase() + w.slice(1)))
 		.join("");
 	if (!/^[a-z]/.test(id)) return `series${id}`;
-	// A name that is a JavaScript word ("class", "new") can't be a variable.
-	return RESERVED.has(id) ? `${id}Series` : id;
+	// A name that is a JavaScript word ("class", "new") can't be a variable, and one the snippet
+	// already uses ("Create Engine", "Engine") would be declared twice.
+	return RESERVED.has(id) || TAKEN.has(id) ? `${id}Series` : id;
 };
 
 const addDays = (iso: string, days: number) => {
@@ -197,14 +201,20 @@ export function exportICS(
 		end.toISOString().slice(0, 10),
 		{ by: "dueDate", includeCancelled: true },
 	);
-	return formatICS(occurrences, {
-		summary: (o) => {
-			const data = { ...state.data, ...o.patch };
-			return `${data.name} · ${formatMoney(data.amount)}${data.paid ? " (paid)" : ""}`;
+	// A deleted entry's events are written cancelled, so a calendar that has them removes them.
+	return formatICS(
+		state.removed
+			? occurrences.map((o) => ({ ...o, cancelled: true }))
+			: occurrences,
+		{
+			summary: (o) => {
+				const data = { ...state.data, ...o.patch };
+				return `${data.name} · ${formatMoney(data.amount)}${data.paid ? " (paid)" : ""}`;
+			},
+			description: (o) => ({ ...state.data, ...o.patch }).note,
+			stamp: today,
+			domain: "payrule.ned.im",
+			name: `PayRule: ${state.data.name}`,
 		},
-		description: (o) => ({ ...state.data, ...o.patch }).note,
-		stamp: today,
-		domain: "payrule.ned.im",
-		name: `PayRule: ${state.data.name}`,
-	});
+	);
 }

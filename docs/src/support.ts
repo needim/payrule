@@ -124,12 +124,6 @@ const PATCH_KEYS: (keyof Patch)[] = [
 	"note",
 ];
 
-const addDays = (iso: string, days: number) => {
-	const date = new Date(`${iso}T00:00:00Z`);
-	date.setUTCDate(date.getUTCDate() + days);
-	return date.toISOString().slice(0, 10);
-};
-
 /** The first `limit` rows of a series, numbered by original date. */
 export function buildRows(
 	state: PlaygroundState,
@@ -147,23 +141,12 @@ export function buildRows(
 	const exceptions = new Map(
 		(state.series.exceptions ?? []).map((e) => [e.date, e]),
 	);
-	const moveTargets = (state.series.exceptions ?? []).flatMap((e) =>
-		e.moveTo ? [e.moveTo] : [],
-	);
-	const bounds = [state.series.start, ...originals, ...moveTargets].sort();
-	// Shifts can push dates before the start or past the last original; look a little further.
-	const occurrences = new Map(
-		compiled
-			.between(
-				addDays(bounds[0], -400),
-				addDays(bounds[bounds.length - 1], 400),
-			)
-			.map((o) => [o.originalDate, o]),
-	);
 	const changes = state.series.changes ?? [];
 
 	const rows: Row[] = originals.map((original, k) => {
-		const occurrence = occurrences.get(original);
+		// Each by its own key, however far a shift or a move took it; a cancelled one has none.
+		const found = compiled.occurrence(original);
+		const occurrence = found && !found.cancelled ? found : undefined;
 		const data = {
 			...state.data,
 			...occurrence?.patch,
