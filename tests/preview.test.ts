@@ -547,6 +547,24 @@ describe("diff", () => {
 		expect(apart.added.map((o) => o.date)).toEqual(["2026-09-25"]);
 	});
 
+	it("an occurrence moved far before its original date pairs the same in any range", () => {
+		// Two monthly schedules that start in 2028, each with its first payment moved to
+		// January 2026: the first originals are two years past a range over that month.
+		const moved = (start: string, to: string): Series<string, Bill> =>
+			engine.editOccurrence({ start, rule: { freq: "monthly" } }, start, {
+				moveTo: to,
+			});
+		const twelfth = moved("2028-01-12", "2026-01-12");
+		const last = moved("2028-01-31", "2026-01-31");
+		const narrow = engine.diff(twelfth, last, "2026-01-01", "2026-01-31");
+		const wide = engine.diff(twelfth, last, "2026-01-01", "2028-12-31");
+		const inJanuary = (list: typeof wide.changed) =>
+			moves(list.filter((c) => c.after.date < "2026-02-01"));
+		expect(moves(narrow.changed)).toEqual(["2026-01-12>2026-01-31"]);
+		expect(inJanuary(wide.changed)).toEqual(moves(narrow.changed));
+		expect([narrow.added, narrow.removed]).toEqual([[], []]);
+	});
+
 	it("a range gives what a wider one gives for its days", () => {
 		const rule = fc.constantFrom<Rule>(
 			{ freq: "monthly" },
