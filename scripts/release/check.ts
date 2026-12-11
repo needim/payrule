@@ -8,6 +8,7 @@
  *   node scripts/release/check.ts --facts facts.json --version 0.2.0 --notes notes.md
  */
 import { readFileSync } from "node:fs";
+import { parseVersion, compareVersions } from "./versions.ts";
 
 const arg = (name: string): string => {
 	const i = process.argv.indexOf(`--${name}`);
@@ -35,59 +36,20 @@ const problems: string[] = [];
 
 // --- The version. -----------------------------------------------------------------------------
 
-const SEMVER = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/;
-const parse = (v: string) => {
-	const m = SEMVER.exec(v);
-	return m
-		? {
-				core: [Number(m[1]), Number(m[2]), Number(m[3])] as const,
-				pre: m[4] ?? null,
-			}
-		: null;
-};
-/** Negative when a < b, by semver precedence. */
-function compare(a: string, b: string): number {
-	const x = parse(a);
-	const y = parse(b);
-	if (!x || !y) return Number.NaN;
-	for (let i = 0; i < 3; i++)
-		if (x.core[i] !== y.core[i]) return (x.core[i] ?? 0) - (y.core[i] ?? 0);
-	if (x.pre === y.pre) return 0;
-	if (x.pre === null) return 1;
-	if (y.pre === null) return -1;
-	return comparePre(x.pre, y.pre);
-}
-
-/**
- * Pre-release identifiers by semver's rules: dot by dot, numbers as numbers (beta.9 before
- * beta.10), a number before a word, and a shorter list before a longer one it starts.
- */
-function comparePre(a: string, b: string): number {
-	const x = a.split(".");
-	const y = b.split(".");
-	for (let i = 0; i < Math.min(x.length, y.length); i++) {
-		const [p, q] = [x[i] as string, y[i] as string];
-		if (p === q) continue;
-		const [np, nq] = [/^\d+$/.test(p), /^\d+$/.test(q)];
-		if (np && nq) return Number(p) - Number(q);
-		if (np !== nq) return np ? -1 : 1;
-		return p < q ? -1 : 1;
-	}
-	return x.length - y.length;
-}
-
-const next = parse(version);
+const next = parseVersion(version);
 if (!next)
 	problems.push(
 		`"${version}" isn't a semver version like 1.2.3 or 1.3.0-beta.1.`,
 	);
 else if (facts.previous) {
-	const prev = parse(facts.previous.version);
-	if (compare(version, facts.previous.version) <= 0)
+	const prev = parseVersion(facts.previous.version);
+	if (!prev)
+		throw new Error(`Invalid previous version ${facts.previous.version}`);
+	if (compareVersions(next, prev) <= 0)
 		problems.push(
 			`${version} isn't above the previous release ${facts.previous.version}.`,
 		);
-	else if (prev) {
+	else {
 		const bump =
 			next.core[0] > prev.core[0]
 				? "major"

@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import ts from "typescript";
+import { previousRelease } from "./versions.ts";
 
 type Bump = "initial" | "patch" | "minor" | "major";
 
@@ -82,13 +83,14 @@ function latestRelease(): { version: string; tag: string } | null {
 		) as { version: string };
 		return { version, tag: `v${version}` };
 	}
-	const tag =
-		tryRun("git", ["tag", "--list", "v*", "--sort=-v:refname"])?.split(
-			"\n",
-		)[0] || null;
-	let published: string | null = null;
+	const tags = run("git", ["tag", "--list", "v*"]).split("\n");
+	let published: Record<string, string> = {};
 	try {
-		published = run("npm", ["view", pkg.name, "version"]) || null;
+		published = Object.fromEntries(
+			run("npm", ["dist-tag", "ls", pkg.name])
+				.split("\n")
+				.map((line) => line.split(": ")),
+		);
 	} catch (error) {
 		const raw = (error as { stderr?: unknown }).stderr;
 		const stderr =
@@ -98,21 +100,9 @@ function latestRelease(): { version: string; tag: string } | null {
 					? raw.toString()
 					: "";
 		if (!stderr.includes("E404"))
-			throw new Error(`npm view failed:\n${stderr}`);
+			throw new Error(`npm dist-tag ls failed:\n${stderr}`);
 	}
-	if (tag && published && tag !== `v${published}`)
-		throw new Error(
-			`The latest tag ${tag} and npm's ${published} disagree; fix that first.`,
-		);
-	if (tag && !published)
-		throw new Error(
-			`${tag} is tagged but ${pkg.name} isn't on npm: a release half-failed.`,
-		);
-	if (!tag && published)
-		throw new Error(
-			`${pkg.name}@${published} is on npm but there's no v${published} tag.`,
-		);
-	return tag && published ? { version: published, tag } : null;
+	return previousRelease(tags, published);
 }
 const previous = latestRelease();
 const tagged =
