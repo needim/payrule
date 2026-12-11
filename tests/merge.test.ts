@@ -6,6 +6,7 @@ import {
 	type Exception,
 	type Series,
 	temporalAdapter,
+	utcDateAdapter,
 } from "../src";
 import { isoDateAdapter } from "../src/adapters";
 import { fromEpochDay, toEpochDay } from "../src/calendar";
@@ -161,7 +162,7 @@ describe("merge", () => {
 		const { series, conflicts } = temporal.merge(b, m, t);
 		expect(conflicts).toEqual([]);
 		expect(String(series.until)).toBe("2026-06-01");
-		expect(series.rule).toBe(m.rule);
+		expect(String(series.rule?.until)).toBe("2026-12-01");
 	});
 });
 
@@ -321,6 +322,121 @@ describe("merge and compact properties", { timeout: 30_000 }, () => {
 				expect(occurrences(theirs.series)).toEqual(occurrences(edited));
 			}),
 			{ numRuns: 200 },
+		);
+	});
+});
+
+describe("merge, what to look at", () => {
+	it("lists an end both sides lengthened, when each deferred a payment", () => {
+		const plan: Series<string, Bill> = {
+			start: "2026-01-15",
+			rule: { freq: "monthly", count: 12 },
+		};
+		const phone = engine.deferOccurrence(plan, "2026-03-15");
+		const laptop = engine.deferOccurrence(plan, "2026-05-15");
+		const { series, conflicts } = engine.merge(plan, phone, laptop);
+		expect(series.rule).toEqual({ freq: "monthly", count: 13 });
+		expect(conflicts).toEqual([
+			{
+				path: "rule",
+				base: plan.rule,
+				mine: { freq: "monthly", count: 13 },
+				theirs: { freq: "monthly", count: 13 },
+			},
+		]);
+		// By date too, and the series' own end.
+		const dated: Series<string, Bill> = {
+			start: "2026-01-15",
+			rule: { freq: "monthly", until: "2026-12-15" },
+			until: "2026-12-31",
+		};
+		const later = {
+			...dated,
+			rule: { freq: "monthly" as const, until: "2027-01-15" },
+			until: "2027-01-31",
+		};
+		expect(
+			engine.merge(dated, later, later).conflicts.map((c) => c.path),
+		).toEqual(["rule", "until"]);
+		// Ending it the same way on both sides is one edit.
+		const shorter = engine.endBefore(dated, "2026-10-15");
+		expect(engine.merge(dated, shorter, shorter).conflicts).toEqual([]);
+		const same = {
+			...dated,
+			rule: { freq: "monthly" as const, interval: 2, until: "2026-12-15" },
+		};
+		expect(engine.merge(dated, same, same).conflicts).toEqual([]);
+		const counted = { ...plan, rule: { freq: "monthly" as const, count: 10 } };
+		expect(engine.merge(plan, counted, counted).conflicts).toEqual([]);
+		expect(engine.merge({ start: "2026-01-01" }, base, base).conflicts).toEqual(
+			[],
+		);
+	});
+
+	it("lists the edits a merge leaves without a date", () => {
+		const phone = engine.editOccurrence(base, "2026-06-01", {
+			patch: { paid: true },
+		});
+		const laptop = engine.rescheduleFrom(base, "2026-05-01", {
+			freq: "monthly",
+			byMonthDay: [5],
+		});
+		const merged = engine.merge(base, phone, laptop);
+		expect(merged.conflicts).toEqual([]);
+		expect(merged.issues).toEqual([]);
+		expect(merged.orphans).toEqual([
+			{ date: "2026-06-01", before: "2026-05-05", after: "2026-06-05" },
+		]);
+		// One that a side had already is not the merge's doing.
+		expect(engine.merge(base, merged.series, merged.series).orphans).toEqual(
+			[],
+		);
+	});
+
+	it("says when the merged series doesn't compile", () => {
+		const moved = { ...base, start: "2026-03-01" };
+		const changed = engine.editFollowing(base, "2026-02-01", {
+			patch: { amount: 5 },
+		});
+		const merged = engine.merge(base, moved, changed);
+		expect(merged.issues).toEqual([
+			{
+				path: "changes[0].from",
+				code: "before-start",
+				message: "is before the series start",
+			},
+		]);
+		expect(merged.orphans).toEqual([]);
+		const broken = { ...base, calendar: "nowhere" };
+		expect(engine.merge(base, broken, base).issues).toHaveLength(1);
+	});
+
+	it("gives dates of its own, not the input's", () => {
+		const utc = createEngine({ adapter: utcDateAdapter });
+		const day = (iso: string) => new Date(`${iso}T00:00:00Z`);
+		const b = { start: day("2026-01-01"), rule: { freq: "monthly" as const } };
+		const t = {
+			...b,
+			until: day("2026-06-01"),
+			rule: { freq: "monthly" as const, until: day("2026-05-01") },
+		};
+		const { series } = utc.merge(b, b, t);
+		expect(series.until).toEqual(t.until);
+		expect(series.until).not.toBe(t.until);
+		expect(series.rule?.until).not.toBe(t.rule.until);
+		expect(series.start).not.toBe(b.start);
+	});
+});
+
+describe("deferOccurrence and stored edits", () => {
+	it("won't hand an edit stored for the added date to the deferred payment", () => {
+		const plan: Series<string, Bill> = {
+			start: "2026-01-15",
+			rule: { freq: "monthly", count: 12 },
+			exceptions: [{ date: "2027-01-15", cancelled: true }],
+		};
+		expect(() => engine.deferOccurrence(plan, "2026-03-15")).toThrow(
+			"2027-01-15 already has an exception stored",
 		);
 	});
 });

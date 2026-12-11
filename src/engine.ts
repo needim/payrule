@@ -75,8 +75,23 @@ export interface MergeConflict {
 /** What `Engine.merge` gives: the merged series, and where the two versions disagreed. */
 export interface SeriesMerge<D = string, P = Record<string, unknown>> {
 	series: Series<D, P>;
-	/** Fields both versions changed differently; the merged series has the preferred one's. */
+	/**
+	 * Fields both versions changed differently; the merged series has the preferred one's. Also
+	 * an end both lengthened the same way (each deferred a payment, say): the merged series is
+	 * lengthened once, which is right only if they made the same edit.
+	 */
 	conflicts: MergeConflict[];
+	/**
+	 * Exceptions the merged series leaves without a date that neither version did: an edit one
+	 * side made to an occurrence the other side's new schedule no longer has. See `orphans()`.
+	 */
+	orphans: Orphan<D>[];
+	/**
+	 * Problems of the merged series, as `issues` gives them: two valid versions can merge into
+	 * one `compile` refuses (a `count` from one side and an `until` from the other). Empty when
+	 * it compiles.
+	 */
+	issues: SeriesIssue[];
 }
 
 /** A series to expand together with others, tagged with your own key. */
@@ -242,6 +257,10 @@ export interface Engine<D> {
 	 * change's `rule` and `payment`). Several records stored for one date are read as one, as
 	 * `compile` reads them.
 	 *
+	 * The result also says what to look at before saving: `orphans`, the edits one side made to
+	 * occurrences the other side's new schedule doesn't have, and `issues`, when the merged
+	 * series doesn't compile.
+	 *
 	 * @example
 	 * ```ts
 	 * const base: Series = { start: "2026-01-01", rule: { freq: "monthly" } };
@@ -249,7 +268,7 @@ export interface Engine<D> {
 	 * const laptop = engine.editOccurrence(base, "2026-04-01", { moveTo: "2026-04-03" });
 	 * const { series, conflicts } = engine.merge(base, phone, laptop);
 	 * // series.exceptions: [{ date: "2026-03-01", patch: { paid: true } }, { date: "2026-04-01", moveTo: "2026-04-03" }]
-	 * // conflicts: []
+	 * // conflicts: [], orphans: [], issues: []
 	 * ```
 	 */
 	merge<P = Record<string, unknown>>(
@@ -613,6 +632,13 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 					`The rule gives no date after ${iso(last as D)} to defer to`,
 				);
 			const nextDay = toDay(next, "date");
+			// An edit stored for that date would land on the added payment.
+			if (
+				(series.exceptions ?? []).some((e) => toDay(e.date, "date") === nextDay)
+			)
+				throw new PayruleError(
+					`${iso(next)} already has an exception stored, which the deferred payment would take; carry it over or drop it first`,
+				);
 			const extended: Rule<D> | null =
 				rule?.count != null
 					? { ...rule, count: rule.count + 1 }
@@ -648,6 +674,28 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 				}
 				return canonical(value);
 			};
+			/** Whether `after` ends later than `before`: a longer count, a later until. */
+			const lengthens = (key: string, before: unknown, after: unknown) => {
+				const later = (a: unknown, b: unknown) =>
+					a != null &&
+					b != null &&
+					toDay(b as D, "until") > toDay(a as D, "until");
+				if (key === "until") return later(before, after);
+				if (key !== "rule" || before == null || after == null) return false;
+				const [x, y] = [before as Rule<D>, after as Rule<D>];
+				return (
+					(x.count != null && y.count != null && y.count > x.count) ||
+					later(x.until, y.until)
+				);
+			};
+			/** A value to store: dates the engine's own, so a mutable one isn't shared. */
+			const own = (key: string, value: unknown): unknown => {
+				if (value == null) return value;
+				if (DATE_FIELDS.has(key)) return copy(value as D);
+				if (key !== "rule") return value;
+				const rule = value as Rule<D>;
+				return rule.until == null ? rule : { ...rule, until: copy(rule.until) };
+			};
 			/** One field, three ways. */
 			const pick = (
 				path: string,
@@ -656,6 +704,19 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 				plain: boolean,
 			): unknown => {
 				const [b, m, t] = values.map((v) => comparable(key, v, plain));
+				// Both lengthened the series the same way: two edits that read as one.
+				if (
+					m === t &&
+					b !== m &&
+					!plain &&
+					lengthens(key, values[0], values[1])
+				)
+					conflicts.push({
+						path,
+						base: values[0],
+						mine: values[1],
+						theirs: values[2],
+					});
 				if (m === t || b === t) return values[1];
 				if (b === m) return values[2];
 				conflicts.push({
@@ -706,7 +767,9 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 									[],
 									true,
 								)
-							: pick(at, key, [b, m, t], plain);
+							: plain
+								? pick(at, key, [b, m, t], plain)
+								: own(key, pick(at, key, [b, m, t], plain));
 					if (
 						key === "patch" &&
 						!plain &&
@@ -793,7 +856,24 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 			);
 			if (changes.length) series.changes = changes;
 			if (exceptions.length) series.exceptions = exceptions;
-			return { series: series as never, conflicts };
+			const merged = series as unknown as Series<D, unknown>;
+			const issues = engine.issues(merged);
+			// The orphans the merge made: neither side had them.
+			const orphaned = new Set(
+				[mine, theirs].flatMap((side) =>
+					engine.issues(side).length
+						? []
+						: compile(side)
+								.orphans()
+								.map((o) => toDay(o.date, "date")),
+				),
+			);
+			const orphans = issues.length
+				? []
+				: compile(merged)
+						.orphans()
+						.filter((o) => !orphaned.has(toDay(o.date, "date")));
+			return { series: series as never, conflicts, orphans, issues };
 		},
 
 		compact(series, compactOptions) {

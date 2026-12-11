@@ -244,7 +244,19 @@ for (const { uid, summary, series } of parseICS(file)) {
 }
 ```
 
-Dates with a time are read as the day written, in the time zone they are written in. `RDATE`, which adds dates no rule gives, throws, as do the `RRULE` parts PayRule has no equivalent for: an import that can't keep a schedule's meaning says so instead of changing it.
+Days are the event's own, in the time zone of its `DTSTART`. Calendar apps write an `UNTIL` (and often `EXDATE`s) in UTC: those are turned into that zone's date with the runtime's time zone data (`Intl`), and an `UNTIL` earlier in the day than the event ends the day before, so a Google export from New York ends where the calendar shows it ending.
+
+An event that can't keep its meaning throws: `RDATE`, which adds dates no rule gives, an `RRULE` part PayRule has no equivalent for, two events with one `UID`, an unknown time zone. To import the rest of a file anyway, pass `onError`: each such event is reported there and left out.
+
+```ts twoslash
+import { parseICS, PayruleError } from "payrule";
+declare const file: string;
+// ---cut---
+const skipped: string[] = [];
+const events = parseICS(file, {
+	onError: (error: PayruleError, uid) => skipped.push(`${uid ?? "?"}: ${error.message}`),
+});
+```
 
 ## Errors
 

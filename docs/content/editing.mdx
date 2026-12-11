@@ -166,7 +166,7 @@ const compiled = engine.compile(plan);
 compiled.ordinal("2027-01-15"); // 13: the deferred one keeps its number, 3
 ```
 
-The series needs an end, and an occurrence already cancelled can't be deferred again.
+The series needs an end, and an occurrence already cancelled can't be deferred again. If an edit is stored for the date the plan grows onto (left there by an earlier schedule), it throws rather than hand that edit to the deferred payment: carry it over or drop it first.
 
 ## Changes: this and following
 
@@ -274,6 +274,12 @@ const { series, conflicts } = engine.merge(base, phone, laptop);
 ```
 
 Where both sides changed one field in different ways (two amounts for the same payment, two ends), the result takes `mine`, or `theirs` with `prefer: "theirs"`, and `conflicts` lists the field with all three values: `{ path: "exceptions[2026-03-01].patch.amount", base, mine, theirs }`. Ask the user about those, or keep the default.
+
+Three things come back to look at before saving, besides the conflicts:
+
+- **An end both sides lengthened the same way**, listed in `conflicts` too. When each device deferred a different payment, both wrote `count: 13`: the merge keeps 13 with two payments cancelled, one short, and only the person knows whether they meant one deferral or two.
+- **`orphans`**: edits one side made to occurrences the other side's new schedule doesn't have (one marked June paid, the other moved the schedule to the 5th). Carry them over as in [the section below](#when-the-schedule-changes-under-existing-edits).
+- **`issues`**: two valid versions can merge into one that doesn't compile (one moved the start past a change the other added). Empty when it compiles.
 
 ## Fewer records
 

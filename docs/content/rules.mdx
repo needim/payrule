@@ -156,7 +156,9 @@ parseRuleText("every month except July");
 // null
 ```
 
-Every word has to mean something in the rule. A text it can read only part of gives `null`, not a rule without that part: "every month except July" read as "every month" would be a wrong payment in July. Show what was understood (`describeRule` on the result) before saving it.
+Every word has to mean something in the rule. A text it can read only part of gives `null`, not a rule without that part: "every month except July" read as "every month" would be a wrong payment in July. So does a text that could mean two rules: "once a month" (how often, not a single payment), "January 1st and July 15th" (a rule would give all four pairings), "the first Monday and Friday" (every Friday, or the first?). Show what was understood (`describeRule` on the result) before saving it.
+
+A weekly rule whose weeks start on another day says so, since that decides its dates: "Every 2 weeks on Tuesday and Sunday, weeks starting on Sunday", and `parseRuleText` reads it back.
 
 ### Adding a language
 

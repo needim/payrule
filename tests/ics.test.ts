@@ -458,3 +458,139 @@ describe("parseICS", () => {
 		fails(["DTSTART"], /Invalid iCalendar line: DTSTART/);
 	});
 });
+
+describe("parseICS time zones and errors", () => {
+	const file = (...lines: string[]) =>
+		["BEGIN:VCALENDAR", ...lines, "END:VCALENDAR"].join("\r\n");
+	const event = (...lines: string[]) => [
+		"BEGIN:VEVENT",
+		...lines,
+		"END:VEVENT",
+	];
+	const until = (start: string, rrule: string) =>
+		parseICS(file(...event("UID:x", start, `RRULE:${rrule}`)))[0]?.series.rule
+			?.until;
+
+	it("reads a UTC UNTIL as the day it is where the event is", () => {
+		const ny = "DTSTART;TZID=America/New_York:20260201T090000";
+		// Google writes the end of the last day, in UTC: 23:59:59 in New York on the 28th.
+		expect(until(ny, "FREQ=DAILY;UNTIL=20260301T045959Z")).toBe("2026-02-28");
+		// 08:00 on 1 March in New York: before the event's 09:00, so 1 March's isn't in.
+		expect(until(ny, "FREQ=DAILY;UNTIL=20260301T130000Z")).toBe("2026-02-28");
+		expect(until(ny, "FREQ=DAILY;UNTIL=20260301T140000Z")).toBe("2026-03-01");
+		// East of UTC the date moves the other way.
+		expect(
+			until(
+				"DTSTART;TZID=Europe/Istanbul:20260201T010000",
+				"FREQ=DAILY;UNTIL=20260228T225959Z",
+			),
+		).toBe("2026-03-01");
+		// Floating and UTC events compare the times as written.
+		expect(
+			until("DTSTART:20260201T090000", "FREQ=DAILY;UNTIL=20260301T080000"),
+		).toBe("2026-02-28");
+		expect(
+			until("DTSTART:20260201T090000Z", "FREQ=DAILY;UNTIL=20260301T100000Z"),
+		).toBe("2026-03-01");
+		// All-day events and date-only ends: the date.
+		expect(
+			until("DTSTART;VALUE=DATE:20260201", "FREQ=DAILY;UNTIL=20260301T000000Z"),
+		).toBe("2026-03-01");
+		expect(until("DTSTART:20260201T090000", "FREQ=DAILY;UNTIL=20260301")).toBe(
+			"2026-03-01",
+		);
+		expect(
+			until("DTSTART:20260201T090000", "FREQ=DAILY;COUNT=2"),
+		).toBeUndefined();
+	});
+
+	it("cancels and edits by the event's own day", () => {
+		const [rent] = parseICS(
+			file(
+				...event(
+					"UID:x",
+					"DTSTART;TZID=America/New_York:20260201T200000",
+					"RRULE:FREQ=DAILY;COUNT=5",
+					// 20:00 on 1 February in New York.
+					"EXDATE:20260202T010000Z",
+				),
+				...event(
+					"UID:x",
+					"RECURRENCE-ID:20260203T010000Z",
+					"DTSTART;TZID=America/New_York:20260203T200000",
+				),
+			),
+		);
+		expect(rent?.series.exceptions).toEqual([
+			{ date: "2026-02-01", cancelled: true },
+			{ date: "2026-02-02", moveTo: "2026-02-03" },
+		]);
+	});
+
+	it("leaves out a cancelled event's edits", () => {
+		expect(
+			parseICS(
+				file(
+					...event(
+						"UID:x",
+						"DTSTART:20260101",
+						"RRULE:FREQ=DAILY",
+						"STATUS:CANCELLED",
+					),
+					...event("UID:x", "RECURRENCE-ID:20260105", "DTSTART:20260106"),
+					// A cancelled edit of an event the file doesn't have: nothing to show.
+					...event("UID:y", "RECURRENCE-ID:20260105", "STATUS:CANCELLED"),
+				),
+			),
+		).toEqual([]);
+	});
+
+	it("throws for an event it can't read, or reports it and reads on", () => {
+		const bad = file(
+			...event("UID:a", "DTSTART:20260101", "RRULE:FREQ=HOURLY"),
+			...event("UID:b", "DTSTART:20260101"),
+			...event("UID:b", "DTSTART:20260102"),
+			...event(
+				"UID:c",
+				"DTSTART;TZID=Nowhere/Else:20260101T090000",
+				"EXDATE:20260102T090000Z",
+			),
+			...event(
+				"UID:d",
+				"RECURRENCE-ID:20260101T090000Z",
+				"DTSTART;TZID=Mars/Base:20260101T090000",
+			),
+			...event("UID:e", "DTSTART:20260101", "RDATE:20260105"),
+			...event("UID:f", "RECURRENCE-ID:20260101"),
+			":no name",
+			"no colon",
+			"BEGIN:VEVENT",
+			"UID:g",
+			"DTSTART:20260101",
+		);
+		expect(() => parseICS(bad)).toThrow("Invalid iCalendar line: no colon");
+		const errors: [string | null, string][] = [];
+		const events = parseICS(bad, {
+			onError: (error, uid) => errors.push([uid, error.message]),
+		});
+		expect(events.map((e) => [e.uid, e.series.start])).toEqual([
+			["b", "2026-01-01"],
+			["f", "2026-01-01"],
+		]);
+		expect(errors).toEqual([
+			[null, "Invalid iCalendar line: no colon"],
+			["g", "A VEVENT without END (g)"],
+			["a", "RRULE frequency HOURLY is not supported: daily is the smallest"],
+			["b", "Two events with UID b"],
+			["c", "Unknown time zone in iCalendar: Nowhere/Else"],
+			["d", "Unknown time zone in iCalendar: Mars/Base"],
+			["e", "RDATE is not supported: PayRule's dates come from one rule"],
+		]);
+		expect(() =>
+			parseICS(file("BEGIN:VEVENT", "UID:g", "DTSTART:20260101")),
+		).toThrow("A VEVENT without END (g)");
+		expect(() => parseICS(file("BEGIN:VEVENT", "DTSTART:20260101"))).toThrow(
+			/^A VEVENT without END$/,
+		);
+	});
+});

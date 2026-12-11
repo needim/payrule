@@ -222,15 +222,76 @@ const unescape = (value: string): string =>
 		c === "n" || c === "N" ? "\n" : c,
 	);
 
-/** The day of a DATE or DATE-TIME value, as an ISO date: the date as written. */
-function isoDay(value: string, name: string): string {
-	const match = /^(\d{4})(\d{2})(\d{2})(T\d{6}Z?)?$/.exec(value.trim());
+/** A DATE or DATE-TIME value: its day as written, its time in seconds, and whether it is UTC. */
+interface IcsTime {
+	date: string;
+	seconds: number | null;
+	utc: boolean;
+}
+
+function icsTime(value: string, name: string): IcsTime {
+	const match = /^(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2})(\d{2})(Z)?)?$/.exec(
+		value.trim(),
+	);
 	if (
 		!match ||
 		!isValidCivil(Number(match[1]), Number(match[2]), Number(match[3]))
 	)
 		throw new PayruleError(`Invalid ${name} in iCalendar: ${value}`);
-	return `${match[1]}-${match[2]}-${match[3]}`;
+	return {
+		date: `${match[1]}-${match[2]}-${match[3]}`,
+		seconds:
+			match[4] === undefined
+				? null
+				: Number(match[4]) * 3600 + Number(match[5]) * 60 + Number(match[6]),
+		utc: match[7] !== undefined,
+	};
+}
+
+/** The day before an ISO date. */
+function dayBefore(iso: string): string {
+	const { year, month, day } = isoDateAdapter.toParts(iso);
+	return isoDateAdapter.fromParts(
+		fromEpochDay(toEpochDay(year, month, day) - 1),
+	);
+}
+
+/**
+ * A UTC time as the date and time it is in a time zone, from the runtime's time zone data
+ * (`Intl`), so the same file reads the same way wherever it is read.
+ */
+function inZone(time: IcsTime, zone: string): IcsTime {
+	let format: Intl.DateTimeFormat;
+	try {
+		format = new Intl.DateTimeFormat("en-US", {
+			timeZone: zone,
+			hourCycle: "h23",
+			year: "numeric",
+			month: "2-digit",
+			day: "2-digit",
+			hour: "2-digit",
+			minute: "2-digit",
+			second: "2-digit",
+		});
+	} catch {
+		throw new PayruleError(`Unknown time zone in iCalendar: ${zone}`);
+	}
+	const { year, month, day } = isoDateAdapter.toParts(time.date);
+	const parts = Object.fromEntries(
+		format
+			.formatToParts(
+				Date.UTC(year, month - 1, day) + (time.seconds as number) * 1000,
+			)
+			.map((part) => [part.type, part.value]),
+	);
+	return {
+		date: `${String(parts.year).padStart(4, "0")}-${String(parts.month)}-${String(parts.day)}`,
+		seconds:
+			Number(parts.hour) * 3600 +
+			Number(parts.minute) * 60 +
+			Number(parts.second),
+		utc: false,
+	};
 }
 
 /**
@@ -239,11 +300,19 @@ function isoDay(value: string, name: string): string {
  * series: `DTSTART` is its start, `RRULE` its rule (read by `parseRRule`, so a part PayRule
  * has no equivalent for throws), `EXDATE` cancels dates, and an event with a `RECURRENCE-ID`
  * edits the occurrence it names: `STATUS:CANCELLED` cancels it, a different `DTSTART` moves it.
- * A cancelled event is left out, and an edit whose event isn't in the file stands alone.
+ * A cancelled event is left out with its edits, and an edit whose event isn't in the file
+ * stands alone.
  *
- * PayRule's dates are days: a date with a time is read as the date written, in the time zone
- * it is written in (a `Z` time is a UTC date). An edited occurrence's title and notes aren't
- * read, and `RDATE`, which adds dates no rule gives, throws a `PayruleError`.
+ * PayRule's dates are days, in the event's own time zone: `DTSTART` is read as the date
+ * written. A UTC time (`…Z`) in an `UNTIL`, `EXDATE` or `RECURRENCE-ID` of an event with a
+ * `TZID` is turned into that zone's date with the runtime's time zone data (`Intl`), as calendar
+ * apps write them; and an `UNTIL` earlier in the day than the event ends the day before. An
+ * edited occurrence's title and notes aren't read.
+ *
+ * An event that can't be read (`RDATE`, which adds dates no rule gives; an `RRULE` part PayRule
+ * has no equivalent for; a second event with the same `UID`; an unknown time zone; an event
+ * without its `END`) throws a `PayruleError`, unless `onError` is given: then it is reported
+ * there and left out, and the rest of the file is read.
  *
  * @example
  * ```ts
@@ -256,9 +325,21 @@ function isoDay(value: string, name: string): string {
  * //   rule: { freq: "monthly", skip: "omit" }, exceptions: [{ date: "2026-03-01", cancelled: true }] } }
  * ```
  */
-export function parseICS(text: string): IcsEvent[] {
+export function parseICS(
+	text: string,
+	options?: {
+		/** Reports an event that can't be read, and reads on without it. */
+		onError?: (error: PayruleError, uid: string | null) => void;
+	},
+): IcsEvent[] {
 	if (typeof text !== "string")
 		throw new PayruleError("An iCalendar file must be a string");
+	const report = (error: unknown, uid: string | null) => {
+		// Everything read here throws PayruleErrors (Intl's are turned into one).
+		const payrule = error as PayruleError;
+		if (!options?.onError) throw payrule;
+		options.onError(payrule, uid);
+	};
 	// Unfolded: a line that starts with a space or a tab continues the one before.
 	const lines = text
 		.replace(/\r\n?/g, "\n")
@@ -266,22 +347,35 @@ export function parseICS(text: string): IcsEvent[] {
 		.split("\n")
 		.filter((line) => line.trim() !== "");
 
+	interface Raw {
+		value: string;
+		zone: string | null;
+	}
 	interface Read {
 		uid: string | null;
 		summary: string | null;
 		description: string | null;
-		start: string | null;
-		rule: Rule<string> | null;
-		cancelledDates: string[];
-		recurrenceId: string | null;
+		start: Raw | null;
+		rule: string | null;
+		cancelledDates: Raw[];
+		recurrenceId: Raw | null;
 		cancelled: boolean;
+		error: unknown;
 	}
 	const events: Read[] = [];
 	let event: Read | null = null;
 	// Components inside an event (an alarm) and outside any (a time zone) are skipped.
 	let depth = 0;
 	for (const line of lines) {
-		const { name, params, value } = contentLine(line);
+		let content: ContentLine;
+		try {
+			content = contentLine(line);
+		} catch (error) {
+			if (event) event.error ??= error;
+			else report(error, null);
+			continue;
+		}
+		const { name, params, value } = content;
 		// The calendar holds the events; it isn't skipped like the components inside them.
 		if (
 			(name === "BEGIN" || name === "END") &&
@@ -300,6 +394,7 @@ export function parseICS(text: string): IcsEvent[] {
 					cancelledDates: [],
 					recurrenceId: null,
 					cancelled: false,
+					error: null,
 				};
 			continue;
 		}
@@ -312,6 +407,7 @@ export function parseICS(text: string): IcsEvent[] {
 			continue;
 		}
 		if (!event || depth > 0) continue;
+		const raw = { value, zone: params.TZID ?? null };
 		switch (name) {
 			case "UID":
 				event.uid = value;
@@ -323,69 +419,134 @@ export function parseICS(text: string): IcsEvent[] {
 				event.description = unescape(value);
 				break;
 			case "DTSTART":
-				event.start = isoDay(value, name);
+				event.start = raw;
 				break;
 			case "RRULE":
-				event.rule = parseRRule(value);
+				event.rule = value;
 				break;
 			case "EXDATE":
 				for (const date of value.split(","))
-					event.cancelledDates.push(isoDay(date, name));
+					event.cancelledDates.push({ ...raw, value: date });
 				break;
 			case "RECURRENCE-ID":
 				if (params.RANGE != null)
-					throw new PayruleError(
+					event.error ??= new PayruleError(
 						"RECURRENCE-ID with RANGE is not supported: edit each occurrence",
 					);
-				event.recurrenceId = isoDay(value, name);
+				event.recurrenceId = raw;
 				break;
 			case "STATUS":
 				event.cancelled = value.toUpperCase() === "CANCELLED";
 				break;
 			case "RDATE":
 			case "EXRULE":
-				throw new PayruleError(
+				event.error ??= new PayruleError(
 					`${name} is not supported: PayRule's dates come from one rule`,
 				);
 		}
 	}
+	if (event)
+		report(
+			new PayruleError(
+				`A VEVENT without END${event.uid === null ? "" : ` (${event.uid})`}`,
+			),
+			event.uid,
+		);
+
+	interface Parsed {
+		read: Read;
+		start: string | null;
+		rule: Rule<string> | null;
+		cancelledDates: string[];
+		recurrenceId: string | null;
+	}
+	/** The event's dates as days in its own time zone. */
+	const parse = (read: Read): Parsed => {
+		if (read.error) throw read.error;
+		const start = read.start ? icsTime(read.start.value, "DTSTART") : null;
+		// The zone the event's days are in: DTSTART's.
+		const zone = read.start?.zone ?? null;
+		const local = (raw: Raw, name: string): IcsTime => {
+			const time = icsTime(raw.value, name);
+			return time.utc && zone !== null ? inZone(time, zone) : time;
+		};
+		let rule: Rule<string> | null = null;
+		if (read.rule !== null) {
+			rule = parseRRule(read.rule);
+			const until = /(?:^|;)UNTIL=([^;]+)/i.exec(read.rule)?.[1];
+			if (until !== undefined) {
+				const last = local({ value: until, zone: null }, "UNTIL");
+				// An UNTIL earlier in the day than the event leaves out that day's.
+				const before =
+					last.seconds !== null &&
+					start?.seconds != null &&
+					last.seconds < start.seconds;
+				rule = { ...rule, until: before ? dayBefore(last.date) : last.date };
+			}
+		}
+		return {
+			read,
+			start: start?.date ?? null,
+			rule,
+			cancelledDates: read.cancelledDates.map(
+				(raw) => local(raw, "EXDATE").date,
+			),
+			recurrenceId: read.recurrenceId
+				? local(read.recurrenceId, "RECURRENCE-ID").date
+				: null,
+		};
+	};
 
 	const masters = new Map<string, IcsEvent>();
+	const cancelledUids = new Set<string>();
 	const result: IcsEvent[] = [];
-	const edits: (Read & { recurrenceId: string })[] = [];
+	const edits: (Parsed & { recurrenceId: string })[] = [];
 	for (const read of events) {
-		if (read.recurrenceId !== null) {
-			edits.push(read as Read & { recurrenceId: string });
-			continue;
+		try {
+			if (read.recurrenceId === null && read.uid !== null) {
+				if (masters.has(read.uid) || cancelledUids.has(read.uid))
+					throw new PayruleError(`Two events with UID ${read.uid}`);
+				if (read.cancelled) cancelledUids.add(read.uid);
+			}
+			const parsed = parse(read);
+			if (parsed.recurrenceId !== null) {
+				edits.push(parsed as Parsed & { recurrenceId: string });
+				continue;
+			}
+			if (read.cancelled) continue;
+			const event: IcsEvent = {
+				uid: read.uid,
+				summary: read.summary,
+				description: read.description,
+				series: toSeries(parsed),
+			};
+			result.push(event);
+			if (read.uid !== null) masters.set(read.uid, event);
+		} catch (error) {
+			report(error, read.uid);
 		}
-		if (read.cancelled) continue;
-		const series = toSeries(read);
-		const parsed: IcsEvent = {
-			uid: read.uid,
-			summary: read.summary,
-			description: read.description,
-			series,
-		};
-		result.push(parsed);
-		if (read.uid !== null) masters.set(read.uid, parsed);
 	}
 	for (const edit of edits) {
-		const master = edit.uid === null ? undefined : masters.get(edit.uid);
+		const { uid } = edit.read;
+		// The edits of a cancelled event go with it.
+		if (uid !== null && cancelledUids.has(uid)) continue;
+		const master = uid === null ? undefined : masters.get(uid);
 		if (!master) {
-			if (!edit.cancelled)
+			// It has a day of its own, so it reads as one.
+			if (!edit.read.cancelled)
 				result.push({
-					uid: edit.uid,
-					summary: edit.summary,
-					description: edit.description,
+					uid,
+					summary: edit.read.summary,
+					description: edit.read.description,
 					series: toSeries(edit),
 				});
 			continue;
 		}
-		const exception: Exception<string> = edit.cancelled
+		const exception: Exception<string> = edit.read.cancelled
 			? { date: edit.recurrenceId, cancelled: true }
 			: { date: edit.recurrenceId };
 		if (
-			!edit.cancelled &&
+			!edit.read.cancelled &&
 			edit.start !== null &&
 			edit.start !== edit.recurrenceId
 		)
@@ -398,16 +559,15 @@ export function parseICS(text: string): IcsEvent[] {
 	}
 	return result;
 
-	function toSeries(read: Read): Series<string> {
+	function toSeries(parsed: Parsed): Series<string> {
+		const { uid } = parsed.read;
 		const start =
-			read.start ??
-			read.recurrenceId ??
-			fail(
-				`An event without DTSTART${read.uid === null ? "" : ` (${read.uid})`}`,
-			);
+			parsed.start ??
+			parsed.recurrenceId ??
+			fail(`An event without DTSTART${uid === null ? "" : ` (${uid})`}`);
 		const series: Series<string> = { start };
-		if (read.rule) series.rule = read.rule;
-		const cancelled = [...new Set(read.cancelledDates)].sort();
+		if (parsed.rule) series.rule = parsed.rule;
+		const cancelled = [...new Set(parsed.cancelledDates)].sort();
 		if (cancelled.length)
 			series.exceptions = cancelled.map((date) => ({ date, cancelled: true }));
 		return series;
