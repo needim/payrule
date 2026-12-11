@@ -48,7 +48,7 @@ const addDays = (iso: string, days: number) => {
  * that part of the policy, so the story can't drift from what the engine does.
  */
 export function derive(
-	row: Row,
+	row: Pick<Row, "original" | "occurrence">,
 	state: PlaygroundState,
 	engine: Engine<string>,
 	calendar: { weekendDays: number[]; useHolidays: boolean },
@@ -71,7 +71,6 @@ export function derive(
 			rule = change.rule;
 			start = change.start ?? change.from;
 			ruleFrom = change.from;
-			shift = 0;
 		}
 		if (change.payment !== undefined) payment = change.payment;
 		if (change.shift != null) {
@@ -84,7 +83,6 @@ export function derive(
 		date: row.original,
 		why: `${describe(start, rule).split(", from")[0]}${ruleFrom ? `, from ${formatDate(ruleFrom)} on` : ""}`,
 	});
-	if (!occurrence) return steps;
 
 	const exception = series.exceptions?.find((e) => e.date === row.original);
 	if (shift !== 0 && shiftFrom) {

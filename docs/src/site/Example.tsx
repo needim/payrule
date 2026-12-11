@@ -9,6 +9,7 @@ import { formatDate } from "../schedule";
 import { MARK_LABEL, rowMarks } from "../marks";
 import {
 	buildRows,
+	ledgerRow,
 	formatIndex,
 	indexWidth,
 	type Row,
@@ -65,11 +66,12 @@ function CalendarUsed({
 		date.setUTCDate(date.getUTCDate() + days);
 		return date.toISOString().slice(0, 10);
 	};
-	const from = shift(sorted[0] ?? "", -10);
-	const to = shift(sorted.at(-1) ?? "", 10);
-	const near = holidays
-		? TR_HOLIDAYS.filter((h) => h.date >= from && h.date <= to)
-		: [];
+	const from = sorted[0] && shift(sorted[0], -10);
+	const to = sorted.length && shift(sorted[sorted.length - 1], 10);
+	const near =
+		holidays && from && to
+			? TR_HOLIDAYS.filter((h) => h.date >= from && h.date <= to)
+			: [];
 	const off = weekendDays.map((d) => WEEKDAY_NAMES[d - 1]).join(" and ");
 	return (
 		<details className="example-calendar">
@@ -242,12 +244,12 @@ export function Example({
 				<tbody>
 					{result.rows.map((row) => {
 						const o = row.occurrence;
-						if (!o)
+						if (o.cancelled)
 							return (
 								<tr key={row.original} className="cancelled">
 									{number(row)}
 									<td>
-										<s>{day(row.original)}</s>
+										<s>{day(o.date)}</s>
 									</td>
 									{withDue && <td>cancelled</td>}
 									{amountCell(row)}
@@ -371,20 +373,29 @@ export function Household({
 						const exceptionOf = new Map(
 							(record.series.exceptions ?? []).map((e) => [e.date, e]),
 						);
-						return buildRows(state, engine.compile(record.series), 400)
-							.rows.map((row) => ({
+						const compiled = engine.compile(record.series);
+						return compiled
+							.between(from, to, { by: "dueDate", includeCancelled: true })
+							.map((o) =>
+								ledgerRow(
+									state,
+									o,
+
+									compiled.previousOriginal(o.originalDate),
+								),
+							)
+							.map((row) => ({
 								row,
 								state,
 								record,
-								paid: row.occurrence?.dueDate ?? row.original,
+								paid: row.occurrence.dueDate,
 								marks: rowMarks(row, exceptionOf.get(row.original)),
 								amountSet:
 									exceptionOf.get(row.original)?.patch?.amount !== undefined ||
 									row.changeStarts.some(
 										({ change }) => change.patch?.amount !== undefined,
 									),
-							}))
-							.filter((line) => line.paid >= from && line.paid <= to);
+							}));
 					}),
 			};
 		} catch (error) {
@@ -398,7 +409,13 @@ export function Household({
 		return <p className="example-error">Throws: {result.error}</p>;
 	const lines = [...result.lines].sort((a, b) => a.paid.localeCompare(b.paid));
 	const total = lines.reduce(
-		(sum, { row }) => sum + (row.occurrence ? row.data.amount : 0),
+		(sum, { row }) =>
+			sum +
+			(row.cancelled
+				? 0
+				: row.data.type === "expense"
+					? -row.data.amount
+					: row.data.amount),
 		0,
 	);
 	const day = (iso: string) => {
@@ -440,7 +457,6 @@ export function Household({
 				</thead>
 				<tbody>
 					{lines.map(({ row, state, record, paid, marks, amountSet }) => {
-						const o = row.occurrence;
 						const key = `${record.name}-${row.original}`;
 						const who = (
 							<td>
@@ -469,11 +485,11 @@ export function Household({
 								</span>
 							</td>
 						);
-						if (!o)
+						if (row.cancelled)
 							return (
 								<tr key={key} className="cancelled">
 									<td>
-										<s>{day(row.original)}</s>
+										<s>{day(paid)}</s>
 									</td>
 									{who}
 									<td className="example-amount">—</td>
@@ -535,7 +551,10 @@ export function Household({
 				<tfoot>
 					<tr>
 						<td colSpan={2}>{who === "all" ? "Total" : `Total · ${who}`}</td>
-						<td className="example-amount">+{amountText(total)}</td>
+						<td className="example-amount">
+							{total < 0 ? "−" : "+"}
+							{amountText(Math.abs(total))}
+						</td>
 					</tr>
 				</tfoot>
 			</table>
@@ -566,7 +585,10 @@ export function Household({
  * following" change up to it that set one, and its own exception, with the patch's note as the
  * reason.
  */
-function amountSteps(record: HouseholdRecord, row: Row): Derivation[] {
+function amountSteps(
+	record: HouseholdRecord,
+	row: Pick<Row, "original">,
+): Derivation[] {
 	const because = (patch: Patch) => (patch.note ? ` · ${patch.note}` : "");
 	const steps: Derivation[] = [
 		{

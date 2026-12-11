@@ -94,7 +94,7 @@ export interface Row {
 	/** Position among the rule's dates, counting deleted ones. */
 	n: number;
 	original: string;
-	occurrence?: Occurrence<string, Patch>;
+	occurrence: Occurrence<string, Patch>;
 	cancelled: boolean;
 	/** Data after patches. */
 	data: PlaygroundState["data"];
@@ -130,54 +130,56 @@ export function buildRows(
 	compiled: CompiledSeries<string, Patch>,
 	limit: number,
 ) {
-	const originals: string[] = [];
+	const rows: Row[] = [];
 	for (const original of compiled.originals()) {
-		originals.push(original);
-		if (originals.length > limit) break;
+		if (rows.length >= limit) return { rows, hasMore: true };
+		const occurrence = compiled.occurrence(original);
+		if (occurrence)
+			rows.push({
+				n: rows.length + 1,
+				...ledgerRow(state, occurrence, rows.at(-1)?.original),
+			});
 	}
-	const hasMore = originals.length > limit;
-	originals.length = Math.min(originals.length, limit);
+	return { rows, hasMore: false };
+}
 
+export function ledgerRow(
+	state: PlaygroundState,
+	occurrence: Occurrence<string, Patch>,
+	previous: string | null | undefined,
+): Omit<Row, "n"> {
+	const original = occurrence.originalDate;
 	const changes = state.series.changes ?? [];
-
-	const rows: Row[] = originals.map((original, k) => {
-		// Each by its own key, however far a shift or a move took it. A cancelled one keeps its
-		// date and data, which the row shows struck through; `cancelled` says it is.
-		const occurrence = compiled.occurrence(original) ?? undefined;
-		const data = {
-			...state.data,
-			...occurrence?.patch,
-		} as PlaygroundState["data"];
-		const changed = PATCH_KEYS.filter(
-			(key) =>
-				occurrence?.patch &&
-				key in occurrence.patch &&
-				occurrence.patch[key] !== state.data[key],
-		);
-		let segment = -1;
-		changes.forEach((c, i) => {
-			if (c.from <= original) segment = i;
-		});
-		const previous = originals[k - 1];
-		const changeStarts = changes
-			.map((change, index) => ({ change, index, empty: index !== segment }))
-			.filter(
-				({ change }) =>
-					change.from <= original &&
-					(previous === undefined || change.from > previous),
-			);
-		return {
-			n: k + 1,
-			original,
-			occurrence,
-			cancelled: occurrence?.cancelled ?? false,
-			data,
-			changed,
-			changeStarts,
-			segment,
-		};
+	const data = {
+		...state.data,
+		...occurrence.patch,
+	} as PlaygroundState["data"];
+	const changed = PATCH_KEYS.filter(
+		(key) =>
+			occurrence.patch &&
+			key in occurrence.patch &&
+			occurrence.patch[key] !== state.data[key],
+	);
+	let segment = -1;
+	changes.forEach((c, i) => {
+		if (c.from <= original) segment = i;
 	});
-	return { rows, hasMore };
+
+	const changeStarts = changes
+		.map((change, index) => ({ change, index, empty: index !== segment }))
+		.filter(
+			({ change }) =>
+				change.from <= original && (previous == null || change.from > previous),
+		);
+	return {
+		original,
+		occurrence,
+		cancelled: occurrence.cancelled,
+		data,
+		changed,
+		changeStarts,
+		segment,
+	};
 }
 
 export const formatMoney = (amount: number) =>
