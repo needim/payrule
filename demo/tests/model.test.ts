@@ -276,6 +276,71 @@ describe("saving the form", () => {
 		expect(preview).toEqual({ changed: 12, added: 0, removed: 0 });
 	});
 
+	test("a new schedule carries an edit to the payment that took its place", () => {
+		const start = "2026-12-01";
+		const bill: Draft = { ...rent, start: "2026-08-12" };
+		// December's is paid; the 12th then becomes the first business day, earlier in the
+		// month: it is December's that stays paid, not January's.
+		const paid = markPaid(engine, createEntry("a", bill), "2026-12-12", true);
+		const earlier = updateEntry(
+			engine,
+			paid,
+			{
+				...draftOf(engine, paid, start),
+				plan: { repeat: "firstBusinessDay", roll: "none", count: null },
+			},
+			start,
+		);
+		expect(dates(earlier, "2026-12")).toEqual([
+			["2026-12-01", "2026-12-01", 1000, "paid"],
+		]);
+		expect(dates(earlier, "2027-01").map((row) => row[3])).toEqual([
+			"upcoming",
+		]);
+		// And later in the month: the 12th becomes the last day.
+		const later = updateEntry(
+			engine,
+			paid,
+			{
+				...draftOf(engine, paid, start),
+				plan: { repeat: "monthEnd", roll: "none", count: null },
+			},
+			start,
+		);
+		expect(dates(later, "2026-12")).toEqual([
+			["2026-12-31", "2026-12-31", 1000, "paid"],
+		]);
+		expect(engine.compile(later.series).orphans()).toEqual([]);
+	});
+
+	test("a new amount with a new schedule replaces one payment's own amount", () => {
+		const start = "2026-12-01";
+		const bill: Draft = { ...rent, start: "2026-08-12" };
+		const entry = changeAmount(
+			engine,
+			createEntry("a", bill),
+			"2026-12-12",
+			120,
+			"one",
+		);
+		const next = updateEntry(
+			engine,
+			entry,
+			{
+				...draftOf(engine, entry, start),
+				amount: 150,
+				plan: { repeat: "monthEnd", roll: "none", count: null },
+			},
+			start,
+		);
+		expect(dates(next, "2026-12").map((row) => [row[0], row[2]])).toEqual([
+			["2026-12-31", 150],
+		]);
+		expect(dates(next, "2027-01").map((row) => [row[0], row[2]])).toEqual([
+			["2027-01-31", 150],
+		]);
+	});
+
 	test("a one-off keeps its edits when its day changes", () => {
 		const once: Draft = {
 			...rent,

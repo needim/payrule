@@ -518,11 +518,26 @@ export const resetOccurrence = (
 		}),
 	);
 
-/** Moves edits a new schedule left without a date onto the occurrence that took their place. */
-function carryOrphans(engine: Engine<string>, series: EntrySeries) {
+/**
+ * Moves edits a new schedule left without a date onto the occurrence that took their place:
+ * the one `diff` pairs the old occurrence with ("the 12th became the 1st" is the same
+ * month's payment, earlier), or else the next one.
+ */
+function carryOrphans(
+	engine: Engine<string>,
+	old: EntrySeries,
+	series: EntrySeries,
+) {
+	const before = engine.compile(old);
 	let result = series;
 	for (const orphan of engine.compile(series).orphans()) {
-		const target = orphan.after ?? orphan.before;
+		const was = before.occurrence(orphan.date);
+		const pair =
+			was &&
+			engine
+				.diff(old, series, was.date, was.date)
+				.changed.find((c) => c.before.originalDate === orphan.date);
+		const target = pair?.after.originalDate ?? orphan.after ?? orphan.before;
 		if (target)
 			result = engine.moveException(result, orphan.date, target, {
 				onCollision: "merge",
@@ -579,17 +594,21 @@ export function updateEntry(
 	};
 	const rule = planRule({ ...plan, count: null });
 	if (plan.repeat !== entry.plan.repeat && rule) {
-		const before = series.changes ?? [];
-		series = engine.rescheduleFrom(series, from, rule);
+		const old = series;
+		const before = old.changes ?? [];
+		series = engine.rescheduleFrom(old, from, rule);
 		// The change can start earlier than the occurrence did: the 15th becoming the 5th.
 		at = (series.changes ?? []).find((c) => !before.includes(c))?.from ?? from;
-		series = carryOrphans(engine, series);
+		series = carryOrphans(engine, old, series);
 	}
 	if (plan.repeat !== entry.plan.repeat || plan.roll !== entry.plan.roll)
 		series = engine.editFollowing(series, at, { payment: planPayment(plan) });
 	if (draft.amount !== amountOn(engine, entry, from)) {
-		if (series.exceptions?.some((e) => e.date === at))
-			series = engine.editOccurrence(series, at, { unset: ["amount"] });
+		// The first payment's own amount would hide the new one: on a new schedule that is
+		// the first occurrence from the change on, where its edits were carried.
+		const first = engine.compile(series).nextOriginal(at, { inclusive: true });
+		if (first !== null && series.exceptions?.some((e) => e.date === first))
+			series = engine.editOccurrence(series, first, { unset: ["amount"] });
 		series = engine.editFollowing(series, at, {
 			patch: { amount: draft.amount },
 		});
