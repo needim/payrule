@@ -1,5 +1,6 @@
-import type { Engine } from "../../src";
+import { type Engine, formatICS } from "../../src";
 import type { PlaygroundSeries, PlaygroundState } from "./model";
+import { formatMoney } from "./support";
 
 /**
  * What the export needs: the series, the calendar, and a range with what `between` returned for it,
@@ -157,4 +158,34 @@ export function exportInput(
 			dueDate: o.dueDate,
 		})),
 	};
+}
+
+/**
+ * The entry's next twelve months from `today` as an iCalendar file: one event per occurrence on
+ * its due date, cancelled ones included so a calendar that had them removes them.
+ */
+export function exportICS(
+	engine: Engine<string>,
+	state: PlaygroundState,
+	today: string,
+): string {
+	const end = new Date(`${today}T00:00:00Z`);
+	end.setUTCFullYear(end.getUTCFullYear() + 1);
+	end.setUTCDate(end.getUTCDate() - 1);
+	const occurrences = engine.between(
+		[{ key: "playground", series: state.series }],
+		today,
+		end.toISOString().slice(0, 10),
+		{ by: "dueDate", includeCancelled: true },
+	);
+	return formatICS(occurrences, {
+		summary: (o) => {
+			const data = { ...state.data, ...o.patch };
+			return `${data.name} · ${formatMoney(data.amount)}${data.paid ? " (paid)" : ""}`;
+		},
+		description: (o) => ({ ...state.data, ...o.patch }).note,
+		stamp: today,
+		domain: "payrule.ned.im",
+		name: `PayRule: ${state.data.name}`,
+	});
 }
