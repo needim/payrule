@@ -302,21 +302,26 @@ const QUIET_DAYS = 146_097;
 export const MAX_SEARCH_DAYS: number = 366 * 1000;
 
 /** Internal query by epoch days, used by the engine to merge series without re-reading dates. */
-export const COLLECT: unique symbol = Symbol("payrule.collect");
+export const DAYS: unique symbol = Symbol("payrule.days");
 
-export type Collected<D, P> = {
+export interface Found<P> {
 	day: EpochDay;
 	original: EpochDay;
-	occurrence: Occurrence<D, P>;
-};
+	segment: Segment<P>;
+}
 
 export interface InternalSeries<D, P> extends CompiledSeries<D, P> {
-	[COLLECT](
-		lo: EpochDay,
-		hi: EpochDay,
-		byDue: boolean,
-		includeCancelled: boolean,
-	): Collected<D, P>[];
+	[DAYS]: {
+		collect(
+			lo: EpochDay,
+			hi: EpochDay,
+			byDue: boolean,
+			includeCancelled: boolean,
+		): Found<P>[];
+		build(hit: Found<P>): Occurrence<D, P>;
+		at(original: EpochDay): Found<P> | null;
+		originals(from?: EpochDay): Generator<EpochDay>;
+	};
 }
 
 export function compileSeries<D, P>(
@@ -324,7 +329,7 @@ export function compileSeries<D, P>(
 	adapter: DateAdapter<D>,
 	calendars: ReadonlyMap<string, BusinessCalendar>,
 	writeDate?: (day: EpochDay) => D,
-): CompiledSeries<D, P> {
+): InternalSeries<D, P> {
 	const fail = (message: string): never => {
 		throw new PayruleError(message);
 	};
@@ -645,13 +650,6 @@ export function compileSeries<D, P>(
 		};
 	};
 
-	/** An occurrence a query found, by its days: built into an `Occurrence` only if it is kept. */
-	interface Found {
-		day: EpochDay;
-		original: EpochDay;
-		segment: Segment<P>;
-	}
-
 	/** The occurrences exceptions place, sorted by the day they match on: found once per kind. */
 	const placedIndexes = new Map<
 		boolean,
@@ -680,8 +678,8 @@ export function compileSeries<D, P>(
 		hi: EpochDay,
 		byDue: boolean,
 		includeCancelled = false,
-	): Found[] => {
-		const found: Found[] = [];
+	): Found<P>[] => {
+		const found: Found<P>[] = [];
 		const matchDay = (
 			date: EpochDay,
 			segment: Segment<P>,
@@ -700,7 +698,7 @@ export function compileSeries<D, P>(
 			// The dates whose match day can be in the range: by due date, found from the policy
 			// and the calendar themselves, however far a grace period or a roll reaches.
 			const window = byDue
-				? dueWindow(lo, hi, segment.policy, calendar)
+				? dueWindow(lo, hi, segment.policy)
 				: { first: lo, last: hi };
 			const first = window.first - segment.shift;
 			const last = window.last - segment.shift;
@@ -836,15 +834,28 @@ export function compileSeries<D, P>(
 			for (const day of segmentOriginals(segment, from, hi)) counted.push(day);
 	};
 
-	const build = (f: Found) => occurrenceOf(f.original, f.segment);
+	const build = (f: Found<P>) => occurrenceOf(f.original, f.segment);
+
+	function* originalDays(lo = start) {
+		for (const segment of segments) yield* segmentOriginals(segment, lo);
+	}
 
 	const compiled: InternalSeries<D, P> = {
-		[COLLECT]: (lo, hi, byDue, includeCancelled) =>
-			collect(lo, hi, byDue, includeCancelled).map((f) => ({
-				day: f.day,
-				original: f.original,
-				occurrence: build(f),
-			})),
+		[DAYS]: {
+			collect,
+			build,
+			originals: originalDays,
+			at(original) {
+				const segment = segmentAt(original);
+				return segment && isOriginalDay(original)
+					? {
+							original,
+							segment,
+							day: exceptions.get(original)?.moveTo ?? original + segment.shift,
+						}
+					: null;
+			},
+		},
 		between(from, to, options) {
 			const lo = read(from, "from");
 			const hi = read(to, "to");
@@ -886,7 +897,7 @@ export function compileSeries<D, P>(
 			if (!Number.isInteger(count) || count < 0)
 				fail(`count must be a non-negative integer, got ${String(count)}`);
 			const end = Math.min(lastPossibleDay(byDue), first + MAX_SEARCH_DAYS);
-			const found: Found[] = [];
+			const found: Found<P>[] = [];
 			for (
 				let span = 64, lo = first;
 				lo <= end && found.length < count;
@@ -922,10 +933,7 @@ export function compileSeries<D, P>(
 
 		*originals(from) {
 			const lo = from != null ? read(from, "from") : start;
-			for (const segment of segments) {
-				for (const original of segmentOriginals(segment, lo))
-					yield write(original);
-			}
+			for (const original of originalDays(lo)) yield write(original);
 		},
 
 		nextOriginal(date, options) {
@@ -959,7 +967,7 @@ export function compileSeries<D, P>(
 			if (segments.some((s) => s.rule && s.to === Number.POSITIVE_INFINITY))
 				return null;
 			// Every segment that gives dates ends, so this is the series' last day.
-			countTo(Math.max(...segments.map((s) => s.to)));
+			countTo(segments.reduce((last, s) => Math.max(last, s.to), start - 1));
 			return counted.length;
 		},
 

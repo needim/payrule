@@ -285,32 +285,25 @@ function step(
 }
 
 /**
- * The dates whose due date can fall in `[lo, hi]`, as a range that holds them all. A due date
- * never comes earlier for a later date, so the range is found by stepping away from each end,
- * twice as far each time, until the due date is outside: no assumption about how far a grace
- * period or a roll can reach on this calendar.
+ * An inverse bound using the same limits as a real roll. No synthetic date has its policy
+ * evaluated: a policy is only applied to an original that uses it, after checking exceptions.
  */
 export function dueWindow(
 	lo: EpochDay,
 	hi: EpochDay,
 	policy: PaymentPolicy,
-	calendar: BusinessCalendar,
 ): { first: EpochDay; last: EpochDay } {
-	// Calendar days without a roll: the due date is the date moved by the grace, exactly.
-	if (
-		(policy.roll ?? "none") === "none" &&
-		policy.graceUnit !== "businessDays"
-	) {
-		const grace = policy.grace ?? 0;
-		return { first: lo - grace, last: hi - grace };
-	}
-	let first = lo;
-	for (let span = 8; dueDay(first, policy, calendar) >= lo; span *= 2)
-		first = lo - span;
-	let last = hi;
-	for (let span = 8; dueDay(last, policy, calendar) <= hi; span *= 2)
-		last = hi + span;
-	return { first, last };
+	const grace = policy.grace ?? 0;
+	const roll = policy.roll ?? "none";
+	const maxGrace = grace * (policy.graceUnit === "businessDays" ? MAX_RUN : 1);
+	return {
+		first:
+			lo -
+			maxGrace -
+			(roll === "none" || roll === "preceding" ? 0 : MAX_RUN - 1),
+		last:
+			hi - grace + (roll === "none" || roll === "following" ? 0 : MAX_RUN - 1),
+	};
 }
 
 /** Whether two days are in the same month of the same year. */

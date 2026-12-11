@@ -22,7 +22,8 @@ import { validateHolidayRule } from "./holidays";
 import { type Rule, validateRule, weekStartOf } from "./rule";
 import { issueTexts, type SeriesIssue, seriesIssues } from "./validate";
 import {
-	COLLECT,
+	DAYS,
+	type Found,
 	type CompiledSeries,
 	compileSeries,
 	type InternalSeries,
@@ -580,8 +581,8 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 					lo,
 					Math.min(lo + span - 1, end),
 					upcomingOptions,
+					count - found.length,
 				)) {
-					if (found.length === count) break;
 					found.push(occurrence);
 				}
 			}
@@ -1001,7 +1002,7 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 				canonical(a.patch) === canonical(b.patch);
 			const first = day(from);
 			const last = day(to);
-			const inRange = (o: Any) => day(o.date) >= first && day(o.date) <= last;
+			const inRange = (o: Found<unknown>) => o.day >= first && o.day <= last;
 			// By original date: in the range on either side, the other looked up wherever it is.
 			// Whether an occurrence in the range has no counterpart by original date: only such
 			// a one can be removed, added, or in a pair with one that is.
@@ -1043,35 +1044,32 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 			// from its original date is in the range long before it), so every occurrence that
 			// could be in a pair here has been counted: a narrower range gives the same shift
 			// and the same pairs.
-			const date = (d: EpochDay) => adapter.fromParts(fromEpochDay(d));
 			const wide = MAX_SHIFT + 2 * PAIR_DAYS;
-			const lo = date(first - wide);
-			const hi = date(last + wide);
-			const lone = (side: typeof old, other: typeof old): Any[] =>
-				side
-					.between(lo, hi, all)
-					.filter((o) => !other.occurrence(o.originalDate));
+			const lone = (side: typeof old, other: typeof old) =>
+				side[DAYS]
+					.collect(first - wide, last + wide, false, true)
+					.filter((o) => !other[DAYS].at(o.original));
 			const gone = lone(old, now);
 			const come = lone(now, old);
-			const reach = Math.max(
-				...[...gone, ...come].map((o) => day(o.originalDate)),
-			);
-			const firstLone = (side: typeof old, other: typeof old): Any | null => {
-				for (const original of side.originals()) {
-					if (day(original) > reach) break;
-					if (!other.occurrence(original)) return side.occurrence(original);
+			let reach = Number.NEGATIVE_INFINITY;
+			for (const hits of [gone, come])
+				for (const hit of hits) reach = Math.max(reach, hit.original);
+			const firstLone = (side: typeof old, other: typeof old) => {
+				for (const original of side[DAYS].originals()) {
+					if (original > reach) break;
+					if (!other[DAYS].at(original)) return side[DAYS].at(original);
 				}
 				return null;
 			};
-			const period = (side: typeof old, o: Any) => {
-				const next = side.nextOriginal(o.originalDate);
-				return next === null ? 0 : day(next) - day(o.originalDate);
+			const period = (side: typeof old, o: Found<unknown>) => {
+				const next = side[DAYS].originals(o.original + 1).next();
+				return next.done ? 0 : next.value - o.original;
 			};
 			const firstGone = firstLone(old, now);
 			const firstCome = firstLone(now, old);
 			let shift = 0;
 			if (firstGone && firstCome) {
-				const moved = day(firstCome.date) - day(firstGone.date);
+				const moved = firstCome.day - firstGone.day;
 				const within = Math.min(
 					MAX_SHIFT + 1,
 					Math.max(
@@ -1085,8 +1083,8 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 			// Both lists are in date order. The nearest of `among` to a day, at most PAIR_DAYS
 			// away: its place in the list, or -1. Of two as near, the later one when `later`.
 			// The old ones where the shift puts them, to compare with the new ones' days.
-			const goneDays = gone.map((o) => day(o.date) + shift);
-			const comeDays = come.map((o) => day(o.date));
+			const goneDays = gone.map((o) => o.day + shift);
+			const comeDays = come.map((o) => o.day);
 			const nearest = (d: EpochDay, among: EpochDay[], later: boolean) => {
 				let lo = 0;
 				for (let hi = among.length; lo < hi;) {
@@ -1107,7 +1105,7 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 				while (among[k - 1] === found) k--;
 				return k;
 			};
-			const paired = new Set<Any>();
+			const paired = new Set<Found<unknown>>();
 			gone.forEach((o, k) => {
 				// A tie reads as a payment that moved later.
 				const at = nearest(goneDays[k] as EpochDay, comeDays, true);
@@ -1116,10 +1114,17 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 					return;
 				paired.add(o).add(match);
 				if (inRange(o) || inRange(match))
-					result.changed.push({ before: o, after: match });
+					result.changed.push({
+						before: old[DAYS].build(o),
+						after: now[DAYS].build(match),
+					});
 			});
-			result.removed = gone.filter((o) => inRange(o) && !paired.has(o));
-			result.added = come.filter((o) => inRange(o) && !paired.has(o));
+			result.removed = gone
+				.filter((o) => inRange(o) && !paired.has(o))
+				.map(old[DAYS].build);
+			result.added = come
+				.filter((o) => inRange(o) && !paired.has(o))
+				.map(now[DAYS].build);
 			return sorted();
 		},
 
@@ -1352,34 +1357,34 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 		lo: EpochDay,
 		hi: EpochDay,
 		options?: { by?: "date" | "dueDate"; includeCancelled?: boolean },
+		limit = Number.POSITIVE_INFINITY,
 	): (Occurrence<D, unknown> & { key: unknown })[] {
 		const result: {
 			day: EpochDay;
-			occurrence: Occurrence<D, unknown> & { key: unknown };
+			build: () => Occurrence<D, unknown>;
+			key: unknown;
 		}[] = [];
 		const byDue = options?.by === "dueDate";
 		for (const { key, series } of list) {
-			const collect = (series as Partial<InternalSeries<D, unknown>>)[COLLECT];
-			if (collect) {
-				for (const { day, occurrence } of collect(
-					lo,
-					hi,
-					byDue,
-					options?.includeCancelled ?? false,
-				))
-					result.push({ day, occurrence: Object.assign(occurrence, { key }) });
-				continue;
+			const days = (series as Partial<InternalSeries<D, unknown>>)[DAYS];
+			if (days) {
+				for (const hit of days
+					.collect(lo, hi, byDue, options?.includeCancelled ?? false)
+					.slice(0, limit))
+					result.push({ day: hit.day, build: () => days.build(hit), key });
+			} else {
+				for (const o of series.between(dateOf(lo), dateOf(hi), options))
+					result.push({
+						day: byDue ? toDay(o.dueDate, "dueDate") : toDay(o.date, "date"),
+						build: () => o,
+						key,
+					});
 			}
-			for (const occurrence of series.between(dateOf(lo), dateOf(hi), options))
-				result.push({
-					day: byDue
-						? toDay(occurrence.dueDate, "dueDate")
-						: toDay(occurrence.date, "date"),
-					occurrence: { ...occurrence, key },
-				});
 		}
-		// Stable: occurrences on the same day keep the order of the list.
-		return result.sort((a, b) => a.day - b.day).map((r) => r.occurrence);
+		return result
+			.sort((a, b) => a.day - b.day)
+			.slice(0, limit)
+			.map((r) => ({ ...r.build(), key: r.key }));
 	}
 
 	function dateOf(day: EpochDay): D {
