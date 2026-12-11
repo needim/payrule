@@ -211,10 +211,12 @@ export interface Engine<D> {
 	 *
 	 * - `changed`: the same occurrence in both, with another date, due date, patch or
 	 *   cancelled state. Occurrences are matched by original date; one whose original date is
-	 *   gone (a new schedule) is matched with the new one nearest to it, when it is that
-	 *   one's nearest too and they are at most 15 days apart, so "the 15th becomes the 5th"
-	 *   reads as moved payments, not as many removed and as many added. A pair is listed
-	 *   when either of its dates is in the range.
+	 *   gone (a new schedule) is matched with a new one, so "the 15th becomes the 5th"
+	 *   reads as moved payments, not as many removed and as many added. The first
+	 *   occurrence each version has alone gives how far the schedule moved (less than a
+	 *   period of either, and a year at most); an old occurrence moved that far and a new
+	 *   one are a pair when each is the other's nearest and they are at most 15 days
+	 *   apart. A pair is listed when either of its dates is in the range.
 	 * - `removed` and `added`: occurrences with no match. A narrower range gives the same
 	 *   answer for its days as a wider one.
 	 * - `orphans`: exceptions the edit leaves without a date (those `after` has and `before`
@@ -243,6 +245,9 @@ export interface Engine<D> {
 
 /** How far apart an occurrence of an old schedule and its counterpart in the new one may be. */
 const PAIR_DAYS = 15;
+
+/** The longest move of a whole schedule that still reads as a move: a yearly payment's month. */
+const MAX_SHIFT = 366;
 
 /** A value as text that is the same whatever order its fields were written in. */
 function canonical(value: unknown): string {
@@ -442,13 +447,43 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 				if (match) result.changed.push({ before: match, after: o });
 			}
 			// What has no counterpart: a new schedule gave the occurrences new original dates.
-			// An old one and a new one are a pair when each is the other's nearest, at most
-			// PAIR_DAYS apart. Both sides are read that far past the range twice over, which is
-			// everything a pair with one end in the range depends on: a narrower range gives
-			// the same pairs.
+			// The first occurrence each side has alone says which way the schedule moved and
+			// how far ("the 12th became the 31st": 19 days later), as long as that is less
+			// than a period of either schedule. An old one, moved that far, and a new one are
+			// a pair when each is the other's nearest, at most PAIR_DAYS apart. The first
+			// ones are looked for from the start of each series, so the shift doesn't depend
+			// on the range, and both sides are read as far past the range as a pair with one
+			// end in it can reach: a narrower range gives the same pairs.
+			const reach = last + MAX_SHIFT + 2 * PAIR_DAYS;
+			const firstLone = (side: typeof old, other: typeof old): Any | null => {
+				for (const original of side.originals()) {
+					if (day(original) > reach) break;
+					if (!other.occurrence(original)) return side.occurrence(original);
+				}
+				return null;
+			};
+			const period = (side: typeof old, o: Any) => {
+				const next = side.nextOriginal(o.originalDate);
+				return next === null ? 0 : day(next) - day(o.originalDate);
+			};
+			const firstGone = firstLone(old, now);
+			const firstCome = firstLone(now, old);
+			let shift = 0;
+			if (firstGone && firstCome) {
+				const moved = day(firstCome.date) - day(firstGone.date);
+				const within = Math.min(
+					MAX_SHIFT + 1,
+					Math.max(
+						PAIR_DAYS + 1,
+						period(old, firstGone),
+						period(now, firstCome),
+					),
+				);
+				if (Math.abs(moved) < within) shift = moved;
+			}
 			const date = (d: EpochDay) => adapter.fromParts(fromEpochDay(d));
-			const lo = date(first - 2 * PAIR_DAYS);
-			const hi = date(last + 2 * PAIR_DAYS);
+			const lo = date(first - 2 * PAIR_DAYS - Math.abs(shift));
+			const hi = date(last + 2 * PAIR_DAYS + Math.abs(shift));
 			const lone = (side: typeof old, other: typeof old): Any[] =>
 				side
 					.between(lo, hi, all)
@@ -457,7 +492,8 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 			const come = lone(now, old);
 			// Both lists are in date order. The nearest of `among` to a day, at most PAIR_DAYS
 			// away: its place in the list, or -1. Of two as near, the later one when `later`.
-			const goneDays = gone.map((o) => day(o.date));
+			// The old ones where the shift puts them, to compare with the new ones' days.
+			const goneDays = gone.map((o) => day(o.date) + shift);
 			const comeDays = come.map((o) => day(o.date));
 			const nearest = (d: EpochDay, among: EpochDay[], later: boolean) => {
 				let lo = 0;
@@ -481,7 +517,7 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 			};
 			const paired = new Set<Any>();
 			gone.forEach((o, k) => {
-				// A tie reads as a payment that moved later: the 15th becomes the 30th.
+				// A tie reads as a payment that moved later.
 				const at = nearest(goneDays[k] as EpochDay, comeDays, true);
 				const match = come[at];
 				if (!match || nearest(comeDays[at] as EpochDay, goneDays, false) !== k)
