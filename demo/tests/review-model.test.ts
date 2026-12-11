@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
+	cancelOccurrence,
+	restoreOccurrence,
 	changeAmount,
 	createEntry,
 	type Draft,
@@ -101,5 +103,85 @@ describe("one-off payment date", () => {
 				dueDate: "2026-01-10",
 			},
 		);
+	});
+});
+
+describe("installment history", () => {
+	const start = "2026-01-01";
+	const draft: Draft = {
+		...expense,
+		start,
+		amount: 100,
+		plan: { repeat: "weekly", count: 3, roll: "none" },
+	};
+	const dates = [start, "2026-02-01", "2026-03-01"];
+	it("moves each installment's edits to its own monthly payment", () => {
+		let e = createEntry("plan", draft);
+		e = changeAmount(engine, e, "2026-01-08", 160, "one");
+		e = changeAmount(engine, e, "2026-01-15", 180, "one");
+		e = markPaid(engine, e, "2026-01-15", true);
+		const saved = updateEntry(
+			engine,
+			e,
+			{ ...draft, plan: { ...draft.plan, repeat: "monthly" } },
+			start,
+		);
+		expect(
+			dates.map((d) => {
+				const row = rowOf(engine, saved, d, start);
+				return [row?.amount, row?.status];
+			}),
+		).toEqual([
+			[100, "today"],
+			[160, "upcoming"],
+			[180, "paid"],
+		]);
+	});
+	it("leaves a displaced exception unresolved if its replacement already has history", () => {
+		let e = changeAmount(
+			engine,
+			createEntry("plan", draft),
+			"2026-01-08",
+			160,
+			"one",
+		);
+		e = {
+			...e,
+			series: {
+				...e.series,
+				exceptions: [
+					...(e.series.exceptions ?? []),
+					{ date: "2026-02-01", patch: { paid: true } },
+				],
+			},
+		};
+		const saved = updateEntry(
+			engine,
+			e,
+			{ ...draft, plan: { ...draft.plan, repeat: "monthly" } },
+			start,
+		);
+		expect(
+			engine
+				.compile(saved.series)
+				.orphans()
+				.map((o) => o.date),
+		).toEqual(["2026-01-08"]);
+		expect(rowOf(engine, saved, "2026-02-01", start)).toMatchObject({
+			amount: 100,
+			status: "paid",
+		});
+	});
+	it("restores a cancelled payment with its paid amount and moved date", () => {
+		let e = changeAmount(engine, createEntry("plan", draft), start, 150, "one");
+		e = moveOccurrence(engine, e, start, "2026-01-07");
+		e = markPaid(engine, e, start, true);
+		e = cancelOccurrence(engine, e, start, "one");
+		const restored = restoreOccurrence(engine, e, start);
+		expect(rowOf(engine, restored, start, start)).toMatchObject({
+			amount: 150,
+			status: "paid",
+			occurrence: { date: "2026-01-07", cancelled: false },
+		});
 	});
 });

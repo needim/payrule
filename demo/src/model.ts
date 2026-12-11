@@ -516,6 +516,16 @@ export const cancelOccurrence = (
 			: engine.endBefore(entry.series, date),
 	);
 
+export const restoreOccurrence = (
+	engine: Engine<string>,
+	entry: Entry,
+	date: string,
+): Entry =>
+	withSeries(
+		entry,
+		engine.editOccurrence(entry.series, date, { cancelled: null }),
+	);
+
 /** Takes every edit off one occurrence: it is what the rule says again. */
 export const resetOccurrence = (
 	engine: Engine<string>,
@@ -532,30 +542,33 @@ export const resetOccurrence = (
 		}),
 	);
 
-/**
- * Moves edits a new schedule left without a date onto the occurrence that took their place:
- * the one `diff` pairs the old occurrence with ("the 12th became the 1st" is the same
- * month's payment, earlier), or else the next one.
- */
+/** Walk the edited stretches together. Each replacement can receive one payment's history. */
 function carryOrphans(
 	engine: Engine<string>,
 	old: EntrySeries,
 	series: EntrySeries,
+	from: string,
+	at: string,
 ) {
 	const before = engine.compile(old);
+	const after = engine.compile(series);
+	const orphans = after.orphans();
+	const last = orphans.at(-1);
+	if (!last) return series;
+	const displaced = new Set(orphans.map((o) => o.date));
+	const occupied = new Set(series.exceptions?.map((e) => e.date));
+	const replacements = after.originals(at);
 	let result = series;
-	for (const orphan of engine.compile(series).orphans()) {
-		const was = before.occurrence(orphan.date);
-		const pair =
-			was &&
-			engine
-				.diff(old, series, was.date, was.date)
-				.changed.find((c) => c.before.originalDate === orphan.date);
-		const target = pair?.after.originalDate ?? orphan.after ?? orphan.before;
-		if (target)
-			result = engine.moveException(result, orphan.date, target, {
-				onCollision: "merge",
-			});
+	for (const original of before.originals(from)) {
+		if (original > last.date) break;
+		const target = replacements.next();
+		if (target.done) break;
+		if (
+			displaced.has(original) &&
+			!occupied.has(target.value) &&
+			!before.isOriginal(target.value)
+		)
+			result = engine.moveException(result, original, target.value);
 	}
 	return result;
 }
@@ -626,7 +639,7 @@ export function updateEntry(
 		series = engine.rescheduleFrom(old, from, rule);
 		// The change can start earlier than the occurrence did: the 15th becoming the 5th.
 		at = (series.changes ?? []).find((c) => !before.includes(c))?.from ?? from;
-		series = carryOrphans(engine, old, series);
+		series = carryOrphans(engine, old, series, from, at);
 	}
 	if (plan.repeat !== entry.plan.repeat || plan.roll !== entry.plan.roll)
 		series = engine.editFollowing(series, at, { payment: planPayment(plan) });

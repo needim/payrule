@@ -55,6 +55,7 @@ import {
 	REPEATS,
 	type Repeat,
 	resetOccurrence,
+	restoreOccurrence,
 	type Roll,
 	rollApplies,
 	type Row,
@@ -456,7 +457,7 @@ function OccurrenceView({
 				{...(!paid && { "data-variant": "solid" })}
 				onClick={() =>
 					cancelled
-						? apply(resetOccurrence(engine, entry, date), t.restored)
+						? apply(restoreOccurrence(engine, entry, date), t.restored)
 						: apply(
 								markPaid(engine, entry, date, !paid),
 								paid ? t.markedUnpaid : t.markedPaid,
