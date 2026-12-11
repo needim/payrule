@@ -10,7 +10,8 @@ import {
 	type ShikiTransformer,
 } from "shiki";
 import { defineConfig, type Plugin } from "vite-plus";
-import { readApi } from "./scripts/api-model.ts";
+import { apiHighlight } from "./scripts/api-highlight.ts";
+import { readApi, type HighlightedEntry } from "./scripts/api-model.ts";
 
 const repo = new URL("..", import.meta.url).pathname.replace(/\/$/, "");
 
@@ -245,6 +246,7 @@ function api(): Plugin {
 				langs: ["ts"],
 			});
 			const api = readApi(new URL("..", import.meta.url).pathname);
+			const { transformer, popups } = apiHighlight();
 			// Every export in scope, above the cut: names in a signature, a member or an
 			// example resolve to the library's own declarations, with their docs on hover.
 			const imports = `import { ${api.map((e) => e.name).join(", ")} } from "payrule";`;
@@ -252,7 +254,8 @@ function api(): Plugin {
 				highlighter.codeToHtml(code, {
 					lang: "ts",
 					theme: "payrule",
-					transformers: [wrapLines],
+					mergeSameStyleTokens: true,
+					transformers: [wrapLines, transformer],
 				});
 			// Checked like the pages' examples: code that no longer compiles fails the build.
 			const checked = (code: string) => {
@@ -260,7 +263,8 @@ function api(): Plugin {
 					return highlighter.codeToHtml(code, {
 						lang: "ts",
 						theme: "payrule",
-						transformers: [twoslash(false), wrapLines],
+						mergeSameStyleTokens: true,
+						transformers: [twoslash(false), wrapLines, transformer],
 					});
 				} catch (error) {
 					const shown = code.split("// ---cut---\n").pop() ?? code;
@@ -292,24 +296,27 @@ function api(): Plugin {
 					),
 				};
 			};
-			const entries = api.map((entry) => {
+			const entries = api.map((entry): HighlightedEntry => {
 				// An interface is listed by its members; its head keeps the type parameters.
 				const head =
 					entry.signature.split("\n")[0]?.replace(/\s*\{$/, "") ?? "";
 				return {
-					...entry,
-					signatureHtml: entry.members.length
-						? ""
+					name: entry.name,
+					module: entry.module,
+					kind: entry.kind,
+					doc: entry.doc,
+					html: entry.members.length
+						? plain(head)
 						: declaration(entry.signature),
-					headHtml: plain(head),
 					examples: entry.examples.map(example),
 					members: entry.members.map((m) => ({
-						...m,
+						name: m.name,
+						doc: m.doc,
 						html: member(head, memberLine(m.name, m.optional, m.type)),
 					})),
 				};
 			});
-			return `export default ${JSON.stringify(entries)};`;
+			return `export const popups = ${JSON.stringify([...popups.keys()])};\nexport default ${JSON.stringify(entries)};`;
 		},
 	};
 }

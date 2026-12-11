@@ -1,26 +1,27 @@
 // The API reference: every export of payrule, read from the source at build time
 // (scripts/api-model.ts), grouped by the file that declares it.
-import raw from "virtual:payrule-api";
-import type { ApiEntry } from "../../scripts/api-model.ts";
-
+import entries, { popups } from "virtual:payrule-api";
 import { Fragment, type ReactNode } from "react";
 import { Layout } from "./Layout";
 import { apiPage } from "./pages";
 
-const entries = raw as (Omit<ApiEntry, "members" | "examples"> & {
-	signatureHtml: string;
-	headHtml: string;
-	examples: { title: string; html: string }[];
-	members: (ApiEntry["members"][number] & { html: string })[];
-})[];
+// Fill a hover before twoslash.ts reads it for positioning and links. A tap
+// or keyboard-generated click can be the first interaction with a name.
+function preparePopup({ target }: { target: EventTarget }) {
+	if (!(target instanceof Element)) return;
+	const name = target.closest<HTMLElement>("[data-api-popup]");
+	if (!name) return;
+	const html = popups[Number(name.dataset.apiPopup)];
+	if (html) {
+		name.insertAdjacentHTML("afterbegin", html);
+		delete name.dataset.apiPopup;
+	}
+}
 
 /** Code highlighted at build time by Shiki, from the library's own source. */
-function Code({ html, className }: { html: string; className?: string }) {
+function Code({ html }: { html: string }) {
 	return (
-		<div
-			className={className ? `code-block ${className}` : "code-block"}
-			dangerouslySetInnerHTML={{ __html: html }}
-		/>
+		<div className="code-block" dangerouslySetInnerHTML={{ __html: html }} />
 	);
 }
 
@@ -94,7 +95,11 @@ export default function ApiPage() {
 				const inModule = entries.filter((e) => e.module === module);
 				if (!inModule.length) return null;
 				return (
-					<section key={module}>
+					<section
+						key={module}
+						onPointerOverCapture={preparePopup}
+						onClickCapture={preparePopup}
+					>
 						<h2 id={module}>{title}</h2>
 						{inModule.map((entry) => (
 							<article key={entry.name} className="api-entry">
@@ -102,30 +107,23 @@ export default function ApiPage() {
 									<code>{entry.name}</code>
 									<span className="api-kind">{entry.kind}</span>
 								</h3>
-								{entry.members.length > 0 ? (
-									<>
-										<Code html={entry.headHtml} />
-										<Doc text={entry.doc} />
-										<dl className="api-members">
-											{entry.members.map((m) => (
-												<div
-													key={m.name}
-													id={`${entry.name}.${m.name}`}
-													className="api-member"
-												>
-													<dt>
-														<Code html={m.html} />
-													</dt>
-													{m.doc && <dd>{inline(m.doc)}</dd>}
-												</div>
-											))}
-										</dl>
-									</>
-								) : (
-									<>
-										<Code html={entry.signatureHtml} />
-										<Doc text={entry.doc} />
-									</>
+								<Code html={entry.html} />
+								<Doc text={entry.doc} />
+								{entry.members.length > 0 && (
+									<dl className="api-members">
+										{entry.members.map((m) => (
+											<div
+												key={m.name}
+												id={`${entry.name}.${m.name}`}
+												className="api-member"
+											>
+												<dt>
+													<Code html={m.html} />
+												</dt>
+												{m.doc && <dd>{inline(m.doc)}</dd>}
+											</div>
+										))}
+									</dl>
 								)}
 								{entry.examples.map((example, i) => (
 									<div key={i} className="api-example">

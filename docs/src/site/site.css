@@ -1337,6 +1337,30 @@ button.code-copy {
 
 /* --- API reference ------------------------------------------------------------------------ */
 
+/* Shiki colours shared by the signatures, examples and their hover popups. */
+.api-entry .twoslash-popup-code,
+.api-entry .twoslash-popup-example > .line {
+	color: var(--shiki-foreground);
+}
+.api-entry .sh-constant {
+	color: var(--shiki-token-constant);
+}
+.api-entry .sh-string {
+	color: var(--shiki-token-string-expression);
+}
+.api-entry .sh-comment {
+	color: var(--shiki-token-comment);
+}
+.api-entry .sh-keyword {
+	color: var(--shiki-token-keyword);
+}
+.api-entry .sh-function {
+	color: var(--shiki-token-function);
+}
+.api-entry .sh-punctuation {
+	color: var(--shiki-token-punctuation);
+}
+
 .api-entry {
 	margin-bottom: 36px;
 }
