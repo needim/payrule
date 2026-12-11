@@ -28,6 +28,27 @@ describe("materializing only the payments selected", () => {
 			s.occurrence("2024-01-01"),
 		]);
 	});
+	it("finds a payment whose original and exact due date both fall inside a long closure", () => {
+		const original = "2025-01-01";
+		const dueDate = "2025-01-06";
+		const closed = Array.from({ length: 397 }, (_, n) =>
+			iso(toEpochDay(2025, 1, 1) + n),
+		);
+		const s = createEngine({
+			calendars: { default: { holidays: closed } },
+		}).compile({
+			start: original,
+			rule: { freq: "daily", count: 1 },
+			payment: { roll: "modifiedFollowing" },
+			exceptions: [{ date: original, dueDate }],
+		});
+		const expected = s.occurrence(original);
+		const options = { by: "dueDate", inclusive: true } as const;
+		expect(s.next(dueDate, options)).toEqual(expected);
+		expect(s.previous(dueDate, options)).toEqual(expected);
+		expect(s.upcoming(dueDate, 1, options)).toEqual([expected]);
+		expect(s.bounds()).toEqual({ from: original, to: dueDate });
+	});
 	it("builds only the first of a hundred daily series", () => {
 		let built = 0;
 		const e = createEngine({

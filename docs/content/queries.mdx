@@ -108,6 +108,7 @@ series.occurrence("2026-03-15"); // by original date, cancelled or not
 
 - `next` and `previous` go by an occurrence's `date`, or by its `dueDate` with `by: "dueDate"`. Pass `inclusive: true` to count the date itself. They skip cancelled occurrences, which is why `previous("2026-04-10")` is February's and `upcoming` goes from February to April.
 - `upcoming` gives the next `count` occurrences on or after a date ("the next five payments"), by date or by due date, without guessing a range.
+- Exact due dates also take precedence in `next`, `previous`, `upcoming` and `bounds`. A long closure covering the payment's original date has no effect on its explicitly set due date.
 - `occurrence` looks one up by its **original date**, the key your exceptions use. It finds cancelled ones too, and gives `null` when the rule doesn't give that date.
 - `next`, `previous` and `occurrence` give `null` when there is nothing: past the end of the series, or more than 1,000 years on.
 

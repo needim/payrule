@@ -283,12 +283,16 @@ it("holiday ranges match walking originals on fresh and previously queried calen
 							},
 						},
 					});
+				const to = toIso(toDay(from) + 45);
 				const s: Series = {
 					...input,
 					until: "2028-12-31",
 					rule: { ...input.rule, byDayType: "businessDay", skip: "forward" },
+					exceptions: [
+						{ date: input.start, dueDate: from },
+						{ date: from, moveTo: to },
+					],
 				};
-				const to = toIso(toDay(from) + 45);
 				const key = byDue ? "dueDate" : "date";
 				const walk = make().compile(s);
 				const walked = Array.from(walk.originals(), (d) => {
@@ -296,13 +300,14 @@ it("holiday ranges match walking originals on fresh and previously queried calen
 					expect.assert(occurrence);
 					return occurrence;
 				});
-				const expected = walked
-					.filter((o) => o[key] >= from && o[key] <= to)
-					.sort(
-						(a, b) =>
-							a[key].localeCompare(b[key]) ||
-							a.originalDate.localeCompare(b.originalDate),
-					);
+				walked.sort(
+					(a, b) =>
+						a[key].localeCompare(b[key]) ||
+						a.originalDate.localeCompare(b.originalDate),
+				);
+				const expected = walked.filter((o) => o[key] >= from && o[key] <= to);
+				const next = walked.find((o) => o[key] >= from) ?? null;
+				const previous = walked.filter((o) => o[key] <= to).at(-1) ?? null;
 				for (const warmed of [false, true]) {
 					const engine = make();
 					if (warmed) {
@@ -311,9 +316,22 @@ it("holiday ranges match walking originals on fresh and previously queried calen
 							.compile({ start: date, payment: { roll: "following" } })
 							.occurrence(date);
 					}
-					expect(engine.compile(s).between(from, to, { by: key })).toEqual(
-						expected,
+					const compiled = engine.compile(s);
+					expect(compiled.between(from, to, { by: key })).toEqual(expected);
+					expect(compiled.next(from, { by: key, inclusive: true })).toEqual(
+						next,
 					);
+					expect(compiled.previous(to, { by: key, inclusive: true })).toEqual(
+						previous,
+					);
+					const bounds = compiled.bounds();
+					expect(
+						walked.every(
+							(o) =>
+								o[key] >= bounds.from &&
+								(bounds.to === null || o[key] <= bounds.to),
+						),
+					).toBe(true);
 				}
 			},
 		),

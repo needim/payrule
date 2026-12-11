@@ -678,6 +678,31 @@ export function compileSeries<D, P>(
 		return index;
 	};
 
+	/** Originals whose match day comes from the segment, without an exception placing them. */
+	function* ordinary(
+		segment: Segment<P>,
+		first: EpochDay,
+		last: EpochDay,
+		byDue: boolean,
+		includeCancelled: boolean,
+	) {
+		for (const original of segmentOriginals(
+			segment,
+			first - segment.shift,
+			last - segment.shift,
+		)) {
+			const e = exceptions.get(original);
+			if (
+				e &&
+				(e.moveTo !== null ||
+					(byDue && e.dueDate !== null) ||
+					(e.cancelled && !includeCancelled))
+			)
+				continue;
+			yield original;
+		}
+	}
+
 	/** Occurrences with the match day (date or due date) in `[lo, hi]`, sorted by it. */
 	const collect = (
 		lo: EpochDay,
@@ -686,33 +711,29 @@ export function compileSeries<D, P>(
 		includeCancelled = false,
 	): Found<P>[] => {
 		const found: Found<P>[] = [];
-		const left = (exception: CompiledException<P>) =>
-			exception.cancelled && !includeCancelled;
-		const placedByException = (exception: CompiledException<P>) =>
-			exception.moveTo !== null || (byDue && exception.dueDate !== null);
-
-		function* ordinary(segment: Segment<P>, first: EpochDay, last: EpochDay) {
-			for (const original of segmentOriginals(
-				segment,
-				first - segment.shift,
-				last - segment.shift,
-			)) {
-				const exception = exceptions.get(original);
-				if (!exception || !(left(exception) || placedByException(exception)))
-					yield original;
-			}
-		}
 		for (const segment of segments) {
 			const window = byDue
 				? dueWindow(lo, hi, segment.policy)
 				: { first: lo, last: hi };
-			let originals = ordinary(segment, window.first, window.last);
+			let originals = ordinary(
+				segment,
+				window.first,
+				window.last,
+				byDue,
+				includeCancelled,
+			);
 			// A long business-day grace can reach much farther than it usually does. Tighten
 			// the bound only if there is an ordinary payment whose policy actually applies.
 			if (window.last - window.first > hi - lo && segment.single === null) {
 				if (originals.next().done) continue;
 				const narrowed = dueWindow(lo, hi, segment.policy, calendar);
-				originals = ordinary(segment, narrowed.first, narrowed.last);
+				originals = ordinary(
+					segment,
+					narrowed.first,
+					narrowed.last,
+					byDue,
+					includeCancelled,
+				);
 			}
 			for (const original of originals) {
 				const date = original + segment.shift;
@@ -733,7 +754,7 @@ export function compileSeries<D, P>(
 		for (; k < index.length; k++) {
 			const { day, original, exception } = index[k] as (typeof index)[number];
 			if (day > hi) break;
-			if (left(exception)) continue;
+			if (exception.cancelled && !includeCancelled) continue;
 			// The rule gives the original (the index has only those), so it has a segment.
 			found.push({ day, original, segment: segmentAt(original) as Segment<P> });
 		}
@@ -756,8 +777,27 @@ export function compileSeries<D, P>(
 			: date;
 	};
 
-	// The span match days can be in. A due date is never earlier for a later date, so a
-	// segment's due dates lie between those of its first and last possible dates.
+	// Only an ordinary payment near a segment's edge can put a due date beyond that edge.
+	// Roll and grace preserve order. The closest such payment bounds every one farther in.
+	const dueBound = (segment: Segment<P>, edge: EpochDay, upper: boolean) => {
+		const offsets = dueWindow(0, 0, segment.policy);
+		const reach = upper ? -offsets.first : offsets.last;
+		for (let offset = 0, span = 32; offset < reach; offset += span, span *= 2) {
+			const far = Math.min(offset + span, reach) - 1;
+			const first = upper ? edge - far : edge + offset;
+			const last = upper ? edge - offset : edge + far;
+			let closest: EpochDay | undefined;
+			for (const original of ordinary(segment, first, last, true, true)) {
+				closest = original;
+				if (!upper) break;
+			}
+			if (closest !== undefined) {
+				const due = dueDay(closest + segment.shift, segment.policy, calendar);
+				return upper ? Math.max(edge, due) : Math.min(edge, due);
+			}
+		}
+		return edge;
+	};
 	const findLastPossibleDay = (byDue: boolean): EpochDay => {
 		let last = Number.NEGATIVE_INFINITY;
 		for (const segment of segments) {
@@ -767,9 +807,7 @@ export function compileSeries<D, P>(
 				Math.min(segment.to, segment.single ?? segment.to) + segment.shift;
 			last = Math.max(
 				last,
-				byDue && Number.isFinite(day)
-					? dueDay(day, segment.policy, calendar)
-					: day,
+				byDue && Number.isFinite(day) ? dueBound(segment, day, true) : day,
 			);
 		}
 		for (const [original, exception] of placing)
@@ -781,10 +819,7 @@ export function compileSeries<D, P>(
 		let first = Number.POSITIVE_INFINITY;
 		for (const segment of segments) {
 			const day = segment.from + Math.min(segment.shift, 0);
-			first = Math.min(
-				first,
-				byDue ? dueDay(day, segment.policy, calendar) : day,
-			);
+			first = Math.min(first, byDue ? dueBound(segment, day, false) : day);
 		}
 		for (const [original, exception] of placing)
 			first = Math.min(first, placedDay(original, exception, byDue) ?? first);
@@ -832,8 +867,7 @@ export function compileSeries<D, P>(
 	// Original days in order, counted as far as `ordinal` and `size` have needed.
 	const counted: EpochDay[] = [];
 	/**
-	 * Counts on to `hi`. A walk with an end runs to it, however long the rule goes without a
-	 * date (an endless one gives up after 400 quiet years, and would never reach `hi`).
+	 * Counts on to `hi`. A walk with an end runs to it, however long the rule goes without a date.
 	 */
 	const countTo = (hi: EpochDay) => {
 		const from = (counted.at(-1) ?? start - 1) + 1;
