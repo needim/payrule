@@ -172,6 +172,26 @@ describe("installment history", () => {
 			status: "paid",
 		});
 	});
+	it("keeps the second exception when a shorter schedule has only one replacement", () => {
+		const weekly: Draft = { ...draft, plan: { ...draft.plan, count: null } };
+		let e = createEntry("plan", weekly);
+		e = { ...e, series: { ...e.series, until: "2026-02-01" } };
+		e = changeAmount(engine, e, "2026-01-08", 160, "one");
+		e = changeAmount(engine, e, "2026-01-15", 180, "one");
+		const saved = updateEntry(
+			engine,
+			e,
+			{ ...weekly, plan: { ...weekly.plan, repeat: "monthly" } },
+			start,
+		);
+		expect(rowOf(engine, saved, "2026-02-01", start)?.amount).toBe(160);
+		expect(
+			engine
+				.compile(saved.series)
+				.orphans()
+				.map((o) => o.date),
+		).toEqual(["2026-01-15"]);
+	});
 	it("restores a cancelled payment with its paid amount and moved date", () => {
 		let e = changeAmount(engine, createEntry("plan", draft), start, 150, "one");
 		e = moveOccurrence(engine, e, start, "2026-01-07");
