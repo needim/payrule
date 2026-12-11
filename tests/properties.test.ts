@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vite-plus/test";
 import fc from "fast-check";
-import { createEngine, type Rule, type Series } from "../src";
+import { createEngine, type Exception, type Rule, type Series } from "../src";
+import { referenceDueDate } from "./corpus-reference";
 import { isoDateAdapter } from "../src/adapters";
 import { fromEpochDay, toEpochDay } from "../src/calendar";
 
@@ -85,11 +86,8 @@ const series = fc.record({
 	),
 });
 
-const engine = createEngine({
-	calendars: {
-		default: { holidays: ["2024-01-01", "2024-05-01", "2025-01-01"] },
-	},
-});
+const holidays = ["2024-01-01", "2024-05-01", "2025-01-01"];
+const engine = createEngine({ calendars: { default: { holidays } } });
 
 /** All occurrences from the series start, walked one by one, without any skipping ahead. */
 function naive(s: Series, until: string) {
@@ -149,7 +147,8 @@ describe("properties", { timeout: 30_000 }, () => {
 				isoDate(),
 				fc.array(
 					fc.record({
-						nth: fc.integer({ min: 0, max: 30 }),
+						nth: fc.nat(),
+						cancelled: fc.boolean(),
 						dueDate: fc.option(isoDate("2019-06-01", "2031-06-30"), {
 							nil: undefined,
 						}),
@@ -161,37 +160,42 @@ describe("properties", { timeout: 30_000 }, () => {
 				),
 				(s, a, b, edits) => {
 					const [from, to] = a <= b ? [a, b] : [b, a];
-					const originals: string[] = [];
-					for (const original of engine.compile(s).originals()) {
-						if (original > "2031-12-31" || originals.length > 30) break;
-						originals.push(original);
-					}
-					const exceptions = new Map<string, object>();
-					for (const { nth, dueDate, moveTo } of edits) {
-						const date = originals[nth];
+					// The latest query ends in 2030. Preceding can reach back
+					// at most 365 days, and every edited original is in this walk.
+					const until = "2031-12-31";
+					const originals = Array.from(
+						engine.compile({ ...s, until }).originals(),
+					);
+					const exceptions = new Map<string, Exception>();
+					for (const { nth, dueDate, moveTo, cancelled } of edits) {
+						if (originals.length === 0) break;
+						const date = originals[nth % originals.length];
 						if (date)
 							exceptions.set(date, {
 								date,
+								cancelled,
 								...(dueDate ? { dueDate } : {}),
 								...(moveTo ? { moveTo } : {}),
 							});
 					}
-					const compiled = engine.compile({
-						...s,
-						exceptions: [...exceptions.values()],
-					} as Series);
-					// Everything there can be: dates and due dates stay within a few years.
-					const expected = compiled
-						.between("2015-01-01", "2040-12-31")
+					const input: Series = { ...s, exceptions: [...exceptions.values()] };
+					const expected = naive(input, until)
 						.filter((o) => o.dueDate >= from && o.dueDate <= to)
 						.sort(
 							(x, y) =>
 								x.dueDate.localeCompare(y.dueDate) ||
 								x.originalDate.localeCompare(y.originalDate),
 						);
-					expect(compiled.between(from, to, { by: "dueDate" })).toEqual(
-						expected,
-					);
+					const compiled = engine.compile(input);
+					for (const includeCancelled of [false, true, false]) {
+						expect(
+							compiled.between(from, to, { by: "dueDate", includeCancelled }),
+						).toEqual(
+							includeCancelled
+								? expected
+								: expected.filter((o) => !o.cancelled),
+						);
+					}
 				},
 			),
 			{ numRuns: 400 },
@@ -205,7 +209,7 @@ describe("properties", { timeout: 30_000 }, () => {
 				const compiled = engine.compile({ ...s, until });
 				const next = compiled.next(date);
 				const from = toIso(toDay(date) + 1);
-				const window = compiled.between(from, until);
+				const window = naive(s, until).filter((o) => o.date >= from);
 				expect(next).toEqual(window[0] ?? null);
 				expect(compiled.upcoming(from, 5)).toEqual(window.slice(0, 5));
 			}),
@@ -230,23 +234,18 @@ describe("properties", { timeout: 30_000 }, () => {
 		);
 	});
 
-	it("due dates honor the roll convention", () => {
+	it("counts grace and rolls to the exact working day", () => {
 		fc.assert(
 			fc.property(series, (s) => {
-				const roll = s.payment?.roll;
-				return engine
-					.compile(s)
-					.between(s.start, "2026-12-31")
-					.every((o) => {
-						if (!roll) return true;
-						const weekday = new Date(`${o.dueDate}T00:00:00Z`).getUTCDay();
-						const holidays = ["2024-01-01", "2024-05-01", "2025-01-01"];
-						return (
-							weekday !== 0 && weekday !== 6 && !holidays.includes(o.dueDate)
-						);
-					});
+				const single = engine.compile({ start: s.start, payment: s.payment });
+				expect(single.occurrence(s.start)?.dueDate).toBe(
+					referenceDueDate(s.start, s.payment, holidays),
+				);
+				const occurrences = engine.compile(s).between(s.start, "2026-12-31");
+				for (const o of occurrences)
+					expect(o.dueDate).toBe(referenceDueDate(o.date, s.payment, holidays));
 			}),
-			{ numRuns: 200 },
+			{ numRuns: 400 },
 		);
 	});
 });

@@ -70,6 +70,13 @@ exports[`corpus > 31st, day after in short months 1`] = `
 2027-12-31 → 2027-12-31 due 2027-12-31"
 `;
 
+exports[`corpus > A move back to the original day overrides the shift 1`] = `
+"2026-01-15 → 2026-01-18 due 2026-01-18
+2026-02-15 → 2026-02-15 due 2026-02-15 moved {"paid":true}
+2026-03-15 → 2026-03-18 due 2026-03-18
+2026-04-15 → 2026-04-18 due 2026-04-18"
+`;
+
 exports[`corpus > Billing day shifted 1`] = `
 "2026-01-10 → 2026-01-10 due 2026-01-10 {"paid":true}
 2026-02-10 → 2026-02-10 due 2026-02-10 {"paid":true}
@@ -1095,6 +1102,14 @@ exports[`corpus > Business days, 3 business days grace 1`] = `
 2029-12-31 → 2029-12-31 due 2030-01-03"
 `;
 
+exports[`corpus > Calendar coverage ends before the roll, except for an exact due date 1`] = `
+"2026-12-30 → 2026-12-30 due 2026-12-30
+2026-12-31 → 2026-12-31 due 2027-01-01 provisional
+2027-01-01 → 2027-01-01 due 2027-01-01 provisional
+2027-01-03 → 2027-01-03 due 2027-01-04 provisional
+2027-01-02 → 2027-01-02 due 2027-01-05"
+`;
+
 exports[`corpus > Christmas and Boxing Day substitutes 1`] = `
 "2021-12-24 → 2021-12-24 due 2021-12-24
 2021-12-25 → 2021-12-25 due 2021-12-29
@@ -1332,6 +1347,43 @@ exports[`corpus > Every other Friday 1`] = `
 2029-12-21 → 2029-12-21 due 2029-12-21 {"amount":15500}"
 `;
 
+exports[`corpus > Fifth Friday only in months that have one 1`] = `
+"2026-01-30 → 2026-01-30 due 2026-01-30
+2026-05-29 → 2026-05-29 due 2026-05-29
+2026-07-31 → 2026-07-31 due 2026-07-31
+2026-10-30 → 2026-10-30 due 2026-10-30
+2027-01-29 → 2027-01-29 due 2027-01-29"
+`;
+
+exports[`corpus > First of the month paid in the previous month 1`] = `
+"2026-02-01 → 2026-02-01 due 2026-01-30
+2026-03-01 → 2026-03-01 due 2026-02-27"
+`;
+
+exports[`corpus > Forward spill and the first of the month count only once 1`] = `
+"2024-03-01 → 2024-03-01 due 2024-03-01
+2024-03-31 → 2024-03-31 due 2024-04-01
+2024-04-01 → 2024-04-01 due 2024-04-01
+2024-05-01 → 2024-05-01 due 2024-05-01
+2024-05-31 → 2024-05-31 due 2024-05-31"
+`;
+
+exports[`corpus > Friday and Saturday weekend with two working days of grace 1`] = `
+"2026-02-25 → 2026-02-25 due 2026-03-02
+2026-02-26 → 2026-02-26 due 2026-03-03
+2026-02-27 → 2026-02-27 due 2026-03-03
+2026-02-28 → 2026-02-28 due 2026-03-03
+2026-03-01 → 2026-03-01 due 2026-03-03
+2026-03-02 → 2026-03-02 due 2026-03-04
+2026-03-03 → 2026-03-03 due 2026-03-05"
+`;
+
+exports[`corpus > Future installments brought into a closed billing window 1`] = `
+"2027-05-10 → 2027-04-28 due 2026-01-02
+2027-06-10 → 2026-01-03 due 2026-01-03 moved
+2026-02-10 → 2026-01-29 due 2026-01-29"
+`;
+
 exports[`corpus > Insurance on 29 February 1`] = `
 "2024-02-29 → 2024-02-29 due 2024-02-29 {"paid":true}
 2025-02-28 → 2025-02-28 due 2025-02-28 {"paid":true}
@@ -1542,6 +1594,15 @@ exports[`corpus > Last day of the month, preceding 1`] = `
 2027-12-31 → 2027-12-31 due 2027-12-31"
 `;
 
+exports[`corpus > Later changes clear grace and accumulate installment data 1`] = `
+"2026-01-30 → 2026-01-30 due 2026-02-03 {"amount":150}
+2026-02-28 → 2026-02-28 due 2026-02-28 {"amount":150,"account":"household"}
+2026-03-30 → 2026-03-30 due 2026-03-30 {"amount":125,"account":"household","paid":true}
+2026-04-30 → 2026-04-30 due 2026-04-30 cancelled {"amount":180,"account":"household"}
+2026-05-30 → 2026-05-30 due 2026-05-30 {"amount":180,"account":"household"}
+2026-06-30 → 2026-06-30 due 2026-06-30 {"amount":180,"account":"household"}"
+`;
+
 exports[`corpus > Lessons until the end of term 1`] = `
 "2026-02-03 → 2026-02-03 due 2026-02-03 {"paid":true}
 2026-02-05 → 2026-02-05 due 2026-02-05 {"paid":true}
@@ -1601,6 +1662,21 @@ exports[`corpus > Lessons until the end of term 1`] = `
 2026-07-27 → 2026-07-27 due 2026-07-27 {"amount":750}
 2026-07-29 → 2026-07-29 due 2026-07-29 {"amount":750}
 2026-07-31 → 2026-07-31 due 2026-07-31 {"amount":750}"
+`;
+
+exports[`corpus > Modified preceding stays in the new month 1`] = `
+"2026-01-01 → 2026-01-01 due 2026-01-02
+2026-02-01 → 2026-02-01 due 2026-02-02
+2026-03-01 → 2026-03-01 due 2026-03-02
+2026-04-01 → 2026-04-01 due 2026-04-01
+2026-05-01 → 2026-05-01 due 2026-05-04
+2026-06-01 → 2026-06-01 due 2026-06-01"
+`;
+
+exports[`corpus > Month-end salary due after the weekend and a bank holiday 1`] = `
+"2026-01-31 → 2026-01-31 due 2026-02-03 {"paid":true,"amount":3000}
+2026-02-28 → 2026-02-28 due 2026-03-02
+2026-03-31 → 2026-03-31 due 2026-03-31"
 `;
 
 exports[`corpus > Paused membership 1`] = `
@@ -1829,6 +1905,14 @@ exports[`corpus > Salary 1`] = `
 2028-12-29 → 2028-12-29 due 2028-12-29 {"amount":27500}"
 `;
 
+exports[`corpus > Same-day payments ordered by original date including a cancellation 1`] = `
+"2026-01-29 → 2026-02-01 due 2026-02-02 moved
+2026-01-31 → 2026-01-31 due 2026-02-02 cancelled
+2026-02-01 → 2026-02-01 due 2026-02-02
+2026-02-02 → 2026-02-02 due 2026-02-02
+2026-02-05 → 2026-02-05 due 2026-02-02 {"amount":90}"
+`;
+
 exports[`corpus > Sunday-start fortnight across New Year 1`] = `
 "2025-12-28 → 2025-12-28 due 2025-12-28
 2025-12-30 → 2025-12-30 due 2025-12-30
@@ -1836,4 +1920,21 @@ exports[`corpus > Sunday-start fortnight across New Year 1`] = `
 2026-01-13 → 2026-01-13 due 2026-01-13
 2026-01-25 → 2026-01-25 due 2026-01-25
 2026-01-27 → 2026-01-27 due 2026-01-27"
+`;
+
+exports[`corpus > Two weekend holidays compete with a fixed holiday across New Year 1`] = `
+"2022-12-29 → 2022-12-29 due 2022-12-30
+2022-12-30 → 2022-12-30 due 2023-01-05
+2022-12-31 → 2022-12-31 due 2023-01-05
+2023-01-01 → 2023-01-01 due 2023-01-05
+2023-01-02 → 2023-01-02 due 2023-01-05
+2023-01-03 → 2023-01-03 due 2023-01-05
+2023-01-04 → 2023-01-04 due 2023-01-05"
+`;
+
+exports[`corpus > Weekly first position in a partial starting week 1`] = `
+"2024-08-05 → 2024-08-05 due 2024-08-05
+2024-08-12 → 2024-08-12 due 2024-08-12
+2024-08-19 → 2024-08-19 due 2024-08-19
+2024-08-26 → 2024-08-26 due 2024-08-26"
 `;

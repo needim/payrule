@@ -4,6 +4,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
 	createEngine,
 	type Exception,
+	type Occurrence,
 	type Series,
 	temporalAdapter,
 	utcDateAdapter,
@@ -291,22 +292,39 @@ const randomSeries: fc.Arbitrary<Series<string, Bill>> = fc.record({
 	),
 });
 // An empty patch is no patch: edits never store one, and neither does compact.
+const normalize = (o: Occurrence<string, Bill>) => ({
+	...o,
+	patch: o.patch && Object.keys(o.patch).length ? o.patch : undefined,
+});
+const until = "2028-02-28";
 const occurrences = (series: Series<string, Bill>) =>
 	engine
 		.compile(series)
-		.between("2025-12-01", "2028-02-28", { includeCancelled: true })
-		.map((o) => ({
-			...o,
-			patch: o.patch && Object.keys(o.patch).length ? o.patch : undefined,
-		}));
+		.between("2025-12-01", until, { includeCancelled: true })
+		.map(normalize);
+
+// Generated shifts are nonnegative and exceptions end in 2027. A later
+// original cannot move back into this window.
+function walk(series: Series<string, Bill>) {
+	const compiled = engine.compile({ ...series, until });
+	return Array.from(compiled.originals(), (original) => {
+		const o = compiled.occurrence(original);
+		expect.assert(o);
+		return normalize(o);
+	})
+		.filter((o) => o.date <= until)
+		.sort(
+			(a, b) =>
+				a.date.localeCompare(b.date) ||
+				a.originalDate.localeCompare(b.originalDate),
+		);
+}
 
 describe("merge and compact properties", { timeout: 30_000 }, () => {
 	it("compact keeps every occurrence", () => {
 		fc.assert(
 			fc.property(randomSeries, (series) => {
-				expect(occurrences(engine.compact(series))).toEqual(
-					occurrences(series),
-				);
+				expect(occurrences(engine.compact(series))).toEqual(walk(series));
 			}),
 			{ numRuns: 300 },
 		);
@@ -320,8 +338,9 @@ describe("merge and compact properties", { timeout: 30_000 }, () => {
 				const theirs = engine.merge(b, b, edited);
 				expect(mine.conflicts).toEqual([]);
 				expect(theirs.conflicts).toEqual([]);
-				expect(occurrences(mine.series)).toEqual(occurrences(edited));
-				expect(occurrences(theirs.series)).toEqual(occurrences(edited));
+				const expected = walk(edited);
+				expect(occurrences(mine.series)).toEqual(expected);
+				expect(occurrences(theirs.series)).toEqual(expected);
 			}),
 			{ numRuns: 200 },
 		);

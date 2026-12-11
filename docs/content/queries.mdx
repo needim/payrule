@@ -171,8 +171,8 @@ import { createEngine } from "payrule";
 const engine = createEngine();
 // ---cut---
 const loan = engine.compile({ start: "2026-01-15", rule: { freq: "monthly", count: 12 } });
-loan.ordinal("2026-05-15"); // 5
-loan.size(); // 12
+loan.ordinal("2026-05-15"); // => 5
+loan.size(); // => 12
 ```
 
 A compiled series remembers what it has counted: keep it while the series doesn't change, and numbering a list of payments costs one walk from the start.

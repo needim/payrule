@@ -105,6 +105,8 @@ const series: Series =
 	count={4}
 />
 
+Positions count the whole period, including days before the series starts. For example, if the series starts on Tuesday and takes the first of Monday and Thursday each week, Monday has already passed. The first payment falls on the following Monday.
+
 In yearly rules, `setPosScope: "month"` applies `bySetPos` to each month instead of the year.
 
 ## In words
@@ -115,13 +117,13 @@ In yearly rules, `setPosScope: "month"` applies `bySetPos` to each month instead
 import { describeRule } from "payrule";
 // ---cut---
 describeRule({ freq: "monthly", byDayType: "businessDay", bySetPos: [-1] });
-// "Monthly on the last business day"
+// => "Monthly on the last business day"
 
 describeRule({ freq: "monthly" }, { start: "2026-01-31" });
-// "Monthly on the 31st (or the month's last day)"
+// => "Monthly on the 31st (or the month's last day)"
 
 describeRule({ freq: "weekly", interval: 2, byWeekday: ["MO", "TH"], count: 10 });
-// "Every 2 weeks on Monday and Thursday, 10 times"
+// => "Every 2 weeks on Monday and Thursday, 10 times"
 ```
 
 The words are English unless a `locale` says otherwise. Turkish is built in as `trLocale`:
@@ -130,10 +132,10 @@ The words are English unless a `locale` says otherwise. Turkish is built in as `
 import { describeRule, trLocale } from "payrule";
 // ---cut---
 describeRule({ freq: "monthly", byDayType: "businessDay", bySetPos: [-1] }, { locale: trLocale });
-// "Her ayın son iş günü"
+// => "Her ayın son iş günü"
 
 describeRule({ freq: "weekly", interval: 2, byWeekday: ["MO", "TH"], count: 10 }, { locale: trLocale });
-// "2 haftada bir pazartesi ve perşembe günleri, 10 kez"
+// => "2 haftada bir pazartesi ve perşembe günleri, 10 kez"
 ```
 
 A weekly rule whose weeks start on another day says so, since that decides its dates: "Every 2 weeks on Tuesday and Sunday, weeks starting on Sunday".
@@ -210,13 +212,13 @@ const terse: RuleLocale = (parts) =>
     .join(" · ");
 
 describeRule({ freq: "monthly", byDayType: "businessDay", bySetPos: [-1] }, { locale: terse });
-// "1× monthly · last businessDay of period"
+// => "1× monthly · last businessDay of period"
 
 describeRule({ freq: "monthly" }, { start: "2026-01-31", locale: terse });
-// "1× monthly · day #31 · else lastDay"
+// => "1× monthly · day #31 · else lastDay"
 
 describeRule({ freq: "weekly", interval: 2, byWeekday: ["MO", "TH"], count: 10 }, { locale: terse });
-// "2× weekly · MO,TH · ×10"
+// => "2× weekly · MO,TH · ×10"
 ```
 
 For a real language, a few things the built-in ones learned:
@@ -275,10 +277,10 @@ A rule can be read from and written as iCalendar text, for imports from a calend
 import { formatRRule, parseRRule } from "payrule";
 // ---cut---
 parseRRule("FREQ=MONTHLY;INTERVAL=3;BYDAY=-1FR;UNTIL=20261231");
-// { freq: "monthly", interval: 3, byWeekday: ["-1FR"], until: "2026-12-31", skip: "omit" }
+// => { freq: "monthly", interval: 3, byWeekday: ["-1FR"], until: "2026-12-31", skip: "omit" }
 
 formatRRule({ freq: "monthly", byMonthDay: [31] });
-// "RSCALE=GREGORIAN;FREQ=MONTHLY;BYMONTHDAY=31;SKIP=BACKWARD"
+// => "RSCALE=GREGORIAN;FREQ=MONTHLY;BYMONTHDAY=31;SKIP=BACKWARD"
 ```
 
 Both keep the **meaning**, not just the fields, so a rule gives the same dates on both sides:

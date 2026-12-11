@@ -1,6 +1,6 @@
 // Model test (tear): random sequences of engine edits on one series. Each edit must touch
 // only what it says it touches, and the edited series must stay valid and self-consistent.
-// Run: npx tear test tests/edits.tear.ts --runs 300
+// Run: pnpm test:tear
 import {
 	assert,
 	choice,
@@ -86,7 +86,7 @@ interface App {
 const originals = (s: Series): string[] => {
 	const out: string[] = [];
 	for (const d of engine.compile(s).originals(FROM)) {
-		if (d > TO || out.length > 200) break;
+		if (d > TO) break;
 		out.push(d);
 	}
 	return out;
@@ -124,7 +124,8 @@ const app: Host<App, Act, Reply, Snap> = host<App, Act, Reply, Snap>({
 				};
 				return { ok: true, facts };
 			}
-			const before = a.series as Series;
+			const before = a.series;
+			if (!before) throw new Error("Expected a series before an edit");
 			const list = originals(before);
 			if (act.op === "adopt") {
 				const orphan = engine.compile(before).orphans()[0];
@@ -169,7 +170,10 @@ const app: Host<App, Act, Reply, Snap> = host<App, Act, Reply, Snap>({
 							`patch not applied on ${x}: ${JSON.stringify(o.patch)}`,
 						);
 					if (e.kind === "move")
-						fact(o.date === addDays(x, e.days), `move: ${x} at ${o.date}`);
+						fact(
+							o.moved && o.date === addDays(x, e.days),
+							`move: ${x} at ${o.date}`,
+						);
 					if (e.kind === "unmove")
 						fact(!o.moved, `unmove: ${x} still moved to ${o.date}`);
 					if (e.kind === "cancel")
@@ -203,10 +207,16 @@ const app: Host<App, Act, Reply, Snap> = host<App, Act, Reply, Snap>({
 					.map((c) => c.from)
 					.filter((f) => f > x)
 					.sort()[0];
-				for (const d of originals(after).filter(
-					(d) => d >= x && (!next || d < next),
-				)) {
+				for (const d of list.filter((d) => d >= x && (!next || d < next))) {
 					const o = c.occurrence(d);
+					if (act.shift !== null) {
+						const move = before.exceptions?.find((e) => e.date === d)?.moveTo;
+						const expected = move ?? addDays(d, act.shift);
+						fact(
+							o?.date === expected,
+							`shift: ${d} expected ${expected}, got ${o?.date}`,
+						);
+					}
 					fact(
 						o?.patch?.["amount"] === act.n,
 						`editFollowing ${x}: ${d} amount ${JSON.stringify(o?.patch)}`,
@@ -281,49 +291,43 @@ const app: Host<App, Act, Reply, Snap> = host<App, Act, Reply, Snap>({
 		const problems = engine.validate(s);
 		if (problems.length) return { ok: false, problems };
 		const c = engine.compile(s);
-		// between equals walking every original and keeping those dated in the range.
+		// Even the largest backwards move (-20 days) cannot bring a later
+		// original into this window. A carried override can come from farther
+		// away, so walk through all dates with stored exceptions too.
+		const walkThrough = (s.exceptions ?? []).reduce(
+			(end, e) => (e.date > end ? e.date : end),
+			addDays(TO, 20),
+		);
 		const walked: Occurrence[] = [];
-		let n = 0;
 		for (const d of c.originals()) {
-			if (++n > 400) break;
+			if (d > walkThrough) break;
 			const o = c.occurrence(d);
-			if (o && !o.cancelled && o.date >= FROM && o.date <= TO) walked.push(o);
+			if (!o) problems.push(`missing original ${d}`);
+			else if (!o.cancelled) walked.push(o);
 		}
-		const key = (o: Occurrence) => `${o.date}|${o.originalDate}`;
-		const got = c.between(FROM, TO).map(key).sort();
-		const want = walked.map(key).sort();
-		if (JSON.stringify(got) !== JSON.stringify(want))
-			problems.push(
-				`between ${JSON.stringify(got)} != walk ${JSON.stringify(want)}`,
-			);
-		// next agrees with between.
-		const first = c.between(FROM, TO)[0];
-		const nx = c.next(addDays(FROM, -1));
-		if (
-			first &&
-			nx &&
-			nx.date <= TO &&
-			key(nx) !== key(first) &&
-			nx.date !== first.date
-		)
-			problems.push(`next ${key(nx)} != first ${key(first)}`);
-		// next by due date agrees with between by due date.
-		const byDue = c.between(FROM, TO, { by: "dueDate" })[0];
-		const nd = c.next(addDays(FROM, -1), { by: "dueDate" });
-		if (byDue && (!nd || nd.dueDate !== byDue.dueDate))
-			problems.push(
-				`next by due ${nd?.dueDate} != between by due ${byDue.dueDate}`,
-			);
+		for (const by of ["date", "dueDate"] as const) {
+			const key = (o: Occurrence) => `${o[by]}|${o.originalDate}`;
+			const want = walked
+				.filter((o) => o[by] >= FROM && o[by] <= TO)
+				.map(key)
+				.sort();
+			const got = c.between(FROM, TO, { by }).map(key);
+			if (JSON.stringify(got) !== JSON.stringify(want))
+				problems.push(
+					`between by ${by} ${JSON.stringify(got)} != walk ${JSON.stringify(want)}`,
+				);
+			const next = c.next(FROM, { by, inclusive: true });
+			const previous = c.previous(TO, { by, inclusive: true });
+			const first = next && next[by] <= TO ? key(next) : undefined;
+			const last = previous && previous[by] >= FROM ? key(previous) : undefined;
+			if (first !== want[0])
+				problems.push(`next by ${by}: ${first} != ${want[0]}`);
+			if (last !== want.at(-1))
+				problems.push(`previous by ${by}: ${last} != ${want.at(-1)}`);
+		}
 		return { ok: problems.length === 0, problems };
 	},
 });
-
-// Errors an edit may legitimately raise (a rejected input), not bugs.
-const EXPECTED = [
-	/not an original date/,
-	/before the series start/,
-	/already has an exception/,
-];
 
 const model: Test<Act, { created: boolean }, { app: typeof app }> = test<
 	Act,
@@ -384,9 +388,10 @@ const model: Test<Act, { created: boolean }, { app: typeof app }> = test<
 	},
 	reply(_w, sent, reply) {
 		const r = reply as Reply;
+		// Every target was selected from originals. Adoption explicitly merges collisions.
 		if (!r.ok) {
 			assert(
-				EXPECTED.some((re) => re.test(r.error)),
+				false,
 				"edit-throws",
 				`${JSON.stringify(sent.action)} threw: ${r.error}`,
 			);

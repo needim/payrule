@@ -79,13 +79,21 @@ for (const { name } of [...facts.api.removed, ...facts.api.changed])
 			`\`${name}\` was removed or changed, and the notes don't mention it.`,
 		);
 
-if (
-	facts.behaviour.changed.length > 0 &&
-	!/^#+\s*Behaviou?r changes/im.test(notes)
-)
-	problems.push(
-		`Occurrences differ in ${facts.behaviour.changed.length} corpus series; the notes need a "Behaviour changes" section.`,
-	);
+if (facts.behaviour.changed.length > 0) {
+	let depth = 0;
+	const explained = notes.split(/\r?\n/).some((line) => {
+		const heading = /^(#{1,6})[ \t]+(.+)/.exec(line);
+		if (!heading) return depth > 0 && line.trim() !== "";
+		const level = heading[1]?.length ?? 0;
+		if (/^Behaviou?r changes$/i.test(heading[2]?.trim() ?? "")) depth = level;
+		else if (level <= depth) depth = 0;
+		return false;
+	});
+	if (!explained)
+		problems.push(
+			`Occurrences differ in ${facts.behaviour.changed.length} corpus series. Explain the differences in a "Behaviour changes" section.`,
+		);
+}
 
 // Code spans that look like names (`between`, `series.next()`, `PaymentPolicy`) must be names
 // one of the two builds declares.

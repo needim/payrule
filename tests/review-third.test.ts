@@ -213,7 +213,7 @@ describe("count with holidays that don't repeat", () => {
 			},
 		}).compile({ start: "2026-01-01", rule: yearly });
 		const found = series.between("2026-01-01", "3100-12-31");
-		expect(found.length).toBeLessThanOrEqual(1);
+		expect(found.map((o) => o.originalDate)).toEqual(["3001-01-01"]);
 		expect(found.map((o) => o.originalDate)).toEqual([...series.originals()]);
 	});
 });

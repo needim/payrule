@@ -241,6 +241,8 @@ interface Segment<P> {
 	/** Last original day (inclusive). */
 	to: EpochDay;
 	readonly rule: CompiledRule | null;
+	/** Segments that inherit the same rule also share its count. */
+	readonly ruleFrom: EpochDay;
 	/** Whether the rule picks business days, so its dates depend on the holidays. */
 	readonly businessDays: boolean;
 	/** Whether a day can spill into the next period (`skip: "forward"`). */
@@ -347,6 +349,7 @@ export interface InternalSeries<D, P> extends CompiledSeries<D, P> {
 		): Found<P>[];
 		build: (hit: Found<P>) => Occurrence<D, P>;
 		at(original: EpochDay): Found<P> | null;
+		continues(segment: Segment<unknown>, past: EpochDay): boolean;
 		originals(from?: EpochDay, to?: EpochDay): Generator<EpochDay>;
 	};
 }
@@ -440,6 +443,7 @@ export function compileSeries<D, P>(
 
 	const segments: Segment<P>[] = [];
 	let rule = series.rule ?? null;
+	let ruleFrom = start;
 	let anchor = start;
 	let shift = 0;
 	// Copies of everything kept: editing the input, or a patch an occurrence returned, can't
@@ -456,6 +460,7 @@ export function compileSeries<D, P>(
 			from,
 			to: Math.min(seriesUntil, ruleEnd(rule, field)),
 			rule: compiled,
+			ruleFrom,
 			businessDays: rule?.byDayType === "businessDay",
 			// A yearly period ends in December, which has all 31 days.
 			spills: rule?.freq === "monthly" && rule.skip === "forward",
@@ -474,6 +479,7 @@ export function compileSeries<D, P>(
 		if (change.rule !== undefined) {
 			checkRule(change.rule, `${field}.rule`);
 			rule = change.rule;
+			ruleFrom = from;
 			single = null;
 			anchor =
 				change.start != null ? read(change.start, `${field}.start`) : from;
@@ -936,6 +942,17 @@ export function compileSeries<D, P>(
 			collect,
 			build,
 			originals: originalDays,
+			continues(segment, past) {
+				// A data-only change can split a long interval. Count may also
+				// leave later segments empty once the last payment is reached.
+				return (
+					segment.rule !== null &&
+					segments.some(
+						(s) =>
+							s.ruleFrom === segment.ruleFrom && s.to > past && s.to >= s.from,
+					)
+				);
+			},
 			at(original) {
 				const segment = segmentAt(original);
 				return segment && isOriginalDay(original, segment)

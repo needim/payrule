@@ -12,6 +12,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import ts from "typescript";
 import { afterAll, describe, expect, it } from "vite-plus/test";
 import { createEngine } from "../src";
 
@@ -29,7 +30,12 @@ const blocks = readdirSync(content)
 			),
 		].map(([, code], k) => ({ name: `${file} #${k + 1}`, code: code ?? "" })),
 	)
-	.filter(({ code }) => !/^declare |\/\/ @filename/m.test(code));
+	.filter(({ code, name }) => {
+		if (!/^declare |\/\/ @filename/m.test(code)) return true;
+		if (code.includes("// =>"))
+			throw new Error(name + " has a result in a type-only block");
+		return false;
+	});
 
 const live = readdirSync(content)
 	.filter((file) => file.endsWith(".mdx"))
@@ -43,6 +49,46 @@ const live = readdirSync(content)
 			literal: literal ?? "",
 		})),
 	);
+
+// A trailing "// => value" is part of the example's contract. Assertions
+// are added only to the scratch file. Evaluate each example expression once.
+function withAssertions(code: string) {
+	const source = ts.createSourceFile(
+		"example.ts",
+		code,
+		ts.ScriptTarget.Latest,
+	);
+	let result = code;
+	let checked = 0;
+	for (const statement of [...source.statements].reverse()) {
+		const value = /^\s*\/\/ => (.+)/.exec(code.slice(statement.end))?.[1];
+		if (!value) continue;
+		const check = (expression: string) =>
+			`expectExample(${expression}).${value.startsWith("{") ? "toMatchObject" : "toEqual"}(${value});`;
+		const end = result.slice(statement.end);
+		if (ts.isExpressionStatement(statement)) {
+			result =
+				result.slice(0, statement.getStart(source)) +
+				check(statement.expression.getText(source)) +
+				end;
+		} else if (ts.isVariableStatement(statement)) {
+			const [declaration, extra] = statement.declarationList.declarations;
+			if (!declaration || extra || !ts.isIdentifier(declaration.name))
+				throw new Error("Expected one named result");
+			result =
+				result.slice(0, statement.end) +
+				"\n" +
+				check(declaration.name.text) +
+				end;
+		} else
+			throw new Error("Expected an expression or a declaration before // =>");
+		checked++;
+	}
+	expect(checked).toBe(code.match(/\/\/ =>/g)?.length ?? 0);
+	return checked
+		? 'import { expect as expectExample } from "vite-plus/test";\n' + result
+		: code;
+}
 
 describe("the docs' live examples compile", () => {
 	it("finds them", () => {
@@ -58,14 +104,17 @@ describe("the docs' live examples compile", () => {
 
 describe("the docs' examples run", () => {
 	it("finds them", () => {
-		expect(blocks.length).toBeGreaterThanOrEqual(15);
+		expect(blocks.length).toBeGreaterThanOrEqual(26);
+		expect(
+			blocks.flatMap(({ code }) => code.match(/\/\/ =>/g) ?? []).length,
+		).toBeGreaterThanOrEqual(21);
 	});
 
 	it.each(blocks)("$name", async ({ name, code }) => {
 		const file = join(scratch, `${name.replace(/\W+/g, "-")}.ts`);
 		writeFileSync(
 			file,
-			code
+			withAssertions(code)
 				.replace(/^\/\/ ---cut(-after)?---\n/gm, "")
 				.replace(/from "payrule"/g, 'from "../../src"'),
 		);

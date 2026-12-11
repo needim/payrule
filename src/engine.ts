@@ -361,11 +361,12 @@ export interface Engine<D> {
 	 * - `changed`: the same occurrence in both, with another date, due date, patch or
 	 *   cancelled state. Occurrences are matched by original date; one whose original date is
 	 *   gone (a new schedule) is matched with a new one, so "the 15th becomes the 5th"
-	 *   reads as moved payments, not as many removed and as many added. The first
-	 *   occurrence each version has alone gives how far the schedule moved (less than a
-	 *   period of either, and a year at most); an old occurrence moved that far and a new
-	 *   one are a pair when each is the other's nearest and they are at most 15 days
-	 *   apart. A pair is listed when either of its dates is in the range.
+	 *   reads as moved payments. The first occurrence unique to each version gives the shift.
+	 *   Shifts up to 15 days always qualify. Larger shifts must be at most 366 days and
+	 *   shorter than the gap to the next original in either schedule. A rule still in effect
+	 *   after 366 days without a second original counts as a longer gap. Once shifted, two
+	 *   occurrences pair when each is the other's nearest within 15 days. A pair is listed
+	 *   when either of its dates is in the range.
 	 * - `removed` and `added`: occurrences with no match. A narrower range gives the same
 	 *   answer for its days as a wider one.
 	 * - `orphans`: exceptions the edit leaves without a date (those `after` has and `before`
@@ -1088,24 +1089,33 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 				}
 				return null;
 			};
-			const period = (side: typeof old, o: Found<unknown>) => {
-				const next = side[DAYS].originals(o.original + 1).next();
-				return next.done ? 0 : next.value - o.original;
+			// Pairing needs only a comparison, never an open-ended search for the
+			// next payment. A rule still running after a year without another date
+			// has room for any allowed shift. A single payment or ended rule does not.
+			const longerPeriod = (
+				side: typeof old,
+				o: Found<unknown>,
+				distance: number,
+			) => {
+				const end = o.original + MAX_SHIFT;
+				const next = side[DAYS].originals(o.original + 1, end).next();
+				return next.done
+					? side[DAYS].continues(o.segment, end)
+					: next.value - o.original > distance;
 			};
 			const firstGone = firstLone(old, now);
 			const firstCome = firstLone(now, old);
 			let shift = 0;
 			if (firstGone && firstCome) {
 				const moved = firstCome.day - firstGone.day;
-				const within = Math.min(
-					MAX_SHIFT + 1,
-					Math.max(
-						PAIR_DAYS + 1,
-						period(old, firstGone),
-						period(now, firstCome),
-					),
-				);
-				if (Math.abs(moved) < within) shift = moved;
+				const distance = Math.abs(moved);
+				if (
+					distance <= PAIR_DAYS ||
+					(distance <= MAX_SHIFT &&
+						(longerPeriod(old, firstGone, distance) ||
+							longerPeriod(now, firstCome, distance)))
+				)
+					shift = moved;
 			}
 			// Both lists are in date order. The nearest of `among` to a day, at most PAIR_DAYS
 			// away: its place in the list, or -1. Of two as near, the later one when `later`.

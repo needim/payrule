@@ -488,6 +488,18 @@ describe("RRULE", () => {
 		).toBe("FREQ=YEARLY;BYMONTH=3;BYDAY=FR;BYSETPOS=-1;UNTIL=20301231");
 	});
 
+	it("selects positions in the whole first week before filtering on the start", () => {
+		const start = "2024-07-30";
+		const rule = parseRRule("FREQ=WEEKLY;BYDAY=MO,TH;BYSETPOS=1;WKST=MO");
+		// Monday already passed. Thursday cannot become the first weekday of that week.
+		expect(
+			engine
+				.compile({ start, rule })
+				.between(start, "2024-08-15")
+				.map((o) => o.date),
+		).toEqual(["2024-08-05", "2024-08-12"]);
+	});
+
 	it("writes skip only where a day can be missing", () => {
 		const plain: Rule[] = [
 			{ freq: "weekly", byWeekday: ["FR"] },

@@ -13,7 +13,14 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import ts from "typescript";
-import { cases, corpusLines, type CorpusCase } from "./corpus.ts";
+import {
+	cases,
+	compareLines,
+	corpusLines,
+	type CorpusCase,
+	type CorpusBuild,
+	type CorpusDiff,
+} from "./corpus.ts";
 import { previousRelease } from "./versions.ts";
 
 type Bump = "initial" | "patch" | "minor" | "major";
@@ -34,11 +41,7 @@ interface Facts {
 		series: number;
 		/** Corpus series this build throws on: the corpus or the build is broken. */
 		errors: string[];
-		changed: {
-			series: string;
-			count: number;
-			examples: { originalDate: string; before: string; after: string }[];
-		}[];
+		changed: (CorpusDiff & { series: string })[];
 	};
 	minimumBump: Bump;
 	allowedIdentifiers: string[];
@@ -209,18 +212,20 @@ if (previousDir) {
 
 // --- Behaviour: both builds over the corpus, occurrence by occurrence. -----------------------
 
-type Build = Pick<typeof import("../../src"), "createEngine">;
-
-function occurrences(build: Build, entry: CorpusCase) {
+function occurrences(build: CorpusBuild, entry: CorpusCase) {
 	try {
-		return corpusLines(build.createEngine, entry);
+		// Use identical ISO endpoints for both builds, even if the adapter changed.
+		return corpusLines(
+			{ createEngine: build.createEngine, isoDateAdapter: now.isoDateAdapter },
+			entry,
+		);
 	} catch (error) {
 		return error instanceof Error ? error.message : String(error);
 	}
 }
 
 const load = async (file: string) =>
-	(await import(pathToFileURL(file).href)) as Build;
+	(await import(pathToFileURL(file).href)) as CorpusBuild;
 const now = await load(builtCode);
 const behaviour: Facts["behaviour"] = {
 	checked: false,
@@ -237,29 +242,26 @@ for (const entry of cases) {
 	if (typeof b === "string") behaviour.errors.push(`${name}: ${b}`);
 	if (!old) continue;
 	const a = occurrences(old, entry);
-	const examples: Facts["behaviour"]["changed"][number]["examples"] = [];
-	let count = 0;
 	if (typeof a === "string" || typeof b === "string") {
-		if (a !== b) {
-			count = 1;
-			examples.push({
-				originalDate: "",
-				before:
-					typeof a === "string" ? `throws: ${a}` : `${a.size} occurrences`,
-				after: typeof b === "string" ? `throws: ${b}` : `${b.size} occurrences`,
+		if (a !== b)
+			behaviour.changed.push({
+				series: name,
+				count: 1,
+				examples: [
+					{
+						originalDate: "",
+						before:
+							typeof a === "string" ? `throws: ${a}` : `${a.size} occurrences`,
+						after:
+							typeof b === "string" ? `throws: ${b}` : `${b.size} occurrences`,
+					},
+				],
 			});
-		}
 	} else {
-		for (const key of new Set([...a.keys(), ...b.keys()])) {
-			const x = a.get(key) ?? "none";
-			const y = b.get(key) ?? "none";
-			if (x === y) continue;
-			count++;
-			if (examples.length < 5)
-				examples.push({ originalDate: key, before: x, after: y });
-		}
+		const difference = compareLines(a, b);
+		if (difference.count)
+			behaviour.changed.push({ series: name, ...difference });
 	}
-	if (count) behaviour.changed.push({ series: name, count, examples });
 }
 
 // --- The smallest version bump the facts allow. ----------------------------------------------

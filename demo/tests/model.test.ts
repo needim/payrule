@@ -99,6 +99,51 @@ describe("reading", () => {
 		expect(overdueBefore(engine, [], "2026-12-01", today)).toEqual([]);
 	});
 
+	test("a paid salary and a bill crossing opposite month boundaries follow their due dates", () => {
+		const e = makeEngine(false);
+		const salary = createEntry("salary", {
+			...rent,
+			kind: "income",
+			amount: 3000,
+			start: "2026-01-31",
+			plan: { repeat: "once", roll: "following", count: null },
+		});
+		const bill = createEntry("bill", {
+			...rent,
+			start: "2026-02-01",
+			plan: { repeat: "once", roll: "preceding", count: null },
+		});
+		const entries = [markPaid(e, salary, "2026-01-31", true), bill];
+		const asOf = "2026-02-03";
+		// Saturday rolls to Monday 2 February. Sunday rolls back to Friday 30 January.
+		expect(
+			monthRows(e, entries, "2026-01", asOf).map((r) => r.occurrence.dueDate),
+		).toEqual(["2026-01-30"]);
+		expect(
+			monthRows(e, entries, "2026-02", asOf).map((r) => r.occurrence.dueDate),
+		).toEqual(["2026-02-02"]);
+		expect(forecast(e, entries, "2026-01", 2, asOf)).toEqual([
+			{
+				month: "2026-01",
+				income: 0,
+				received: 0,
+				expense: 1000,
+				spent: 0,
+				net: -1000,
+				running: -1000,
+			},
+			{
+				month: "2026-02",
+				income: 3000,
+				received: 3000,
+				expense: 0,
+				spent: 0,
+				net: 3000,
+				running: 2000,
+			},
+		]);
+	});
+
 	test("the forecast adds the nets up", () => {
 		const entry = createEntry("a", { ...rent, kind: "income" });
 		expect(

@@ -28,6 +28,21 @@ describe("business calendars", () => {
 		).toThrow(/cannot contain all seven days/);
 	});
 
+	it("checks the original day and 365 more days when rolling", () => {
+		const start = "2024-01-01";
+		const holidays = Array.from({ length: 366 }, (_, i) =>
+			new Date(Date.UTC(2024, 0, i + 1)).toISOString().slice(0, 10),
+		);
+		const read = (count: number) =>
+			createEngine({
+				calendars: { default: { holidays: holidays.slice(0, count) } },
+			})
+				.compile({ start, payment: { roll: "following" } })
+				.occurrence(start);
+		expect(read(365)?.dueDate).toBe("2024-12-31");
+		expect(() => read(366)).toThrow(/No business day within 366 days/);
+	});
+
 	it("give up rolling after a year of non-business days", () => {
 		// Monday to Saturday off, and every Sunday a holiday.
 		const sundays: string[] = [];

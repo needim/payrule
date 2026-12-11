@@ -22,6 +22,21 @@ it("loads the stored ledger, including an intentionally empty one", () => {
 	}
 });
 
+it("undoes one ledger change at a time and keeps the current settings", () => {
+	const empty = initialState(JSON.stringify({ entries: [] }), today, "en");
+	const one = reduce(empty, { type: "put", entry: bill });
+	const two = reduce(one, { type: "put", entry: { ...bill, id: "other" } });
+	const removed = reduce(two, { type: "remove", id: bill.id });
+	const translated = reduce(removed, { type: "lang", lang: "tr" });
+	const restored = reduce(translated, { type: "undo" });
+	expect(restored.entries).toEqual(two.entries);
+	const previous = reduce(restored, { type: "undo" });
+	expect(previous.entries).toEqual([bill]);
+	const first = reduce(previous, { type: "undo" });
+	expect(first).toMatchObject({ entries: [], past: [], lang: "tr" });
+	expect(reduce(first, { type: "undo" })).toEqual(first);
+});
+
 it.each([
 	[bill, bill],
 	[{ ...bill, plan: undefined }],

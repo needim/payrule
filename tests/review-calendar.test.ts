@@ -10,12 +10,11 @@ describe("calendar and series regressions", () => {
 			rule: { freq: "yearly", interval: 500, count },
 		});
 
-		// An open-ended walk can stop after a 400-year gap. COUNT still
-		// caps how many dates a bounded query can return.
+		// Both dates must survive the gap. A third one would exceed COUNT.
 		const dates = series
 			.between("2000-01-01", "4001-01-01")
 			.map((o) => o.originalDate);
-		expect(dates.slice(count)).toEqual([]);
+		expect(dates).toEqual(["2000-05-01", "2500-05-01"]);
 	});
 
 	it("a compiled payment keeps the nested amount it was compiled with", () => {

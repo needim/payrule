@@ -27,6 +27,23 @@ describe("series without a rule", () => {
 });
 
 describe("exceptions", () => {
+	it("marks an explicit move back to the original day after a shift", () => {
+		const { start } = rent;
+		const series = engine.compile({
+			...rent,
+			changes: [{ from: start, shift: 3 }],
+			exceptions: [{ date: start, moveTo: start }],
+		});
+		expect(series.occurrence(start)).toMatchObject({
+			date: start,
+			moved: true,
+		});
+		expect(series.occurrence("2024-02-15")).toMatchObject({
+			date: "2024-02-18",
+			moved: false,
+		});
+	});
+
 	it("cancel one occurrence", () => {
 		expect(
 			summary({

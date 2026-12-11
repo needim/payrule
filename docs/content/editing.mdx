@@ -79,11 +79,13 @@ If your app keeps each exception as its own row (the shape that [syncs best](/de
 import { mergeException } from "payrule";
 type Bill = { amount?: number; paid?: boolean };
 // ---cut---
+// Insert the new row.
 let row = mergeException<string, Bill>("2026-03-01", null, { patch: { paid: true } });
-// { date: "2026-03-01", patch: { paid: true } }: insert it
+// => { date: "2026-03-01", patch: { paid: true } }
 
+// Delete the row when its last field is removed.
 row = mergeException("2026-03-01", row, { unset: ["paid"] });
-// null: delete the row
+// => null
 ```
 
 ### Previewing an edit
@@ -108,6 +110,8 @@ const { added, removed, changed, orphans } = engine.diff(before, after, "2026-01
 />
 
 The 15ths from June on become 5ths: seven occurrences changed, none added or removed, since each new date is paired with the old one it replaces.
+
+For dates that lose their original key, PayRule infers the shift from the first unmatched payment on each side. A shift of up to 15 days can pair even two one-off payments. For a larger shift, up to 366 days, the gap to the next original payment on at least one side has to be longer than the shift. If the rule is still running after 366 days without another payment, PayRule treats that gap as long enough. This keeps the preview from searching indefinitely for a future payment.
 
 ## Exceptions: only this one
 
@@ -163,9 +167,10 @@ const engine = createEngine();
 // ---cut---
 let plan: Series = { start: "2026-01-15", rule: { freq: "monthly", count: 12 } };
 plan = engine.deferOccurrence(plan, "2026-03-15");
-// rule: { freq: "monthly", count: 13 }, exceptions: [{ date: "2026-03-15", cancelled: true }]
+// => { rule: { freq: "monthly", count: 13 }, exceptions: [{ date: "2026-03-15", cancelled: true }] }
 const compiled = engine.compile(plan);
-compiled.ordinal("2027-01-15"); // 13: the deferred one keeps its number, 3
+compiled.ordinal("2027-01-15"); // => 13
+compiled.ordinal("2026-03-15"); // => 3
 ```
 
 The added payment is the deferred one: its data (an amount of its own included) goes with it, so the plan still adds up to the same total. When some of that data describes the old date rather than the payment, name what goes with `carry: ["amount"]`. Pass entry data held outside the series in `defaults`, for example `{ defaults: { amount: 100 }, carry: ["amount"] }`. If a later change sets a carried field whose earlier value is unknown, PayRule asks for that value with an error. The series needs an end, and an occurrence already cancelled can't be deferred again. If an edit is stored for the date the plan grows onto (left there by an earlier schedule), it throws rather than hand that edit to the deferred payment: carry it over or drop it first.
@@ -193,7 +198,7 @@ series = engine.rescheduleFrom(series, "2026-04-15", {
 	freq: "monthly",
 	byMonthDay: [5],
 });
-// changes: [{ from: "2026-04-05", rule: { freq: "monthly", byMonthDay: [5] }, start: "2026-04-15" }]
+// => { changes: [{ from: "2026-04-05", rule: { freq: "monthly", byMonthDay: [5] }, start: "2026-04-15" }] }
 ```
 
 Pick the new day and see the change `rescheduleFrom` writes:
@@ -300,7 +305,7 @@ engine.compact({
 		{ date: "2026-04-01", cancelled: false },
 	],
 });
-// exceptions: [{ date: "2026-03-01", patch: { paid: true, amount: 90 } }]
+// => { exceptions: [{ date: "2026-03-01", patch: { paid: true, amount: 90 } }] }
 ```
 
 With `dropOrphansBefore`, it also drops the exceptions before that date that a schedule change left without a date (below). That is the one part that can change what a later edit does, so it is asked for.

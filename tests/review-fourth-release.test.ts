@@ -9,19 +9,24 @@ const dir = mkdtempSync(join(tmpdir(), "payrule-version-test-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 const facts = join(dir, "facts.json"),
 	notes = join(dir, "notes.md");
-writeFileSync(
-	facts,
-	JSON.stringify({
-		package: "payrule",
-		previous: { version: "1.2.3" },
-		api: { removed: [], changed: [] },
-		behaviour: { changed: [], errors: [] },
-		minimumBump: "patch",
-		allowedIdentifiers: [],
-	}),
-);
-writeFileSync(notes, "Fixes recurring payment dates.\n");
-function check(version: string) {
+function check(
+	version: string,
+	text = "Fixes recurring payment dates.",
+	changed: string[] = [],
+	errors: string[] = [],
+) {
+	writeFileSync(
+		facts,
+		JSON.stringify({
+			package: "payrule",
+			previous: { version: "1.2.3" },
+			api: { removed: [], changed: [] },
+			behaviour: { changed: changed.map((series) => ({ series })), errors },
+			minimumBump: "patch",
+			allowedIdentifiers: [],
+		}),
+	);
+	writeFileSync(notes, text);
 	return spawnSync(
 		process.execPath,
 		[
@@ -67,4 +72,31 @@ it("checks a prerelease against next while latest is still the stable release", 
 	expect(() =>
 		previousRelease(tags, { ...npm, next: "1.1.0-beta.2" }),
 	).toThrow();
+});
+
+it("requires an explanation of a corpus change before the next section", () => {
+	const run = (text: string) => check("1.2.4", text, ["Weekend payroll"]);
+	for (const text of [
+		"Fixes",
+		"## Behaviour changes\n\n## Features\nMore options",
+		"## Behaviour changes\n### Salary\n# Features\nUnrelated",
+	]) {
+		const result = run(text);
+		expect(result.status).toBe(1);
+		expect(result.stderr).toContain("Behaviour changes");
+	}
+	expect(
+		run("## Behaviour changes\nWeekend payroll now follows input order.")
+			.status,
+	).toBe(0);
+	expect(
+		run("## Behavior changes\r\n### Salary\r\nPayments keep their input order.")
+			.status,
+	).toBe(0);
+});
+
+it("stops a release when the current build throws on a fixture", () => {
+	const result = check("1.2.4", "Fixes", [], ["Salary failed"]);
+	expect(result.status).toBe(1);
+	expect(result.stderr).toContain("Salary failed");
 });

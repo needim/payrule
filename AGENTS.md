@@ -34,6 +34,8 @@ The skill follows ui-sdk's latest release; the installed docs match the pinned v
 - **The name is written PayRule** in prose, titles and UI (docs, README, TSDoc); the package and everything in code stay `payrule` (`import … from "payrule"`, `npm install payrule`, URLs).
 - **Exceptions are keyed by original date** (the date the rule gives an occurrence, before shifts and moves). Never introduce positional indexes.
 - **Range queries must agree with a walk from the start.** Use `originals()` and `occurrence()` on a bounded fixture as the reference. Filter by the requested date or due date, then sort by that day and original date. Include originals outside the window that move or roll into it. Test ties and cancellations with both fresh and reused compiled series. Only monthly `skip: "forward"` can spill into a later period.
+- **Test the expected result independently.** Compare the returned order as-is. A wider `between` query can test consistency, but it can repeat the same omission. Check an exact due date for a roll, including the month in which it contributes to demo totals. Generate valid edits from actual originals. Resample ineligible inputs before counting a run and fail on unexpected exceptions. Test invalid inputs separately.
+- In runnable Twoslash blocks, put `// => value` after a top-level expression or a single named declaration to check its result in `tests/docs-examples.test.ts`. Use a one-line literal. An object lists the fields to check. Examples using `declare` or multiple files get a type check in the docs build.
 - **Deterministic and pure.** No `Date.now()`; input is never mutated.
 - Segments split the timeline by original date. A change applies from its `from` until the next change. Omitted fields are inherited and patches accumulate. In a change, `rule: null` pauses and `payment: null` clears the policy. A new `start` alone changes the anchor and keeps the remaining count. A new `rule` restarts the count. Keep these distinctions when cleaning JSON or editing a form.
 - Reuse compiled series only while both the series and its engine (including the calendar) are unchanged. Check performance changes with the same workloads, Node version and machine. Prefer deterministic work counts in tests over elapsed-time thresholds.
@@ -46,17 +48,18 @@ Keep each page’s `export const meta = { … };` block at the top of the MDX fi
 ## Release corpus
 
 - Keep historical inputs and names in `scripts/release/corpus.json`. Add a named case for a new guarantee. The `story` field on a corpus case matches the playground scenario’s `id` and connects it to the replay in `docs/src/scenarios.test.ts`. When a story changes its dates intentionally, keep the former case and move the ID to a new one.
-- `scripts/release/corpus.ts` runs the same query in snapshots and release facts. The default is active payment dates from `series.start` through December 31 of the third year after the start year. Use a case’s `calendar` or `query` (`from`, `to`, `by`, `includeCancelled`) to exercise other windows, due dates and cancellations. Each original date must appear at most once.
-- Run `pnpm test tests/corpus.test.ts` first. Regenerate only intentional changes with `pnpm test tests/corpus.test.ts -u`. Inspect `git diff -- tests/__snapshots__/corpus.test.ts.snap` line by line. Distinguish added fixtures from changes to existing dates, due dates, moves, cancellations or patches. Explain changed results in the release notes.
+- `scripts/release/corpus.ts` runs the same query in snapshots and release facts. The default is active payment dates from `series.start` through December 31 of the third year after the start year. Use a case’s `calendar` or `query` (`from`, `to`, `by`, `includeCancelled`) to exercise other windows, due dates and cancellations. Each original date must appear at most once. The shared holiday list is a fixed 2025–2027 fixture. Use a case-specific calendar for other holidays or coverage limits.
+- `tests/corpus-reference.ts` calculates every expected row with Temporal before the snapshot check. Extend that reference for new rule shapes using civil dates and the fixture inputs, without calling PayRule. Include the order of ties, the `provisional` flag for limited calendars and the exact patch. Release facts compare the relative order of shared originals so an insertion alone does not reorder later rows.
+- Run `pnpm test tests/corpus.test.ts` first. Regenerate only intentional changes with `pnpm test tests/corpus.test.ts -u`. Inspect `git diff -- tests/__snapshots__/corpus.test.ts.snap` line by line. Distinguish added fixtures from changes to existing dates, due dates, moves, cancellations or patches. Explain changed results, including order changes, under `Behaviour changes` in the release notes.
 
 ## Checking a change
 
-Run the affected suites separately. Root Vitest discovers only `tests/**/*.test.ts`. CI runs library coverage and both app suites. The docs build bundles the demo. Run the app tests separately. For a library change, check both consumers.
+Run the affected suites separately. Root Vitest discovers only `tests/**/*.test.ts`. CI runs library coverage, the separate edit model test and both app suites. The docs build bundles the demo. Run the app tests separately. For a library change, check both consumers.
 
 ```bash
 pnpm check   # vp check: format, lint and type-check (pnpm fix to apply fixes)
 pnpm test    # library, corpus, executable docs examples and property tests
-pnpm test:tear   # separate model test of 500 random edit sequences
+pnpm test:tear   # 500 random edit sequences, requires Bun (see CI for the version)
 pnpm coverage   # with coverage; fails below the thresholds in vite.config.ts
 pnpm build   # vp pack: ESM + .d.ts, fails on publint/attw problems
 pnpm docs:test   # playground, share links, scenario replays and docs tests

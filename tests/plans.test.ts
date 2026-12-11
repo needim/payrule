@@ -173,6 +173,20 @@ describe("engine.upcoming", () => {
 		]);
 	});
 
+	it.each(["date", "dueDate"] as const)(
+		"breaks %s ties in input order before limiting",
+		(by) => {
+			const start = "2026-01-15";
+			const items = ["z", "a"].map((key) => ({ key, series: { start } }));
+			expect(
+				engine.between(items, start, start, { by }).map((o) => o.key),
+			).toEqual(["z", "a"]);
+			expect(
+				engine.upcoming(items, start, 1, { by }).map((o) => o.key),
+			).toEqual(["z"]);
+		},
+	);
+
 	it("limits only after merging shifted segments, overrides and due-date ties", () => {
 		const from = "2026-01-05";
 		const series = engine.compile({
