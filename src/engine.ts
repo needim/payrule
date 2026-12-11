@@ -28,6 +28,8 @@ import {
 	type InternalSeries,
 	MAX_SEARCH_DAYS,
 	type Change,
+	type Exception,
+	mergePatch,
 	type Occurrence,
 	type Orphan,
 	type Series,
@@ -54,6 +56,27 @@ export interface SeriesDiff<D = string, P = Record<string, unknown>> {
 	changed: { before: Occurrence<D, P>; after: Occurrence<D, P> }[];
 	/** Exceptions the new version leaves without a date, that the old one didn't. */
 	orphans: Orphan<D>[];
+}
+
+/** A field two versions of a series changed in different ways: see `Engine.merge`. */
+export interface MergeConflict {
+	/**
+	 * The field, as a path from the series: `"until"`, `"rule"`,
+	 * `"exceptions[2026-03-01].moveTo"`, `"changes[2026-06-01].patch.amount"`. Records are
+	 * named by their date.
+	 */
+	path: string;
+	/** The value in the version both started from (`undefined` when it had none). */
+	base: unknown;
+	mine: unknown;
+	theirs: unknown;
+}
+
+/** What `Engine.merge` gives: the merged series, and where the two versions disagreed. */
+export interface SeriesMerge<D = string, P = Record<string, unknown>> {
+	series: Series<D, P>;
+	/** Fields both versions changed differently; the merged series has the preferred one's. */
+	conflicts: MergeConflict[];
 }
 
 /** A series to expand together with others, tagged with your own key. */
@@ -208,6 +231,63 @@ export interface Engine<D> {
 		originalDate: D,
 	): Series<D, P>;
 	/**
+	 * Merges two versions of a series made from the same one, `base`: two devices that edited
+	 * it offline, or two people. Field by field, a change one side made is kept; records are
+	 * matched by their date (an exception by `date`, a change by `from`), and a patch is merged
+	 * key by key, so one side marking March paid and the other moving April's payment don't
+	 * meet at all. Where both changed the same field differently, the result takes `mine` (or
+	 * `theirs`, with `prefer: "theirs"`) and the field is listed in `conflicts`.
+	 *
+	 * A `null` and a missing field are the same here, except where `null` is a value (a
+	 * change's `rule` and `payment`). Several records stored for one date are read as one, as
+	 * `compile` reads them.
+	 *
+	 * @example
+	 * ```ts
+	 * const base: Series = { start: "2026-01-01", rule: { freq: "monthly" } };
+	 * const phone = engine.editOccurrence(base, "2026-03-01", { patch: { paid: true } });
+	 * const laptop = engine.editOccurrence(base, "2026-04-01", { moveTo: "2026-04-03" });
+	 * const { series, conflicts } = engine.merge(base, phone, laptop);
+	 * // series.exceptions: [{ date: "2026-03-01", patch: { paid: true } }, { date: "2026-04-01", moveTo: "2026-04-03" }]
+	 * // conflicts: []
+	 * ```
+	 */
+	merge<P = Record<string, unknown>>(
+		base: Series<D, P>,
+		mine: Series<D, P>,
+		theirs: Series<D, P>,
+		options?: { prefer?: "mine" | "theirs" },
+	): SeriesMerge<D, P>;
+	/**
+	 * The same series in fewer records: several exceptions for one date become one, as do
+	 * several changes from one date; an exception that says nothing is dropped, and so is
+	 * what a change repeats of what it inherits (the same shift, payment policy or patch
+	 * values), the change too when nothing is left. Every occurrence stays as it was.
+	 *
+	 * With `dropOrphansBefore`, exceptions before that date whose date the rule doesn't give
+	 * (see `orphans()`) are dropped too: they have no effect, and only a schedule change could
+	 * give them one again. That is the one part that can change what a later edit does, so it
+	 * is asked for.
+	 *
+	 * @example
+	 * ```ts
+	 * engine.compact({
+	 *   start: "2026-01-01",
+	 *   rule: { freq: "monthly" },
+	 *   exceptions: [
+	 *     { date: "2026-03-01", patch: { paid: true } },
+	 *     { date: "2026-03-01", patch: { amount: 90 } },
+	 *     { date: "2026-04-01", cancelled: false },
+	 *   ],
+	 * });
+	 * // { start: "2026-01-01", rule: { freq: "monthly" }, exceptions: [{ date: "2026-03-01", patch: { paid: true, amount: 90 } }] }
+	 * ```
+	 */
+	compact<P = Record<string, unknown>>(
+		series: Series<D, P>,
+		options?: { dropOrphansBefore?: D | null },
+	): Series<D, P>;
+	/**
 	 * "From this one on, a new schedule": a copy of `series` whose rule changes from the
 	 * occurrence of one original date on, the way a person means it.
 	 *
@@ -295,6 +375,16 @@ const PAIR_DAYS = 15;
 
 /** The longest move of a whole schedule that still reads as a move: a yearly payment's month. */
 const MAX_SHIFT = 366;
+
+/** Fields of a series and its records that hold a date. */
+const DATE_FIELDS = new Set([
+	"start",
+	"until",
+	"date",
+	"moveTo",
+	"dueDate",
+	"from",
+]);
 
 /** A value as text that is the same whatever order its fields were written in. */
 function canonical(value: unknown): string {
@@ -538,6 +628,235 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 			return engine.editOccurrence(lengthened, originalDate, {
 				cancelled: true,
 			});
+		},
+
+		merge(base, mine, theirs, mergeOptions) {
+			const conflicts: MergeConflict[] = [];
+			const preferTheirs = mergeOptions?.prefer === "theirs";
+			type Fields = Record<string, unknown>;
+			/** A field's value as text to compare: dates as days, so two date objects match. */
+			const comparable = (key: string, value: unknown, plain: boolean) => {
+				if (value == null) return String(value);
+				if (plain) return canonical(value);
+				if (DATE_FIELDS.has(key)) return String(toDay(value as D, key));
+				if (key === "rule") {
+					const rule = value as Rule<D>;
+					return canonical({
+						...rule,
+						until: rule.until == null ? null : toDay(rule.until, "until"),
+					});
+				}
+				return canonical(value);
+			};
+			/** One field, three ways. */
+			const pick = (
+				path: string,
+				key: string,
+				values: [unknown, unknown, unknown],
+				plain: boolean,
+			): unknown => {
+				const [b, m, t] = values.map((v) => comparable(key, v, plain));
+				if (m === t || b === t) return values[1];
+				if (b === m) return values[2];
+				conflicts.push({
+					path,
+					base: values[0],
+					mine: values[1],
+					theirs: values[2],
+				});
+				return preferTheirs ? values[2] : values[1];
+			};
+			/**
+			 * Records, field by field; a patch key by key. Outside a patch, `null` is a missing
+			 * field unless `keep` names it.
+			 */
+			const fields = (
+				path: string,
+				records: [Fields | undefined, Fields | undefined, Fields | undefined],
+				skip: readonly string[],
+				keep: readonly string[],
+				plain: boolean,
+			): Fields => {
+				const value = (record: Fields | undefined, key: string) => {
+					const v = record?.[key];
+					return v === null && !plain && !keep.includes(key) ? undefined : v;
+				};
+				const out: Fields = {};
+				const keys = new Set(records.flatMap((r) => Object.keys(r ?? {})));
+				for (const key of keys) {
+					if (skip.includes(key)) continue;
+					const at = path ? `${path}.${key}` : key;
+					const [b, m, t] = records.map((r) => value(r, key)) as [
+						unknown,
+						unknown,
+						unknown,
+					];
+					const merged =
+						key === "patch" && !plain
+							? fields(
+									at,
+									[b, m, t].map(
+										(p) => (p ?? undefined) as Fields | undefined,
+									) as [
+										Fields | undefined,
+										Fields | undefined,
+										Fields | undefined,
+									],
+									[],
+									[],
+									true,
+								)
+							: pick(at, key, [b, m, t], plain);
+					if (
+						key === "patch" &&
+						!plain &&
+						Object.keys(merged as Fields).length === 0
+					)
+						continue;
+					if (merged !== undefined) out[key] = merged;
+				}
+				return out;
+			};
+			/** A list of records by the day of their date, several on one day read as one. */
+			const byDate = <T extends object>(
+				items: readonly T[] | null | undefined,
+				date: (item: T) => D,
+				fold: (date: D, records: T[]) => T | null,
+			): Map<EpochDay, T> => {
+				const result = new Map<EpochDay, T>();
+				for (const [day, records] of groupByDay(items, date)) {
+					const folded = fold(date(records[0] as T), records);
+					if (folded) result.set(day, folded);
+				}
+				return result;
+			};
+			const list = <T extends object>(
+				name: string,
+				key: string,
+				read: (series: Series<D, unknown>) => Map<EpochDay, T>,
+				keep: readonly string[],
+			): T[] => {
+				const [b, m, t] = [base, mine, theirs].map((s) =>
+					read(s as Series<D, unknown>),
+				) as [Map<EpochDay, T>, Map<EpochDay, T>, Map<EpochDay, T>];
+				const days = [...new Set([...b.keys(), ...m.keys(), ...t.keys()])].sort(
+					(x, y) => x - y,
+				);
+				const out: T[] = [];
+				for (const day of days) {
+					const records = [b.get(day), m.get(day), t.get(day)] as [
+						Fields | undefined,
+						Fields | undefined,
+						Fields | undefined,
+					];
+					const date = dateOf(day);
+					const merged = fields(
+						`${name}[${iso(date)}]`,
+						records,
+						[key],
+						keep,
+						false,
+					);
+					if (Object.keys(merged).length > 0)
+						out.push({ [key]: date, ...merged } as T);
+				}
+				return out;
+			};
+			const series = fields(
+				"",
+				[base, mine, theirs] as unknown as [Fields, Fields, Fields],
+				["changes", "exceptions"],
+				[],
+				false,
+			);
+			const changes = list(
+				"changes",
+				"from",
+				(s) =>
+					byDate(
+						s.changes,
+						(c) => c.from,
+						(from, records) => mergeChange(copy(from), records, {}),
+					),
+				["rule", "payment"],
+			);
+			const exceptions = list(
+				"exceptions",
+				"date",
+				(s) =>
+					byDate(
+						s.exceptions,
+						(e) => e.date,
+						(date, records) => mergeException(copy(date), records, {}),
+					),
+				[],
+			);
+			if (changes.length) series.changes = changes;
+			if (exceptions.length) series.exceptions = exceptions;
+			return { series: series as never, conflicts };
+		},
+
+		compact(series, compactOptions) {
+			const compiled = compile(series);
+			const before =
+				compactOptions?.dropOrphansBefore != null
+					? toDay(compactOptions.dropOrphansBefore, "dropOrphansBefore")
+					: Number.NEGATIVE_INFINITY;
+			const exceptions: Exception<D, never>[] = [];
+			for (const [day, records] of groupByDay(
+				series.exceptions,
+				(e) => e.date,
+			)) {
+				const date = (records[0] as Exception<D, unknown>).date;
+				if (day < before && !compiled.isOriginal(date)) continue;
+				const next = mergeException(copy(date), records, {});
+				if (next) exceptions.push(next as never);
+			}
+			// What each change inherits, to drop what it only repeats.
+			let shift = 0;
+			let policy = canonical({ ...series.payment });
+			let patch: Record<string, unknown> = {};
+			const changes: Change<D, never>[] = [];
+			for (const [, records] of groupByDay(series.changes, (c) => c.from)) {
+				const from = (records[0] as Change<D, unknown>).from;
+				const change = mergeChange(copy(from), records, {}) as Change<
+					D,
+					Record<string, unknown>
+				> | null;
+				if (!change) continue;
+				if (change.shift != null && change.shift === shift) delete change.shift;
+				if (
+					change.payment !== undefined &&
+					canonical({ ...change.payment }) === policy
+				)
+					delete change.payment;
+				if (change.patch != null) {
+					const own = { ...change.patch };
+					for (const [key, value] of Object.entries(own))
+						if (key in patch && canonical(value) === canonical(patch[key]))
+							delete own[key];
+					if (Object.keys(own).length) change.patch = own;
+					else delete change.patch;
+				}
+				shift = change.shift ?? shift;
+				if (change.payment !== undefined)
+					policy = canonical({ ...change.payment });
+				patch = mergePatch(patch, change.patch) as Record<string, unknown>;
+				if (
+					change.rule !== undefined ||
+					change.start != null ||
+					change.shift != null ||
+					change.payment !== undefined ||
+					change.patch != null
+				)
+					changes.push(change as never);
+			}
+			const result: Series<D, never> = { ...(series as Series<D, never>) };
+			delete result.changes;
+			delete result.exceptions;
+			if (changes.length) result.changes = changes;
+			if (exceptions.length) result.exceptions = exceptions;
+			return result as never;
 		},
 
 		editOccurrence(series, originalDate, edit, editOptions) {
@@ -928,6 +1247,19 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 	/** A date of the caller's as one of the engine's own, so a mutable one isn't shared. */
 	function copy(date: D): D {
 		return adapter.fromParts(adapter.toParts(date));
+	}
+
+	/** Records grouped by the day of their date, in date order, each group in stored order. */
+	function groupByDay<T>(
+		items: readonly T[] | null | undefined,
+		date: (item: T) => D,
+	): [EpochDay, T[]][] {
+		const groups = new Map<EpochDay, T[]>();
+		for (const item of items ?? []) {
+			const day = toDay(date(item), "date");
+			groups.set(day, [...(groups.get(day) ?? []), item]);
+		}
+		return [...groups].sort(([a], [b]) => a - b);
 	}
 
 	/** The records of one day, and the rest. */

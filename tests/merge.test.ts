@@ -1,0 +1,331 @@
+import fc from "fast-check";
+import { Temporal } from "temporal-polyfill";
+import { describe, expect, it } from "vite-plus/test";
+import {
+	createEngine,
+	type Exception,
+	type Series,
+	temporalAdapter,
+} from "../src";
+import { isoDateAdapter } from "../src/adapters";
+import { fromEpochDay, toEpochDay } from "../src/calendar";
+
+type Bill = { paid?: boolean; amount?: number; note?: string | null };
+const engine = createEngine({
+	calendars: { default: { holidays: ["2026-05-01"] } },
+});
+const base: Series<string, Bill> = {
+	start: "2026-01-01",
+	rule: { freq: "monthly" },
+	payment: { roll: "following" },
+};
+
+describe("merge", () => {
+	it("keeps what each side changed", () => {
+		const phone = engine.editOccurrence(base, "2026-03-01", {
+			patch: { paid: true },
+		});
+		const laptop = engine.editFollowing(
+			engine.editOccurrence(base, "2026-04-01", { moveTo: "2026-04-03" }),
+			"2026-06-01",
+			{ patch: { amount: 90 } },
+		);
+		const { series, conflicts } = engine.merge(base, phone, laptop);
+		expect(conflicts).toEqual([]);
+		expect(series).toEqual({
+			...base,
+			changes: [{ from: "2026-06-01", patch: { amount: 90 } }],
+			exceptions: [
+				{ date: "2026-03-01", patch: { paid: true } },
+				{ date: "2026-04-01", moveTo: "2026-04-03" },
+			],
+		});
+	});
+
+	it("merges one occurrence's edits field by field and patch key by key", () => {
+		const start = engine.editOccurrence(base, "2026-03-01", {
+			patch: { amount: 100, note: "x" },
+		});
+		const mine = engine.editOccurrence(start, "2026-03-01", {
+			patch: { paid: true },
+			moveTo: "2026-03-02",
+		});
+		const theirs = engine.editOccurrence(start, "2026-03-01", {
+			patch: { amount: 120 },
+			unset: ["note"],
+		});
+		const { series, conflicts } = engine.merge(start, mine, theirs);
+		expect(conflicts).toEqual([]);
+		expect(series.exceptions).toEqual([
+			{
+				date: "2026-03-01",
+				moveTo: "2026-03-02",
+				patch: { amount: 120, paid: true },
+			},
+		]);
+	});
+
+	it("lists conflicts and takes the preferred side", () => {
+		const mine: Series<string, Bill> = {
+			...base,
+			until: "2026-12-31",
+			exceptions: [{ date: "2026-03-01", patch: { amount: 1 } }],
+		};
+		const theirs: Series<string, Bill> = {
+			...base,
+			until: "2027-06-30",
+			exceptions: [{ date: "2026-03-01", patch: { amount: 2 } }],
+		};
+		const merged = engine.merge(base, mine, theirs);
+		expect(merged.series.until).toBe("2026-12-31");
+		expect(merged.series.exceptions).toEqual([
+			{ date: "2026-03-01", patch: { amount: 1 } },
+		]);
+		expect(merged.conflicts).toEqual([
+			{
+				path: "until",
+				base: undefined,
+				mine: "2026-12-31",
+				theirs: "2027-06-30",
+			},
+			{
+				path: "exceptions[2026-03-01].patch.amount",
+				base: undefined,
+				mine: 1,
+				theirs: 2,
+			},
+		]);
+		const preferred = engine.merge(base, mine, theirs, { prefer: "theirs" });
+		expect(preferred.series.until).toBe("2027-06-30");
+		expect(preferred.series.exceptions?.[0]?.patch).toEqual({ amount: 2 });
+	});
+
+	it("reads deletions, pauses and the same edit on both sides", () => {
+		const withChange = engine.editFollowing(base, "2026-06-01", {
+			rule: { freq: "monthly", byMonthDay: [5], until: "2027-01-05" },
+			payment: { roll: "preceding" },
+		});
+		// Mine pauses from June instead; theirs makes the same pause and removes nothing else.
+		const mine = engine.editFollowing(withChange, "2026-06-01", {
+			rule: null,
+		});
+		const theirs: Series<string, Bill> = {
+			...engine.editFollowing(withChange, "2026-06-01", { rule: null }),
+			until: null,
+			calendar: null,
+		};
+		const { series, conflicts } = engine.merge(withChange, mine, theirs);
+		expect(conflicts).toEqual([]);
+		expect(series.changes).toEqual([
+			{ from: "2026-06-01", rule: null, payment: { roll: "preceding" } },
+		]);
+		// One side deletes the change and the other edits its policy: a conflict on the policy;
+		// the rule, which only one side changed, goes.
+		const deleted: Series<string, Bill> = { ...base };
+		const edited = engine.editFollowing(withChange, "2026-06-01", {
+			payment: null,
+		});
+		const second = engine.merge(withChange, deleted, edited);
+		expect(second.series.changes).toBeUndefined();
+		expect(second.conflicts).toEqual([
+			{
+				path: "changes[2026-06-01].payment",
+				base: { roll: "preceding" },
+				mine: undefined,
+				theirs: null,
+			},
+		]);
+		expect(
+			engine.merge(withChange, deleted, edited, { prefer: "theirs" }).series
+				.changes,
+		).toEqual([{ from: "2026-06-01", payment: null }]);
+		// Both delete it.
+		expect(engine.merge(withChange, base, base).series).toEqual(base);
+	});
+
+	it("compares dates by day, whatever object holds them", () => {
+		const temporal = createEngine({
+			adapter: temporalAdapter(Temporal.PlainDate),
+		});
+		const day = (iso: string) => Temporal.PlainDate.from(iso);
+		const b = {
+			start: day("2026-01-01"),
+			rule: { freq: "monthly" as const, until: day("2026-12-01") },
+		};
+		const m = {
+			...b,
+			start: day("2026-01-01"),
+			rule: { ...b.rule, until: day("2026-12-01") },
+		};
+		const t = { ...b, until: day("2026-06-01") };
+		const { series, conflicts } = temporal.merge(b, m, t);
+		expect(conflicts).toEqual([]);
+		expect(String(series.until)).toBe("2026-06-01");
+		expect(series.rule).toBe(m.rule);
+	});
+});
+
+describe("compact", () => {
+	it("folds records for one date and drops what says nothing", () => {
+		const series: Series<string, Bill> = {
+			start: "2026-01-01",
+			rule: { freq: "monthly" },
+			payment: { roll: "following" },
+			exceptions: [
+				{ date: "2026-04-01", cancelled: false },
+				{ date: "2026-03-01", patch: { paid: true } },
+				{ date: "2026-03-01", patch: { amount: 90 } },
+			],
+			changes: [
+				{ from: "2026-06-01", patch: { amount: 90 }, shift: 0 },
+				{ from: "2026-08-01", patch: { amount: 90, note: "x" } },
+				{ from: "2026-09-01", payment: { roll: "following" }, shift: 2 },
+				{ from: "2026-10-01", shift: 2, payment: null },
+				{ from: "2026-11-01", payment: {} },
+				{ from: "2026-12-01", rule: { freq: "monthly" }, patch: { note: "x" } },
+			],
+		};
+		const compacted = engine.compact(series);
+		expect(compacted).toEqual({
+			start: "2026-01-01",
+			rule: { freq: "monthly" },
+			payment: { roll: "following" },
+			exceptions: [{ date: "2026-03-01", patch: { paid: true, amount: 90 } }],
+			changes: [
+				{ from: "2026-06-01", patch: { amount: 90 } },
+				{ from: "2026-08-01", patch: { note: "x" } },
+				{ from: "2026-09-01", shift: 2 },
+				{ from: "2026-10-01", payment: null },
+				{ from: "2026-12-01", rule: { freq: "monthly" } },
+			],
+		});
+		const range = ["2026-01-01", "2027-12-31"] as const;
+		expect(engine.compile(compacted).between(...range)).toEqual(
+			engine.compile(series).between(...range),
+		);
+		// Nothing to fold: no lists at all.
+		expect(
+			engine.compact({
+				start: "2026-01-01",
+				exceptions: [{ date: "2026-01-01", cancelled: false }],
+				changes: [{ from: "2026-02-01", shift: 0 }],
+			}),
+		).toEqual({ start: "2026-01-01" });
+	});
+
+	it("drops orphans before a date when asked", () => {
+		const series: Series<string, Bill> = {
+			start: "2026-01-15",
+			rule: { freq: "monthly", byMonthDay: [1] },
+			changes: [{ from: "2026-01-15", rule: { freq: "monthly" } }],
+			exceptions: [
+				{ date: "2026-02-01", patch: { paid: true } },
+				{ date: "2026-08-01", patch: { paid: true } },
+				{ date: "2026-03-15", patch: { paid: true } },
+			],
+		};
+		expect(engine.compact(series).exceptions).toHaveLength(3);
+		expect(
+			engine.compact(series, { dropOrphansBefore: "2026-06-01" }).exceptions,
+		).toEqual([
+			{ date: "2026-03-15", patch: { paid: true } },
+			{ date: "2026-08-01", patch: { paid: true } },
+		]);
+	});
+});
+
+const toDay = (iso: string) => {
+	const { year, month, day } = isoDateAdapter.toParts(iso);
+	return toEpochDay(year, month, day);
+};
+const isoDate = fc
+	.integer({ min: toDay("2026-01-01"), max: toDay("2027-12-31") })
+	.map((d) => isoDateAdapter.fromParts(fromEpochDay(d)));
+const exception: fc.Arbitrary<Exception<string, Bill>> = fc.record(
+	{
+		date: isoDate,
+		cancelled: fc.constantFrom(true, false, null),
+		moveTo: fc.option(isoDate),
+		patch: fc.option(
+			fc.record(
+				{ paid: fc.boolean(), amount: fc.integer({ min: 1, max: 3 }) },
+				{ requiredKeys: [] },
+			),
+		),
+	},
+	{ requiredKeys: ["date"] },
+);
+const randomSeries: fc.Arbitrary<Series<string, Bill>> = fc.record({
+	start: fc.constant("2026-01-01"),
+	rule: fc.constantFrom(
+		{ freq: "monthly" as const },
+		{ freq: "weekly" as const, interval: 2 },
+		{
+			freq: "monthly" as const,
+			byDayType: "businessDay" as const,
+			bySetPos: [-1],
+		},
+	),
+	payment: fc.constantFrom({}, { roll: "following" as const }),
+	exceptions: fc.array(exception, { maxLength: 8 }),
+	changes: fc.array(
+		fc.record(
+			{
+				from: isoDate,
+				shift: fc.option(fc.integer({ min: 0, max: 2 })),
+				payment: fc.option(fc.constantFrom({}, { roll: "following" as const })),
+				patch: fc.option(
+					fc.record(
+						{ amount: fc.integer({ min: 1, max: 2 }) },
+						{ requiredKeys: [] },
+					),
+				),
+				rule: fc.option(
+					fc.constant({ freq: "monthly" as const, byMonthDay: [10] }),
+					{
+						nil: undefined,
+					},
+				),
+			},
+			{ requiredKeys: ["from"] },
+		),
+		{ maxLength: 4 },
+	),
+});
+// An empty patch is no patch: edits never store one, and neither does compact.
+const occurrences = (series: Series<string, Bill>) =>
+	engine
+		.compile(series)
+		.between("2025-12-01", "2028-02-28", { includeCancelled: true })
+		.map((o) => ({
+			...o,
+			patch: o.patch && Object.keys(o.patch).length ? o.patch : undefined,
+		}));
+
+describe("merge and compact properties", { timeout: 30_000 }, () => {
+	it("compact keeps every occurrence", () => {
+		fc.assert(
+			fc.property(randomSeries, (series) => {
+				expect(occurrences(engine.compact(series))).toEqual(
+					occurrences(series),
+				);
+			}),
+			{ numRuns: 300 },
+		);
+	});
+
+	it("merging with an unchanged side gives the other side's occurrences", () => {
+		fc.assert(
+			fc.property(randomSeries, randomSeries, (b, x) => {
+				const edited = { ...x, start: b.start };
+				const mine = engine.merge(b, edited, b);
+				const theirs = engine.merge(b, b, edited);
+				expect(mine.conflicts).toEqual([]);
+				expect(theirs.conflicts).toEqual([]);
+				expect(occurrences(mine.series)).toEqual(occurrences(edited));
+				expect(occurrences(theirs.series)).toEqual(occurrences(edited));
+			}),
+			{ numRuns: 200 },
+		);
+	});
+});

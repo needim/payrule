@@ -19,7 +19,9 @@ export {
 	type Engine,
 	type EngineOptions,
 	type KeyedSeries,
+	type MergeConflict,
 	type SeriesDiff,
+	type SeriesMerge,
 } from "./engine";
 export {
 	type ChangeEdit,
