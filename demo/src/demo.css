@@ -1,0 +1,2036 @@
+/*
+ * Mini Wageso's layout and touch. The palette, the marks ([data-mark] sets --tone,
+ * --tone-line, --tone-fill), the faces and the focus ring are the docs' (docs/src/styles.css,
+ * imported before this file); everything here is prefixed mw- so nothing collides with the
+ * playground's rules in that file.
+ *
+ * The app is laid out as a phone app, and that changes three of the docs' measures on
+ * purpose: things are sized for a thumb (rows 52px and up, the main button 50px, text 15px
+ * and 16px in fields so iOS doesn't zoom), corners are rounder (12 on controls, 16 on groups,
+ * 22 on sheets), and content sits in groups: rows on one raised surface split by hairlines,
+ * a label above and a note below, as a phone's settings are. The rest holds: grey on
+ * near-black, hairlines and no shadows, the light grey for the one main action, Plex Mono
+ * for figures, a status hue only where a mark says so.
+ *
+ * Every pressable thing answers on press (:active), and hover styles are kept for pointers
+ * that hover, so a tap never leaves one stuck.
+ */
+:root {
+	--mw-surface: var(--card);
+	--mw-line: var(--border);
+	--mw-press: var(--accent);
+	--mw-gutter: 16px;
+	--mw-out: cubic-bezier(0.23, 1, 0.32, 1);
+	--mw-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+}
+
+html {
+	-webkit-tap-highlight-color: transparent;
+	overscroll-behavior: none;
+}
+
+body {
+	background: var(--void);
+	font-size: 15px;
+	font-variant-numeric: tabular-nums;
+}
+
+/* Controls are pressed, not read: no selection, no callout on a long press. */
+.mw-screen :is(button, [role="tab"], [role="radio"], [role="checkbox"], label) {
+	-webkit-user-select: none;
+	user-select: none;
+	-webkit-touch-callout: none;
+}
+
+/* ————— shell ————— */
+
+/* The app is a box the size of the screen with its content scrolling inside, not a page:
+   the bars are its top and bottom, and what is held at the top of a list (`.mw-pin`) sticks
+   to the list's own edge. */
+html,
+body {
+	height: 100%;
+	overflow: hidden;
+}
+
+.mw-screen {
+	height: var(--mw-screen-height, 100dvh);
+	background: var(--void);
+}
+
+.mw-screen:where(:has([data-mw-keyboard-layout])) {
+	--mw-screen-height: var(--mw-resting-app-height);
+}
+
+.mw-app {
+	--bar: 60px;
+	display: flex;
+	flex-direction: column;
+	max-width: 520px;
+	height: 100%;
+	margin-inline: auto;
+	background: var(--background);
+}
+
+.mw-top {
+	flex: none;
+	z-index: 5;
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	height: calc(56px + env(safe-area-inset-top, 0px));
+	padding: env(safe-area-inset-top, 0px) var(--mw-gutter) 0;
+	background: color-mix(in srgb, var(--background) 86%, transparent);
+	backdrop-filter: blur(16px);
+}
+
+.mw-brand {
+	display: inline-flex;
+	align-items: center;
+	gap: 9px;
+	color: var(--foreground);
+	font-size: 17px;
+	font-weight: 600;
+	letter-spacing: -0.025em;
+	text-decoration: none;
+}
+
+.mw-main {
+	flex: 1;
+	min-height: 0;
+	padding: 4px var(--mw-gutter) 40px;
+	overflow-y: auto;
+	overscroll-behavior: contain;
+	scrollbar-width: none;
+}
+
+.mw-main [data-slot="tabs-panel"]:not([hidden]) {
+	padding-block-start: 0;
+}
+
+.mw-view {
+	display: flex;
+	flex-direction: column;
+	gap: 20px;
+}
+
+/* The month and its figure on one line, held at the top once the title and the summary have
+   scrolled away. It takes no room in the list (no height, and its margin takes the view's
+   gap back), so showing it moves nothing. */
+.mw-pin {
+	position: sticky;
+	/* Up against the top bar: the list's own 4px of padding would show a strip above it. */
+	top: -4px;
+	z-index: 4;
+	height: 0;
+	margin-bottom: -20px;
+}
+
+.mw-pin > button {
+	position: absolute;
+	inset: 0 calc(var(--mw-gutter) * -1) auto;
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	height: 46px;
+	padding: 0 calc(var(--mw-gutter) + 4px);
+	border: 0;
+	border-bottom: 1px solid var(--mw-line);
+	background: color-mix(in srgb, var(--background) 86%, transparent);
+	backdrop-filter: blur(16px);
+	cursor: pointer;
+	opacity: 0;
+	translate: 0 -6px;
+	transition:
+		opacity 180ms var(--mw-out),
+		translate 180ms var(--mw-out);
+}
+
+.mw-pin[data-shown] > button {
+	opacity: 1;
+	translate: none;
+}
+
+.mw-pin-title {
+	overflow: hidden;
+	font-size: 15.5px;
+	font-weight: 600;
+	letter-spacing: -0.02em;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.mw-pin-figure {
+	display: flex;
+	flex: none;
+	align-items: baseline;
+	gap: 8px;
+	font-size: 15px;
+	letter-spacing: -0.04em;
+}
+
+.mw-pin-figure > .label {
+	letter-spacing: 0;
+}
+
+/* The tab bar: two views each side, the add button raised in the middle. */
+.mw-tabbar {
+	position: relative;
+	flex: none;
+	z-index: 5;
+	border-top: 1px solid var(--mw-line);
+	background: color-mix(in srgb, var(--background) 90%, transparent);
+	backdrop-filter: blur(16px);
+}
+
+.mw-tabbar [data-slot="tabs-list"] {
+	display: grid;
+	grid-template-columns: 1fr 1fr 76px 1fr 1fr;
+	height: calc(var(--bar) + env(safe-area-inset-bottom, 0px));
+	padding-bottom: env(safe-area-inset-bottom, 0px);
+	border: 0;
+}
+
+.mw-tabbar [data-slot="tabs-tab"]:nth-child(n + 3) {
+	grid-column: span 1;
+}
+
+.mw-tabbar [data-slot="tabs-tab"]:nth-child(3) {
+	grid-column: 4;
+}
+
+.mw-tabbar [data-slot="tabs-tab"] {
+	flex-direction: column;
+	justify-content: center;
+	gap: 4px;
+	height: 100%;
+	margin: 0;
+	padding: 0;
+	border: 0;
+	color: var(--fainter);
+	font-size: 10.5px;
+	font-weight: 500;
+	letter-spacing: 0;
+	transition:
+		color 150ms ease,
+		scale 150ms var(--mw-out);
+}
+
+.mw-tabbar [data-slot="tabs-tab"][data-selected] {
+	color: var(--foreground);
+}
+
+.mw-tabbar [data-slot="tabs-tab"]:active {
+	scale: 0.94;
+}
+
+.mw-tabbar [data-slot="tabs-tab"]:focus-visible {
+	outline-offset: -4px;
+}
+
+.mw-add[data-slot="button"] {
+	position: absolute;
+	top: -14px;
+	left: 50%;
+	width: 56px;
+	height: 56px;
+	padding: 0;
+	translate: -50%;
+	border: 4px solid var(--background);
+	border-radius: 50%;
+	background-clip: padding-box;
+	transition:
+		scale 150ms var(--mw-out),
+		background-color 150ms ease;
+}
+
+.mw-add[data-slot="button"]:active {
+	scale: 0.92;
+}
+
+/* ————— buttons ————— */
+
+/* A round icon button: settings, close, back, the month's arrows. */
+.mw-round:is([data-slot="button"], [data-slot="drawer-close"]) {
+	flex: none;
+	width: 36px;
+	height: 36px;
+	padding: 0;
+	border: 1px solid var(--mw-line);
+	border-radius: 50%;
+	background: var(--mw-surface);
+	color: var(--muted-foreground);
+	transition:
+		scale 150ms var(--mw-out),
+		background-color 150ms ease,
+		color 150ms ease;
+}
+
+.mw-pill[data-slot="button"] {
+	flex: none;
+	height: 34px;
+	padding-inline: 14px;
+	border-radius: 999px;
+	font-size: 14px;
+	font-weight: 600;
+	transition:
+		scale 150ms var(--mw-out),
+		background-color 150ms ease,
+		color 150ms ease;
+}
+
+.mw-pill[data-slot="button"]:not([data-variant="solid"]) {
+	border-color: var(--mw-line);
+	background: var(--mw-surface);
+	color: var(--foreground);
+	font-weight: 500;
+}
+
+/* A way out written as a word, at the start of a sheet's bar. */
+.mw-text[data-slot="drawer-close"] {
+	height: 34px;
+	padding: 0;
+	border: 0;
+	background: none;
+	color: var(--muted-foreground);
+	font-size: 15px;
+	font-weight: 400;
+}
+
+/* The one main action of a sheet: as wide as the sheet. */
+.mw-primary[data-slot="button"] {
+	flex: none;
+	width: 100%;
+	height: 50px;
+	border-radius: 12px;
+	font-size: 16px;
+	font-weight: 600;
+	transition:
+		scale 150ms var(--mw-out),
+		background-color 150ms ease;
+}
+
+.mw-primary[data-slot="button"]:not([data-variant="solid"]) {
+	border-color: var(--mw-line);
+	background: var(--mw-surface);
+	color: var(--foreground);
+}
+
+.mw-primary[data-slot="button"][data-danger] {
+	border-color: var(--red-line);
+	background: var(--red-fill);
+	color: var(--red);
+}
+
+:is(.mw-round, .mw-pill, .mw-primary, .mw-text):active {
+	scale: 0.96;
+}
+
+/*
+ * The docs' button rules (styles.css) change a button on :hover with no media query, and
+ * outrank the rules above. Here a button keeps its own surface under the pointer, and
+ * where nothing hovers (a touch screen, which leaves :hover on the last thing tapped) it
+ * keeps its resting colours too.
+ */
+.mw-screen
+	:is(
+		.mw-round,
+		.mw-pill:not([data-variant="solid"]),
+		.mw-primary:not([data-variant="solid"], [data-danger])
+	):hover:not([data-disabled]) {
+	border-color: var(--mw-line);
+	background-color: var(--mw-surface);
+}
+
+.mw-screen .mw-primary[data-danger]:hover:not([data-disabled]) {
+	border-color: var(--red-line);
+	background-color: var(--red-fill);
+	color: var(--red);
+}
+
+.mw-screen .mw-action[data-danger]:hover:not([data-disabled]) {
+	color: var(--destructive);
+}
+
+@media not ((hover: hover) and (pointer: fine)) {
+	.mw-screen .mw-round:hover:not([data-disabled]) {
+		color: var(--muted-foreground);
+	}
+
+	.mw-screen
+		[data-slot="button"][data-variant="solid"]:hover:not(
+			[data-disabled],
+			[aria-disabled="true"]
+		) {
+		background-color: var(--primary);
+	}
+}
+
+/* ————— titles and cards ————— */
+
+/* A view's large title, with what belongs beside it at the end. */
+.mw-title {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-height: 40px;
+}
+
+/* One line whatever the month: a long name ("September 2026") must not wrap and push the
+   page down as the months go by. */
+.mw-title h2 {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-size: 26px;
+	font-weight: 650;
+	letter-spacing: -0.035em;
+	line-height: 1.1;
+}
+
+.mw-title h2::first-letter {
+	text-transform: uppercase;
+}
+
+.mw-title h2 span {
+	color: var(--fainter);
+	font-weight: 500;
+}
+
+.mw-lede {
+	margin-top: -8px;
+	color: var(--muted-foreground);
+	font-size: 14px;
+	line-height: 1.5;
+}
+
+/* The headline card of a view: one large figure and what explains it. */
+.mw-card {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	margin: 0;
+	padding: 18px;
+	border: 1px solid var(--mw-line);
+	border-radius: 20px;
+	background: var(--mw-surface);
+}
+
+.mw-card figcaption {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+}
+
+/* A figure on one line whatever its length: `fit()` in `ui.tsx` gives the number of
+   characters, and a long one takes a smaller size (a mono character is 0.6em wide, less the
+   tracking) in a line of the same height. The nearest container is the measure. */
+.mw-fit {
+	height: var(--fit-size);
+	font-size: min(var(--fit-size), 100cqi / var(--chars, 8) / 0.57);
+	line-height: var(--fit-size);
+	white-space: nowrap;
+}
+
+.mw-card,
+.mw-progress {
+	container-type: inline-size;
+}
+
+.mw-card-figure {
+	--fit-size: 34px;
+	font-family: var(--font-mono);
+	font-weight: 500;
+	letter-spacing: -0.05em;
+}
+
+[data-negative] {
+	color: var(--red);
+}
+
+.mw-card-split {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 16px;
+	margin-top: 8px;
+	padding-top: 16px;
+	border-top: 1px solid var(--mw-line);
+}
+
+.mw-progress {
+	display: flex;
+	flex-direction: column;
+	gap: 7px;
+	min-width: 0;
+}
+
+.mw-progress-figure {
+	--fit-size: 16px;
+	font-family: var(--font-mono);
+	letter-spacing: -0.04em;
+}
+
+.mw-progress-bar {
+	height: 4px;
+	overflow: hidden;
+	border-radius: 2px;
+	background: var(--control);
+}
+
+.mw-progress-bar > span {
+	display: block;
+	height: 100%;
+	border-radius: 2px;
+	background: var(--foreground);
+	transform-origin: left;
+	transition: transform 300ms var(--mw-out);
+}
+
+.mw-progress-note {
+	overflow: hidden;
+	color: var(--faint);
+	font-size: 12px;
+	line-height: 1;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+/* ————— segmented controls ————— */
+
+.mw-screen [data-slot="segmented-control"] {
+	align-self: stretch;
+	display: flex;
+	padding: 3px;
+	border-color: var(--mw-line);
+	border-radius: 12px;
+	background: var(--mw-surface);
+}
+
+.mw-screen [data-slot="segmented-control-item"] {
+	flex: 1;
+	gap: 6px;
+	height: 36px;
+	padding-inline: 10px;
+	border-radius: 9px;
+	font-size: 14.5px;
+	font-weight: 500;
+}
+
+.mw-screen [data-slot="segmented-control-indicator"] {
+	left: 0;
+	translate: var(--segmented-control-indicator-left) 0;
+	border-color: var(--dash);
+	border-radius: 9px;
+	background: var(--control);
+}
+
+/* The key slides to the choice, but only while the control is in use: it is placed, not
+   slid, when a sheet first shows it. */
+.mw-screen
+	[data-slot="segmented-control"]:is(:active, :focus-within)
+	[data-slot="segmented-control-indicator"] {
+	transition:
+		translate 220ms var(--mw-in-out),
+		width 220ms var(--mw-in-out);
+}
+
+/* ————— groups of rows ————— */
+
+.mw-group {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+}
+
+.mw-group-title {
+	display: flex;
+	align-items: baseline;
+	justify-content: space-between;
+	gap: 12px;
+	margin: 0 4px 8px;
+	color: var(--tone, var(--muted-foreground));
+	font-size: 13px;
+	font-weight: 500;
+	letter-spacing: -0.005em;
+}
+
+.mw-group-title::first-letter {
+	text-transform: uppercase;
+}
+
+.mw-group-title > span {
+	color: var(--faint);
+	font-family: var(--font-mono);
+	font-size: 12.5px;
+	font-weight: 400;
+	letter-spacing: -0.03em;
+}
+
+.mw-group-body {
+	margin: 0;
+	padding: 0;
+	overflow: hidden;
+	border: 1px solid var(--mw-line);
+	border-radius: 16px;
+	background: var(--mw-surface);
+	list-style: none;
+}
+
+/* Hairlines between rows start where the text does. */
+.mw-group-body > * + * {
+	box-shadow: inset 0 1px 0 var(--mw-line);
+}
+
+.mw-group-note {
+	margin: 8px 4px 0;
+	color: var(--faint);
+	font-size: 12.5px;
+	line-height: 1.45;
+}
+
+/* A row: its label at the start, its control or value at the end. */
+.mw-line {
+	display: flex;
+	flex-direction: row;
+	align-items: center;
+	justify-content: space-between;
+	gap: 16px;
+	min-height: 52px;
+	padding-inline: 16px;
+}
+
+.mw-line > :first-child {
+	flex: none;
+	max-width: 60%;
+	color: var(--foreground);
+	font-size: 15px;
+	font-weight: 400;
+	line-height: 1.25;
+}
+
+.mw-line-control {
+	display: flex;
+	flex: 1;
+	align-items: center;
+	justify-content: flex-end;
+	min-width: 0;
+}
+
+.mw-line-value {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: flex-end;
+	gap: 4px;
+	color: var(--muted-foreground);
+	font-family: var(--font-mono);
+	font-size: 13.5px;
+	letter-spacing: -0.02em;
+	text-align: end;
+}
+
+/* Controls in a row have no box of their own: the row is the field. */
+.mw-line [data-slot="input"],
+.mw-line [data-slot="date-picker-input"] {
+	width: 100%;
+	height: 52px;
+	padding: 0;
+	border: 0;
+	border-radius: 0;
+	background: transparent;
+	color: var(--foreground);
+	font-size: 16px;
+	text-align: end;
+}
+
+.mw-line
+	:is([data-slot="input"], [data-slot="date-picker-input"]):focus-visible,
+.mw-line [data-slot="date-picker"]:has(:focus-visible) {
+	outline: none;
+}
+
+.mw-line:focus-within {
+	background: var(--mw-press);
+}
+
+.mw-line [data-slot="date-picker"] {
+	display: flex;
+	align-items: center;
+	justify-content: flex-end;
+	gap: 6px;
+	width: 100%;
+}
+
+.mw-line [data-slot="date-picker-input"] {
+	flex: 1;
+	min-width: 0;
+}
+
+/* In the row's flow, but still positioned: on a touch screen ui-sdk widens a trigger's hit
+   area with an absolute `::after`, which takes the nearest positioned ancestor's box. Left
+   static, that was the whole sheet, and every touch in the form opened the date picker. */
+.mw-line [data-slot="date-picker-trigger"] {
+	position: relative;
+	inset: auto;
+	flex: none;
+	width: 32px;
+	height: 32px;
+	margin: 0;
+	border-radius: 50%;
+	color: var(--muted-foreground);
+}
+
+.mw-line [data-slot="select-trigger"] {
+	justify-content: flex-end;
+	width: auto;
+	max-width: 100%;
+	height: 52px;
+	padding: 0;
+	gap: 6px;
+	border: 0;
+	background: transparent;
+	color: var(--muted-foreground);
+	font-size: 15px;
+	text-align: end;
+	white-space: nowrap;
+}
+
+/* The docs give a select its own ground when hovered or open; in a row there is no box to
+   fill, so the row answers instead (it takes the press colour while the list is open). */
+.mw-line
+	[data-slot="select-trigger"]:is(
+		:hover,
+		:active,
+		:focus-visible,
+		[data-open]
+	):not([data-disabled]) {
+	background: transparent;
+	outline: none;
+}
+
+.mw-line:has([data-slot="select-trigger"]:is(:active, [data-open])) {
+	background: var(--mw-press);
+}
+
+.mw-line [data-slot="segmented-control"] {
+	align-self: center;
+	width: auto;
+	padding: 2px;
+	border: 0;
+	border-radius: 10px;
+	background: var(--background);
+}
+
+.mw-line [data-slot="segmented-control-item"] {
+	flex: none;
+	height: 32px;
+	border-radius: 8px;
+	font-size: 14px;
+}
+
+.mw-line [data-slot="segmented-control-indicator"] {
+	border-radius: 8px;
+}
+
+.mw-count [data-slot="number-input-group"] {
+	height: 36px;
+	border-color: var(--mw-line);
+	border-radius: 12px;
+	background: var(--background);
+}
+
+.mw-count [data-slot="number-input-group"] {
+	overflow: hidden;
+}
+
+.mw-count [data-slot="number-input-control"] {
+	width: 3rem;
+	height: 100%;
+	border-block: 0;
+	border-radius: 0;
+	background: transparent;
+	font-size: 16px;
+}
+
+.mw-count
+	:is(
+		[data-slot="number-input-decrement"],
+		[data-slot="number-input-increment"]
+	) {
+	width: 36px;
+	height: 100%;
+	border: 0;
+	border-radius: 0;
+	background: transparent;
+	color: var(--muted-foreground);
+}
+
+/* A row that does something: icon, words, chevron. */
+.mw-action:is([data-slot="button"], [data-slot="alert-dialog-trigger"]) {
+	display: flex;
+	align-items: center;
+	justify-content: flex-start;
+	gap: 12px;
+	width: 100%;
+	height: 52px;
+	padding-inline: 16px;
+	border: 0;
+	border-radius: 0;
+	background: transparent;
+	color: var(--foreground);
+	font-size: 15px;
+	font-weight: 400;
+	text-align: start;
+	transition: background-color 150ms ease;
+}
+
+.mw-action:is([data-disabled], :disabled) {
+	opacity: 0.38;
+}
+
+.mw-action > svg:first-child {
+	flex: none;
+	color: var(--muted-foreground);
+}
+
+.mw-action .mw-chevron {
+	margin-inline-start: auto;
+	color: var(--fainter);
+}
+
+.mw-action[data-danger],
+.mw-action[data-danger] > svg:first-child {
+	color: var(--destructive);
+}
+
+@media (hover: hover) and (pointer: fine) {
+	.mw-action:hover,
+	.mw-row:hover,
+	.mw-month-row:hover {
+		background-color: color-mix(in srgb, var(--mw-press) 55%, transparent);
+	}
+}
+
+/* Down at once, back up eased: the press is the user's, the release is the app's. */
+.mw-action:active,
+.mw-row:active,
+.mw-month-row:active {
+	background-color: var(--mw-press);
+	transition-duration: 0s;
+}
+
+/* These are buttons, and the docs' own pressed colour for a button (`styles.css`) outranks
+   the rule above. A payment's button stays clear, so the row is one colour from the check to
+   the amount; the others take the press colour themselves. */
+.mw-row-open[data-slot="button"]:active:not([data-disabled]) {
+	background-color: transparent;
+}
+
+:is(.mw-action, .mw-month-row, .mw-more)[data-slot="button"]:active:not(
+		[data-disabled]
+	) {
+	background-color: var(--mw-press);
+}
+
+/* ————— payments ————— */
+
+/* One height for every row: a long list renders only the rows on screen and stands in for
+   the rest by this height (`ROW` in `views.tsx`). */
+.mw-row {
+	display: flex;
+	align-items: center;
+	height: 66px;
+	padding-inline-start: 14px;
+	transition: background-color 150ms ease;
+}
+
+/* The check is a circle, filled green when paid; its hit area is the row's height. */
+.mw-row [data-slot="checkbox"] {
+	flex: none;
+	width: 24px;
+	height: 24px;
+	border-width: 1.5px;
+	border-radius: 50%;
+	transition:
+		scale 150ms var(--mw-out),
+		background-color 150ms ease,
+		border-color 150ms ease;
+}
+
+.mw-row [data-slot="checkbox"]:not([data-checked]) {
+	border-color: #555555;
+}
+
+.mw-row [data-slot="checkbox"][data-checked] {
+	border-color: var(--green);
+	background: var(--green);
+	color: var(--background);
+}
+
+.mw-row [data-slot="checkbox"]:active {
+	scale: 0.86;
+}
+
+/* The tick pops in from most of its size, never from nothing, and leaves faster. */
+.mw-row [data-slot="checkbox-indicator"] {
+	display: grid;
+	place-items: center;
+	width: auto;
+	height: auto;
+	transition:
+		opacity 160ms var(--mw-out),
+		scale 160ms var(--mw-out);
+}
+
+.mw-row
+	[data-slot="checkbox-indicator"]:is(
+		[data-starting-style],
+		[data-ending-style]
+	) {
+	opacity: 0;
+	scale: 0.6;
+}
+
+.mw-row [data-slot="checkbox-indicator"][data-ending-style] {
+	transition-duration: 100ms;
+}
+
+:is(.mw-row-name, .mw-row-amount) {
+	transition: color 200ms ease;
+}
+
+:is(.mw-row-open, .mw-month-row)[data-slot="button"] {
+	flex: 1;
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) auto;
+	align-items: center;
+	gap: 12px;
+	width: 100%;
+	height: auto;
+	min-height: 64px;
+	min-width: 0;
+	padding: 11px 16px 11px 12px;
+	border: 0;
+	border-radius: 0;
+	background: transparent;
+	color: var(--foreground);
+	font-weight: 400;
+	text-align: start;
+}
+
+.mw-month-row[data-slot="button"] {
+	padding-inline-start: 16px;
+	transition: background-color 150ms ease;
+}
+
+.mw-month-row[data-active] {
+	background-color: var(--mw-press);
+}
+
+:is(.mw-row-open, .mw-month-row):focus-visible {
+	outline-offset: -3px;
+	border-radius: 12px;
+}
+
+.mw-row-main {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	min-width: 0;
+}
+
+.mw-row-name {
+	overflow: hidden;
+	font-size: 15.5px;
+	font-weight: 500;
+	letter-spacing: -0.015em;
+	line-height: 1.25;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+/* A right-to-left name reads its own way but stays at the row's start. */
+.mw-row-name[dir] {
+	text-align: left;
+}
+
+.mw-row-date[data-mark] {
+	color: var(--tone);
+}
+
+/* The way to the rows a long list leaves out. */
+.mw-more[data-slot="button"] {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	width: 100%;
+	height: 48px;
+	padding: 0 16px;
+	border: 0;
+	border-radius: 0;
+	background: none;
+	color: var(--muted-foreground);
+	font-size: 14.5px;
+	font-weight: 500;
+}
+
+.mw-more[data-slot="button"]:active {
+	background: var(--mw-press);
+}
+
+.mw-more > .mw-mono {
+	color: var(--faint);
+	font-size: 13px;
+}
+
+.mw-avatar-initial {
+	display: inline-grid;
+	place-items: center;
+	background: var(--control);
+	color: var(--muted-foreground);
+	font-weight: 600;
+	line-height: 1;
+}
+
+.mw-row-name::first-letter {
+	text-transform: uppercase;
+}
+
+/* One line of a fixed height: the picture and the date, which takes the status' colour
+   (overdue, today); the marks themselves are in the payment's sheet. On a narrow list the
+   weekday goes, to leave the date whole. */
+.mw-row-sub {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0 6px;
+	height: 20px;
+	overflow: hidden;
+	color: var(--faint);
+	font-size: 13px;
+	line-height: 20px;
+	white-space: nowrap;
+}
+
+.mw-row-sub > * {
+	flex: none;
+}
+
+.mw-row-sub > .mw-chip {
+	height: 19px;
+	margin-block: 0.5px;
+}
+
+.mw-group-body.mw-rows {
+	container-type: inline-size;
+	/* A windowed list swaps the rows under the scroll position; the browser must not pick one
+	   of its stand-ins as the thing to hold still. */
+	overflow-anchor: none;
+}
+
+@container (max-width: 340px) {
+	.mw-weekday {
+		display: none;
+	}
+}
+
+/* A date or an amount inside a line of text: the mono face, as every figure is. */
+.mw-mono {
+	font-family: var(--font-mono);
+	letter-spacing: -0.035em;
+}
+
+.mw-row-amount {
+	font-family: var(--font-mono);
+	font-size: 15px;
+	letter-spacing: -0.04em;
+	white-space: nowrap;
+}
+
+/* The amount on the name's line and its number (3/12) on the date's; the second line is
+   there for a one-off payment too, so every amount sits at the same height. */
+.mw-row-end {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-end;
+	gap: 4px;
+}
+
+.mw-row-end > .mw-row-amount {
+	line-height: 19.375px;
+}
+
+.mw-count {
+	display: inline-flex;
+	align-items: center;
+}
+
+.mw-row-count {
+	height: 20px;
+	color: var(--faint);
+	font-size: 12px;
+	line-height: 20px;
+}
+
+.mw-row-amount[data-kind="expense"] {
+	color: var(--muted-foreground);
+}
+
+/* Paid and cancelled rows step back; a cancelled amount is struck through. */
+.mw-row:is([data-status="paid"], [data-status="cancelled"])
+	:is(.mw-row-name, .mw-row-amount) {
+	color: var(--faint);
+}
+
+.mw-row[data-status="cancelled"] .mw-row-amount {
+	text-decoration: line-through;
+}
+
+.mw-avatar {
+	flex: none;
+	border-radius: 50%;
+}
+
+/* A mark as a tinted mono chip. */
+.mw-chip {
+	display: inline-flex;
+	align-items: center;
+	height: 19px;
+	padding: 0 7px;
+	border: 1px solid var(--tone-line);
+	border-radius: 999px;
+	background: var(--tone-fill);
+	color: var(--tone);
+	font-family: var(--font-mono);
+	font-size: 11px;
+	font-weight: 400;
+	letter-spacing: -0.016em;
+	line-height: 1;
+	white-space: nowrap;
+}
+
+.mw-chip[data-mark="cancelled"] {
+	border-style: dashed;
+}
+
+.mw-empty {
+	padding: 36px 20px;
+	border: 1px dashed var(--input);
+	border-radius: 16px;
+	color: var(--muted-foreground);
+	font-size: 14.5px;
+	text-align: center;
+}
+
+.mw-note {
+	padding: 10px 14px;
+	border: 1px solid var(--tone-line, var(--input));
+	border-radius: 12px;
+	background: var(--tone-fill, transparent);
+	color: var(--tone, var(--muted-foreground));
+	font-size: 13.5px;
+}
+
+/* ————— calendar ————— */
+
+.mw-calendar[data-slot="calendar"] {
+	display: grid;
+	width: 100%;
+	padding: 14px 10px 10px;
+	border-color: var(--mw-line);
+	border-radius: 20px;
+	background: var(--mw-surface);
+}
+
+.mw-calendar [data-slot="calendar-heading"] {
+	font-size: 17px;
+	font-weight: 600;
+	letter-spacing: -0.02em;
+}
+
+.mw-calendar [data-slot="calendar-heading"]::first-letter {
+	text-transform: uppercase;
+}
+
+.mw-calendar :is([data-slot="calendar-previous"], [data-slot="calendar-next"]) {
+	width: 36px;
+	height: 36px;
+	border-radius: 50%;
+	color: var(--muted-foreground);
+}
+
+.mw-calendar [data-slot="calendar-grid"] {
+	width: 100%;
+	border-collapse: separate;
+	border-spacing: 2px;
+	table-layout: fixed;
+}
+
+.mw-calendar [data-slot="calendar-weekday"] {
+	width: auto;
+	color: var(--fainter);
+	font-size: 11.5px;
+	font-weight: 500;
+}
+
+.mw-calendar [data-slot="calendar-day"] {
+	width: auto;
+	height: 46px;
+	border: 1px solid transparent;
+	border-radius: 12px;
+	background: transparent;
+	color: var(--foreground);
+	font-family: var(--font-mono);
+	font-size: 14px;
+	cursor: pointer;
+	transition: background-color 150ms ease;
+}
+
+.mw-calendar [data-slot="calendar-day"][data-off] {
+	color: var(--faint);
+}
+
+.mw-calendar [data-slot="calendar-day"][data-holiday] {
+	color: var(--pink);
+}
+
+.mw-calendar [data-slot="calendar-day"][data-outside] {
+	color: var(--fainter);
+	opacity: 0.55;
+}
+
+.mw-calendar [data-slot="calendar-day"][data-today] {
+	color: var(--blue);
+	font-weight: 500;
+}
+
+.mw-calendar [data-slot="calendar-day"]:active {
+	background-color: var(--mw-press);
+}
+
+.mw-calendar [data-slot="calendar-day"][data-selected] {
+	border-color: var(--dash);
+	background-color: var(--control);
+}
+
+.mw-day-number {
+	display: block;
+	line-height: 1;
+}
+
+.mw-calendar .mw-dots {
+	display: flex;
+	justify-content: center;
+	gap: 2px;
+	height: 5px;
+	margin-top: 6px;
+}
+
+.mw-dot {
+	width: 5px;
+	height: 5px;
+	border-radius: 50%;
+	background: var(--tone);
+}
+
+/* ————— forecast ————— */
+
+.mw-chart {
+	display: block;
+	width: 100%;
+	height: auto;
+	margin-top: 4px;
+	touch-action: pan-y;
+}
+
+.mw-chart-zero {
+	stroke: var(--input);
+	stroke-width: 1;
+	stroke-dasharray: 2 3;
+}
+
+.mw-chart-cursor {
+	stroke: var(--dash);
+	stroke-width: 1;
+}
+
+.mw-chart-line {
+	fill: none;
+	stroke: var(--foreground);
+	stroke-width: 2;
+	stroke-linecap: round;
+	stroke-linejoin: round;
+}
+
+.mw-chart-point {
+	fill: var(--foreground);
+	stroke: var(--mw-surface);
+	stroke-width: 2;
+}
+
+.mw-chart-tick {
+	fill: var(--faint);
+	font-family: var(--font-mono);
+	font-size: 9px;
+}
+
+/* ————— stored data ————— */
+
+.mw-json {
+	margin: 0;
+	padding: 14px;
+	overflow-x: auto;
+	border: 1px solid var(--mw-line);
+	border-radius: 16px;
+	background: var(--mw-surface);
+	color: var(--muted-foreground);
+	font-family: var(--font-mono);
+	font-size: 12px;
+	line-height: 1.55;
+	tab-size: 2;
+	-webkit-user-select: text;
+	user-select: text;
+}
+
+/* ————— sheets ————— */
+
+/* A panel from the bottom edge: a grip, a bar (way out, title, main action), then groups
+   on a surface one step above the sheet's own. */
+.mw-sheet[data-slot="drawer-content"] {
+	--mw-surface: #1a1a1a;
+	--mw-line: #2a2a2a;
+	--mw-press: #242424;
+	--mw-sheet-max-height: calc(var(--mw-viewport-height, 100dvh) * 0.92);
+	gap: 0;
+	max-width: 520px;
+	/* iOS Safari keeps the layout viewport tall when the keyboard opens. */
+	max-height: min(
+		var(--mw-sheet-max-height),
+		calc(
+			var(--mw-viewport-height, var(--visual-viewport-height, 100dvh)) -
+				env(safe-area-inset-top, 0px)
+		)
+	);
+	padding: 0;
+	border-color: var(--mw-line);
+	border-start-start-radius: 22px;
+	border-start-end-radius: 22px;
+	background: var(--card);
+}
+
+.mw-grip {
+	flex: none;
+	width: 36px;
+	height: 5px;
+	margin: 8px auto 0;
+	border-radius: 3px;
+	background: var(--dash);
+}
+
+.mw-sheet-bar {
+	flex: none;
+	display: grid;
+	grid-template-columns: 1fr auto 1fr;
+	align-items: center;
+	gap: 12px;
+	min-height: 56px;
+	padding: 4px var(--mw-gutter) 8px;
+}
+
+.mw-sheet-bar [data-slot="drawer-title"] {
+	/* A long name is read here in full: up to three lines (the form takes 60 characters). */
+	display: -webkit-box;
+	overflow: hidden;
+	max-width: 52vw;
+	font-size: 16.5px;
+	font-weight: 600;
+	letter-spacing: -0.02em;
+	line-height: 1.25;
+	text-align: center;
+	text-wrap: balance;
+	overflow-wrap: anywhere;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 3;
+}
+
+.mw-sheet-head {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 1px;
+	min-width: 0;
+}
+
+.mw-sheet-sub {
+	color: var(--muted-foreground);
+	font-size: 12px;
+	line-height: 15px;
+	letter-spacing: -0.03em;
+	white-space: nowrap;
+	opacity: 0;
+	translate: 0 -3px;
+	transition:
+		opacity 180ms var(--mw-out),
+		translate 180ms var(--mw-out);
+}
+
+.mw-sheet-sub[data-shown] {
+	opacity: 1;
+	translate: none;
+}
+
+.mw-sheet-lead {
+	display: flex;
+	justify-content: flex-start;
+}
+
+.mw-sheet-trail {
+	display: flex;
+	justify-content: flex-end;
+}
+
+.mw-sheet-body,
+.mw-form {
+	display: flex;
+	flex-direction: column;
+	gap: 20px;
+}
+
+.mw-sheet-body {
+	min-height: 0;
+	padding: 8px var(--mw-gutter) calc(24px + env(safe-area-inset-bottom, 0px));
+	overflow-y: auto;
+	overscroll-behavior: contain;
+	scrollbar-width: none;
+}
+
+/* Use the same viewport measurement for the drawer's position and content height. */
+[data-slot="drawer-viewport"]:where(:has(> .mw-sheet[data-driver="pointer"])) {
+	inset-block: var(--mw-viewport-top, 0px) auto !important;
+	height: var(--mw-viewport-height, 100dvh) !important;
+}
+
+[data-mw-keyboard-layout]
+	> .mw-sheet[data-driver="pointer"][data-open]:not([data-dragging]) {
+	/* Keep the drawer spring out of keyboard layout until the viewport settles. */
+	translate: none !important;
+}
+
+/* Chrome on iOS can make the viewport wider than it is tall while typing in portrait. */
+@media (max-width: 559px) {
+	.mw-sheet[data-driver="pointer"]:has(> .mw-sheet-body > .mw-form) {
+		/* Keep the form header in place as the area below it resizes for the keyboard. */
+		height: calc(100% - max(52px, env(safe-area-inset-top, 0px)));
+		max-height: none;
+	}
+}
+
+[data-slot="drawer-viewport"][data-keyboard] {
+	/* Chrome on iOS can resize the layout itself. Only subtract the keyboard's overlap. */
+	--keyboard-inset: max(
+		0px,
+		calc(
+			100dvh - var(--visual-viewport-height) - var(--visual-viewport-top, 0px)
+		)
+	) !important;
+
+	> .mw-sheet:not(:has(.mw-sheet[data-open])) > .mw-sheet-body {
+		padding-bottom: 24px;
+	}
+}
+
+/* Safari's landscape keyboard can leave less room than the sheet header alone. */
+@media (min-width: 560px) and (max-height: 430px) {
+	[data-slot="drawer-viewport"][data-keyboard]
+		.mw-sheet:has(> .mw-sheet-body input:focus) {
+		> :is(.mw-grip, .mw-sheet-bar) {
+			display: none;
+		}
+
+		> .mw-sheet-body {
+			padding-block: 2px;
+		}
+
+		.mw-amount :is(.mw-amount-sign, [data-slot="number-input-control"]) {
+			height: 36px;
+			font-size: 28px;
+			line-height: 36px;
+		}
+	}
+}
+
+/* A drawer that is closing (`data-closed` is there while it animates out) lets touches through
+   to the page, and so does one flicked away and still travelling (`data-leaving`, set in
+   `ui.tsx`); without this its viewport and backdrop cover the screen until the slide ends. The drawer writes `pointer-events` in style attributes. */
+:is([data-slot="drawer-viewport"], [data-slot="drawer-backdrop"])[data-closed],
+[data-slot="drawer-viewport"]:is([data-closed], [data-leaving]) *,
+[data-slot="drawer-viewport"][data-leaving],
+:is(:has(> [data-slot="drawer-viewport"][data-leaving]))
+	> [data-slot="drawer-backdrop"] {
+	pointer-events: none !important;
+}
+
+/* A sheet steps back a little while another is open over it. */
+.mw-sheet[data-slot="drawer-content"] {
+	transform-origin: 50% 0;
+	scale: calc(1 - var(--drawer-stack, 0) * 0.04);
+}
+
+.mw-sheet-note {
+	color: var(--muted-foreground);
+	font-size: 14px;
+	line-height: 1.5;
+	text-align: center;
+}
+
+/* An occurrence at a glance: which way the money goes, how much, whose, and its marks. */
+.mw-hero {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 12px;
+	padding-block: 4px 8px;
+	text-align: center;
+	container-type: inline-size;
+}
+
+.mw-hero-icon {
+	display: grid;
+	place-items: center;
+	width: 44px;
+	height: 44px;
+	border: 1px solid var(--mw-line);
+	border-radius: 50%;
+	background: var(--mw-surface);
+	color: var(--muted-foreground);
+}
+
+.mw-hero-amount {
+	--fit-size: 40px;
+	font-family: var(--font-mono);
+	font-weight: 500;
+	letter-spacing: -0.055em;
+}
+
+.mw-hero:is([data-status="paid"], [data-status="cancelled"]) .mw-hero-amount {
+	color: var(--muted-foreground);
+}
+
+.mw-hero[data-status="cancelled"] .mw-hero-amount {
+	text-decoration: line-through;
+}
+
+.mw-hero-sub {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: center;
+	gap: 6px;
+	color: var(--muted-foreground);
+	font-size: 14px;
+}
+
+.mw-hero-marks {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: center;
+	gap: 4px;
+}
+
+/* The entry's payments around this one: five places, this one in the middle. */
+.mw-around {
+	display: grid;
+	grid-template-columns: repeat(5, minmax(0, 1fr));
+	gap: 6px;
+}
+
+.mw-near {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 3px;
+	min-width: 0;
+	height: 68px;
+	padding: 10px 2px 0;
+	border: 1px solid var(--mw-line);
+	border-radius: 14px;
+	background: var(--mw-surface);
+	color: var(--muted-foreground);
+	white-space: nowrap;
+	transition:
+		background-color 160ms ease,
+		scale 160ms var(--mw-out);
+}
+
+.mw-near[data-empty] {
+	border-style: dashed;
+	background: none;
+	opacity: 0.5;
+}
+
+button.mw-near {
+	cursor: pointer;
+}
+
+button.mw-near:active {
+	background: var(--mw-press);
+	scale: 0.96;
+}
+
+.mw-near[aria-current] {
+	border-color: var(--muted-foreground);
+	background: var(--mw-press);
+	color: var(--foreground);
+	cursor: default;
+	scale: none;
+}
+
+.mw-near > span {
+	max-width: 100%;
+	overflow: hidden;
+	font-family: var(--font-mono);
+}
+
+.mw-near-date {
+	font-size: 12px;
+	line-height: 16px;
+	letter-spacing: -0.03em;
+}
+
+.mw-near-amount {
+	color: var(--faint);
+	font-size: 11px;
+	line-height: 14px;
+	letter-spacing: -0.05em;
+}
+
+.mw-near[data-status="cancelled"] .mw-near-amount {
+	text-decoration: line-through;
+}
+
+.mw-near-foot {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	color: var(--faint);
+	font-size: 10.5px;
+	line-height: 14px;
+	letter-spacing: -0.03em;
+}
+
+.mw-near-dot {
+	flex: none;
+	width: 6px;
+	height: 6px;
+	border-radius: 50%;
+	background: var(--tone, var(--faint));
+}
+
+.mw-near-dot[data-mark="neutral"] {
+	background: none;
+	box-shadow: inset 0 0 0 1px var(--faint);
+}
+
+@media (hover: hover) and (pointer: fine) {
+	button.mw-near:not([aria-current]):hover {
+		background: var(--mw-press);
+	}
+}
+
+/* The amount as a headline you type over. */
+.mw-amount[data-slot="field"] {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 6px;
+	padding-block: 8px 4px;
+}
+
+.mw-amount [data-slot="field-label"] {
+	color: var(--faint);
+	font-size: 13px;
+	font-weight: 500;
+}
+
+.mw-amount [data-slot="number-input"] {
+	width: 100%;
+	container-type: inline-size;
+}
+
+.mw-amount [data-slot="number-input-group"] {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	gap: 2px;
+	width: 100%;
+	height: auto;
+	border: 0;
+	background: transparent;
+}
+
+.mw-amount-sign {
+	color: var(--fainter);
+	font-family: var(--font-mono);
+	font-size: 34px;
+	font-weight: 500;
+	line-height: 60px;
+}
+
+.mw-amount [data-slot="number-input-control"] {
+	field-sizing: content;
+	width: auto;
+	min-width: 2ch;
+	max-width: 100%;
+	height: 60px;
+	padding: 0;
+	border: 0;
+	background: transparent;
+	color: var(--foreground);
+	font-family: var(--font-mono);
+	/* As `.mw-fit`: a long amount takes a smaller size instead of leaving the field. */
+	font-size: clamp(16px, 100cqi / var(--chars, 8) / 0.6, 44px);
+	font-weight: 500;
+	letter-spacing: -0.055em;
+	text-align: center;
+	caret-color: var(--blue);
+}
+
+.mw-amount [data-slot="number-input-group"]:has(:focus-visible) {
+	outline: none;
+}
+
+.mw-error {
+	color: var(--red);
+	font-size: 13px;
+	text-align: center;
+}
+
+.mw-preview-text {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-height: 52px;
+	padding: 12px 16px;
+	font-size: 15px;
+	line-height: 1.35;
+}
+
+.mw-preview-text svg {
+	flex: none;
+	color: var(--faint);
+}
+
+.mw-about {
+	color: var(--faint);
+	font-size: 13px;
+	text-align: center;
+}
+
+.mw-about a {
+	color: var(--muted-foreground);
+}
+
+.mw-credit {
+	display: none;
+}
+
+/* ————— dialogs and toasts ————— */
+
+.mw-screen [data-slot="alert-dialog-content"] {
+	gap: 8px;
+	width: min(22rem, calc(100% - 2rem));
+	padding: 22px 20px 16px;
+	border-color: #2a2a2a;
+	border-radius: 22px;
+	background: #1a1a1a;
+	text-align: center;
+}
+
+.mw-screen [data-slot="alert-dialog-title"] {
+	font-size: 17px;
+}
+
+.mw-screen [data-slot="alert-dialog-description"] {
+	color: var(--muted-foreground);
+	font-size: 14px;
+	line-height: 1.45;
+}
+
+.mw-dialog-actions {
+	display: grid;
+	grid-template-columns: 1fr 1fr;
+	gap: 8px;
+	margin-top: 12px;
+}
+
+.mw-dialog-actions [data-slot="alert-dialog-close"] {
+	height: 46px;
+	border-color: #333333;
+	border-radius: 12px;
+	background: #242424;
+	color: var(--foreground);
+	font-size: 15px;
+	font-weight: 500;
+}
+
+.mw-dialog-actions [data-slot="alert-dialog-close"][data-danger] {
+	border-color: var(--red-line);
+	background: var(--red-fill);
+	color: var(--red);
+	font-weight: 600;
+}
+
+.mw-dialog-actions [data-slot="alert-dialog-close"]:active {
+	scale: 0.97;
+}
+
+/* Leave the top bar's settings button reachable while Undo is visible. */
+.mw-toasts[data-slot="toast-region"] {
+	--mw-toast-frame-width: min(100vw, 520px);
+	width: min(22rem, calc(var(--mw-toast-frame-width) - 128px));
+	margin-top: calc(6px + env(safe-area-inset-top, 0px));
+}
+
+.mw-toasts [data-slot="toast"] {
+	padding: 8px 8px 8px 16px;
+	border-color: var(--dash);
+	border-radius: 16px;
+	background: #1f1f1f;
+}
+
+.mw-toasts [data-slot="toast-title"] {
+	font-size: 14.5px;
+	font-weight: 500;
+}
+
+.mw-toasts [data-slot="toast-action"] {
+	height: 34px;
+	padding-inline: 14px;
+	border-radius: 10px;
+	font-weight: 600;
+}
+
+/* Popups from a row: the select's list and the date picker's month. */
+:is([data-slot="select-content"], [data-slot="date-picker-content"]) {
+	border-radius: 16px;
+}
+
+[data-slot="select-item"] {
+	min-height: 44px;
+	border-radius: 10px;
+	font-size: 15px;
+}
+
+/* ————— motion ————— */
+
+/* A sheet's step (the amount, the date, the cancel question) settles in when it replaces
+   the one before: a short rise and fade, so the change reads as a step, not a jump. */
+.mw-sheet-body > * {
+	transition:
+		opacity 220ms var(--mw-out),
+		translate 220ms var(--mw-out);
+
+	@starting-style {
+		opacity: 0;
+		translate: 0 8px;
+	}
+}
+
+/* Lists and dates open from the row that opened them, and close faster than they open. */
+:is([data-slot="select-content"], [data-slot="date-picker-content"]) {
+	transform-origin: var(--transform-origin);
+	transition:
+		opacity 160ms var(--mw-out),
+		scale 160ms var(--mw-out);
+}
+
+:is([data-slot="select-content"], [data-slot="date-picker-content"]):is(
+	[data-starting-style],
+	[data-ending-style]
+) {
+	opacity: 0;
+	scale: 0.96;
+}
+
+:is(
+	[data-slot="select-content"],
+	[data-slot="date-picker-content"]
+)[data-ending-style] {
+	transition-duration: 110ms;
+}
+
+/* A question comes up from the middle, where it will sit. */
+.mw-screen [data-slot="alert-dialog-content"] {
+	transition:
+		opacity 200ms var(--mw-out),
+		scale 240ms var(--mw-out);
+}
+
+.mw-screen
+	[data-slot="alert-dialog-content"]:is(
+		[data-starting-style],
+		[data-ending-style]
+	) {
+	opacity: 0;
+	scale: 0.95;
+}
+
+.mw-screen [data-slot="alert-dialog-content"][data-ending-style] {
+	transition-duration: 140ms;
+}
+
+[data-slot="alert-dialog-backdrop"] {
+	transition: opacity 200ms ease;
+}
+
+[data-slot="alert-dialog-backdrop"]:is(
+	[data-starting-style],
+	[data-ending-style]
+) {
+	opacity: 0;
+}
+
+/* A toast drops from the top bar it sits under and leaves the way it came; it follows a
+   finger that swipes it away. Transitions, so a second edit retargets the first one's toast. */
+.mw-toasts [data-slot="toast"] {
+	translate: var(--toast-swipe-x, 0px) var(--toast-swipe-y, 0px);
+	transition:
+		opacity 300ms var(--mw-out),
+		translate 300ms var(--mw-out);
+}
+
+.mw-toasts [data-slot="toast"]:is([data-starting-style], [data-ending-style]) {
+	opacity: 0;
+	translate: 0 -16px;
+}
+
+.mw-toasts [data-slot="toast"][data-ending-style] {
+	transition-duration: 180ms;
+}
+
+.mw-toasts [data-slot="toast"][data-swiping] {
+	transition: none;
+}
+
+/* Reduced motion keeps the fades, which say what changed, and drops what moves. */
+@media (prefers-reduced-motion: reduce) {
+	.mw-screen *,
+	.mw-toasts *,
+	[data-slot="select-content"],
+	[data-slot="date-picker-content"] {
+		scale: none !important;
+	}
+
+	.mw-sheet-body > * {
+		@starting-style {
+			translate: none;
+		}
+	}
+
+	.mw-toasts
+		[data-slot="toast"]:is([data-starting-style], [data-ending-style]) {
+		translate: none;
+	}
+
+	.mw-screen [data-slot="segmented-control-indicator"] {
+		transition: none !important;
+	}
+}
+
+/*
+ * A window with room for it shows the app as a phone in the middle: .mw-device is the frame,
+ * .mw-screen the glass, and the page scrolls inside it with the tabs at its bottom edge.
+ * Sheets and their backdrops are in the browser's top layer, which is placed against the
+ * window whatever they sit in, so they are given the glass's own box (the frame is centred,
+ * so its place is known) and clipped to its corners.
+ */
+@media (min-width: 700px) and (min-height: 620px) {
+	:root {
+		--device-height: min(880px, 100dvh - 72px);
+		--screen-width: 400px;
+		--screen-height: calc(var(--device-height) - 20px);
+		--screen-top: calc((100dvh - var(--device-height)) / 2 + 10px);
+		--screen-left: calc(50% - var(--screen-width) / 2);
+	}
+
+	body {
+		display: grid;
+		place-items: center;
+		height: 100dvh;
+		overflow: hidden;
+	}
+
+	.mw-device {
+		width: calc(var(--screen-width) + 20px);
+		height: var(--device-height);
+		padding: 9px;
+		border: 1px solid var(--input);
+		border-radius: 54px;
+		background: var(--card);
+	}
+
+	.mw-screen {
+		height: 100%;
+		overflow: hidden;
+		border: 1px solid var(--border);
+		border-radius: 45px;
+	}
+
+	/* The credit sits in the middle of the space the frame leaves under it. */
+	.mw-credit {
+		position: fixed;
+		inset: auto 0 0;
+		display: grid;
+		place-content: center;
+		grid-auto-flow: column;
+		gap: 0.3em;
+		height: calc((100dvh - var(--device-height)) / 2);
+		margin: 0;
+	}
+
+	.mw-top {
+		height: 64px;
+		padding: 10px 20px 0;
+	}
+
+	.mw-main {
+		--mw-gutter: 20px;
+	}
+
+	.mw-tabbar {
+		padding-bottom: 10px;
+	}
+
+	:is([data-slot="drawer-backdrop"], [data-slot="alert-dialog-backdrop"]) {
+		inset: var(--screen-top) auto auto var(--screen-left);
+		width: var(--screen-width);
+		height: var(--screen-height);
+		border-radius: 45px;
+	}
+
+	/* The drawer writes its viewport's box in a style attribute; only !important moves it. */
+	[data-slot="drawer-viewport"] {
+		inset: var(--screen-top) auto auto var(--screen-left) !important;
+		width: var(--screen-width) !important;
+		height: var(--screen-height) !important;
+		overflow: hidden !important;
+		border-radius: 45px;
+	}
+
+	.mw-sheet[data-slot="drawer-content"] {
+		--mw-sheet-max-height: calc(var(--screen-height) * 0.92);
+	}
+
+	.mw-sheet-bar [data-slot="drawer-title"] {
+		max-width: 200px;
+	}
+
+	.mw-toasts[data-slot="toast-region"] {
+		--mw-toast-frame-width: var(--screen-width);
+		margin-top: calc(var(--screen-top) + 12px);
+	}
+}

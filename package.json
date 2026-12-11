@@ -52,7 +52,10 @@
 		"test:watch": "vp test",
 		"coverage": "vp test run --coverage",
 		"docs:dev": "pnpm --filter payrule-docs dev",
-		"docs:build": "pnpm --filter payrule-docs build",
+		"docs:build": "pnpm --filter payrule-docs build && pnpm --filter payrule-demo build && cp -R demo/dist docs/dist/demo",
+		"demo:dev": "pnpm --filter payrule-demo dev",
+		"demo:build": "pnpm --filter payrule-demo build",
+		"demo:test": "pnpm --filter payrule-demo test",
 		"release:facts": "vp pack && node scripts/release/facts.ts",
 		"release:check": "node scripts/release/check.ts",
 		"bench": "vp pack && node scripts/bench.ts"

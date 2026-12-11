@@ -1,0 +1,13 @@
+{
+	"extends": "../tsconfig.json",
+	"compilerOptions": {
+		"jsx": "react-jsx",
+		"lib": ["es2022", "dom", "dom.iterable"],
+		"types": ["vite-plus/client", "node"],
+		"isolatedDeclarations": false,
+		"declaration": false,
+		"allowImportingTsExtensions": true,
+		"paths": { "payrule": ["../src/index.ts"] }
+	},
+	"include": ["src", "tests", "../src", "vite.config.ts"]
+}

@@ -1,0 +1,420 @@
+// The app's two languages. Sentences about a schedule come from PayRule's own locales
+// (`describeRule` with `trLocale` or `enLocale`); the rest is this table.
+import { describeRule, enLocale, type Rule, trLocale } from "payrule";
+import { forIntl } from "./dates.ts";
+import type { Repeat, Roll, Status } from "./model.ts";
+
+export type Lang = "tr" | "en";
+
+const en = {
+	payments: "Payments",
+	payment: "Installment",
+	around: "Payments before and after",
+	showEarlier: "Show earlier ones",
+	toTop: "Back to top",
+	leftThisMonth: "Left over this month",
+	of: "/",
+	dismiss: "Cancel",
+	nextDates: "Next dates",
+	fewer: "Fewer payments",
+	more: "More payments",
+	about: "About",
+	add: "Add",
+	settings: "Settings",
+	tabs: "Views",
+	tabMonth: "Month",
+	tabCalendar: "Calendar",
+	tabForecast: "Forecast",
+	tabData: "Data",
+	previousMonth: "Previous month",
+	nextMonth: "Next month",
+	today: "Today",
+	income: "Income",
+	expense: "Expense",
+	left: "Left over",
+	received: "received",
+	spent: "paid",
+	planned: "planned",
+	everyone: "Everyone",
+	people: "Person",
+	overdue: "Overdue",
+	nothingThisMonth: "Nothing is due this month.",
+	nothingThatDay: "Nothing is due on this day.",
+	noEntries: "No entries yet. Add an income or an expense to start.",
+	markPaid: "Mark paid",
+	markUnpaid: "Mark unpaid",
+	paid: "Paid",
+	open: "Open",
+	moved: "moved",
+	rolled: "rolled",
+	edited: "edited",
+	amount: "Amount",
+	date: "Date",
+	dueDate: "Due",
+	ruleDate: "Rule's date",
+	status: "Status",
+	schedule: "Schedule",
+	once: "One time",
+	changeAmount: "Change amount",
+	moveDate: "Move date",
+	cancel: "Cancel payment",
+	restore: "Restore",
+	undoEdits: "Undo edits",
+	editEntry: "Edit entry",
+	onlyThis: "Only this one",
+	thisAndFollowing: "This and following",
+	applyTo: "Apply to",
+	save: "Save",
+	back: "Back",
+	close: "Close",
+	newAmount: "New amount",
+	newDate: "New date",
+	cancelOne: "This payment is skipped; the rest stay.",
+	cancelFollowing: "The series ends before this payment.",
+	confirmCancel: "Cancel it",
+	newEntry: "New entry",
+	editing: "Edit entry",
+	type: "Type",
+	name: "Name",
+	namePlaceholder: "Rent, salary, internet…",
+	startDate: "First date",
+	repeat: "Repeats",
+	roll: "On a day off",
+	count: "Number of payments",
+	countNone: "No end",
+	preview: "Preview",
+	fromNext: "The past stays as it is: changes apply from the next payment on",
+	willChange: "payments change in the year ahead",
+	willAdd: "added",
+	willRemove: "removed",
+	noChange: "No payment changes.",
+	endedNote:
+		"This series has ended; only its name, type and person can change.",
+	delete: "Delete entry",
+	deleteTitle: "Delete this entry?",
+	deleteText:
+		"The entry and every payment of it, paid ones included, are removed.",
+	deleteConfirm: "Delete forever",
+	keep: "Keep",
+	create: "Add entry",
+	language: "Language",
+	holidays: "Turkish public holidays",
+	holidaysHint:
+		"Business days skip them, and due dates roll off them (2025–2027).",
+	exportIcs: "Export calendar (.ics)",
+	exportHint: "The next 12 months of due dates, for any calendar app.",
+	resetSample: "Load the sample household",
+	clearAll: "Delete everything",
+	clearTitle: "Delete every entry?",
+	clearConfirm: "Delete all entries",
+	storedHere: "Everything is stored in this browser only.",
+	undo: "Undo",
+	saved: "Saved",
+	deleted: "Entry deleted",
+	markedPaid: "Marked paid",
+	markedUnpaid: "Marked unpaid",
+	cancelled: "Cancelled",
+	restored: "Restored",
+	loaded: "Sample household loaded",
+	cleared: "Everything deleted",
+	forecastTitle: "The year ahead",
+	forecastHint:
+		"What the schedules add up to, month by month, from this month on.",
+	month: "Month",
+	net: "Net",
+	running: "Running",
+	dataTitle: "Stored data",
+	dataHint:
+		"This is all the app keeps: each entry with its PayRule series. Lists, totals and due dates are computed from it.",
+	copy: "Copy",
+	copied: "Copied",
+	entry: "Entry",
+	orphans: "edits no longer have a date (the calendar changed under them).",
+	holiday: "Holiday",
+	madeWith: "A demo of",
+	fullApp: "The full app",
+	required: "Give it a name.",
+	positive: "The amount must be above zero.",
+};
+
+type Strings = typeof en;
+
+const tr: Strings = {
+	payments: "Ödemeler",
+	payment: "Taksit",
+	around: "Önceki ve sonraki ödemeler",
+	showEarlier: "Daha eskileri göster",
+	toTop: "Başa dön",
+	leftThisMonth: "Bu ay kalan",
+	of: "/",
+	dismiss: "Vazgeç",
+	nextDates: "Sonraki tarihler",
+	fewer: "Daha az ödeme",
+	more: "Daha çok ödeme",
+	about: "Hakkında",
+	add: "Ekle",
+	settings: "Ayarlar",
+	tabs: "Görünümler",
+	tabMonth: "Ay",
+	tabCalendar: "Takvim",
+	tabForecast: "Akış",
+	tabData: "Veri",
+	previousMonth: "Önceki ay",
+	nextMonth: "Sonraki ay",
+	today: "Bugün",
+	income: "Gelir",
+	expense: "Gider",
+	left: "Kalan",
+	received: "alındı",
+	spent: "ödendi",
+	planned: "planlanan",
+	everyone: "Herkes",
+	people: "Kişi",
+	overdue: "Gecikenler",
+	nothingThisMonth: "Bu ay vadesi gelen bir şey yok.",
+	nothingThatDay: "Bu gün vadesi gelen bir şey yok.",
+	noEntries: "Henüz kayıt yok. Başlamak için bir gelir ya da gider ekle.",
+	markPaid: "Ödendi işaretle",
+	markUnpaid: "Ödenmedi yap",
+	paid: "Ödendi",
+	open: "Aç",
+	moved: "taşındı",
+	rolled: "kaydı",
+	edited: "değişti",
+	amount: "Tutar",
+	date: "Tarih",
+	dueDate: "Vade",
+	ruleDate: "Kuralın günü",
+	status: "Durum",
+	schedule: "Tekrar",
+	once: "Tek seferlik",
+	changeAmount: "Tutarı değiştir",
+	moveDate: "Tarihi taşı",
+	cancel: "Ödemeyi iptal et",
+	restore: "Geri getir",
+	undoEdits: "Düzenlemeleri geri al",
+	editEntry: "Kaydı düzenle",
+	onlyThis: "Yalnızca bu",
+	thisAndFollowing: "Bu ve sonrakiler",
+	applyTo: "Uygula",
+	save: "Kaydet",
+	back: "Geri",
+	close: "Kapat",
+	newAmount: "Yeni tutar",
+	newDate: "Yeni tarih",
+	cancelOne: "Bu ödeme atlanır; diğerleri kalır.",
+	cancelFollowing: "Seri bu ödemeden önce biter.",
+	confirmCancel: "İptal et",
+	newEntry: "Yeni kayıt",
+	editing: "Kaydı düzenle",
+	type: "Tür",
+	name: "Ad",
+	namePlaceholder: "Kira, maaş, internet…",
+	startDate: "İlk tarih",
+	repeat: "Tekrar",
+	roll: "Tatile denk gelirse",
+	count: "Ödeme sayısı",
+	countNone: "Bitiş yok",
+	preview: "Önizleme",
+	fromNext:
+		"Geçmiş olduğu gibi kalır: değişiklikler bir sonraki ödemeden itibaren geçerli",
+	willChange: "ödeme önümüzdeki bir yılda değişir",
+	willAdd: "eklenir",
+	willRemove: "kalkar",
+	noChange: "Hiçbir ödeme değişmiyor.",
+	endedNote: "Bu seri bitmiş; yalnızca adı, türü ve kişisi değişebilir.",
+	delete: "Kaydı sil",
+	deleteTitle: "Bu kayıt silinsin mi?",
+	deleteText: "Kayıt ve ödenenler dahil bütün ödemeleri kaldırılır.",
+	deleteConfirm: "Kalıcı olarak sil",
+	keep: "Vazgeç",
+	create: "Kaydı ekle",
+	language: "Dil",
+	holidays: "Türkiye resmî tatilleri",
+	holidaysHint:
+		"İş günleri bunları atlar, vadeler bunlardan kaydırılır (2025–2027).",
+	exportIcs: "Takvimi dışa aktar (.ics)",
+	exportHint:
+		"Önümüzdeki 12 ayın vadeleri, herhangi bir takvim uygulaması için.",
+	resetSample: "Örnek haneyi yükle",
+	clearAll: "Her şeyi sil",
+	clearTitle: "Bütün kayıtlar silinsin mi?",
+	clearConfirm: "Bütün kayıtları sil",
+	storedHere: "Her şey yalnızca bu tarayıcıda saklanır.",
+	undo: "Geri al",
+	saved: "Kaydedildi",
+	deleted: "Kayıt silindi",
+	markedPaid: "Ödendi işaretlendi",
+	markedUnpaid: "Ödenmedi yapıldı",
+	cancelled: "İptal edildi",
+	restored: "Geri getirildi",
+	loaded: "Örnek hane yüklendi",
+	cleared: "Her şey silindi",
+	forecastTitle: "Önümüzdeki yıl",
+	forecastHint: "Tekrarların bu aydan itibaren ay ay neye vardığı.",
+	month: "Ay",
+	net: "Net",
+	running: "Birikimli",
+	dataTitle: "Saklanan veri",
+	dataHint:
+		"Uygulamanın tuttuğu her şey bu: her kayıt ve PayRule serisi. Listeler, toplamlar ve vadeler bundan hesaplanır.",
+	copy: "Kopyala",
+	copied: "Kopyalandı",
+	entry: "Kayıt",
+	orphans: "düzenlemenin artık tarihi yok (takvim altlarından değişti).",
+	holiday: "Tatil",
+	madeWith: "Bir demo:",
+	fullApp: "Uygulamanın tamamı",
+	required: "Bir ad ver.",
+	positive: "Tutar sıfırdan büyük olmalı.",
+};
+
+export const STRINGS: Record<Lang, Strings> = { en, tr };
+
+export const REPEAT_LABELS: Record<Lang, Record<Repeat, string>> = {
+	en: {
+		once: "One time",
+		weekly: "Every week",
+		biweekly: "Every 2 weeks",
+		monthly: "Every month, same day",
+		monthEnd: "Last day of the month",
+		firstBusinessDay: "First business day of the month",
+		lastBusinessDay: "Last business day of the month",
+		yearly: "Every year",
+	},
+	tr: {
+		once: "Tek seferlik",
+		weekly: "Her hafta",
+		biweekly: "2 haftada bir",
+		monthly: "Her ay, aynı gün",
+		monthEnd: "Ayın son günü",
+		firstBusinessDay: "Ayın ilk iş günü",
+		lastBusinessDay: "Ayın son iş günü",
+		yearly: "Her yıl",
+	},
+};
+
+export const ROLL_LABELS: Record<Lang, Record<Roll, string>> = {
+	en: {
+		none: "Stays",
+		following: "Next business day",
+		preceding: "Previous business day",
+	},
+	tr: {
+		none: "Kalır",
+		following: "Sonraki iş günü",
+		preceding: "Önceki iş günü",
+	},
+};
+
+export const STATUS_LABELS: Record<Lang, Record<Status, string>> = {
+	en: {
+		paid: "paid",
+		overdue: "overdue",
+		today: "today",
+		upcoming: "upcoming",
+		cancelled: "cancelled",
+	},
+	tr: {
+		paid: "ödendi",
+		overdue: "gecikti",
+		today: "bugün",
+		upcoming: "bekliyor",
+		cancelled: "iptal",
+	},
+};
+
+const locale = (lang: Lang) => (lang === "tr" ? "tr-TR" : "en-GB");
+
+const formats = new Map<string, Intl.DateTimeFormat>();
+function dateFormat(lang: Lang, options: Intl.DateTimeFormatOptions) {
+	const key = lang + JSON.stringify(options);
+	let format = formats.get(key);
+	if (!format) {
+		format = new Intl.DateTimeFormat(locale(lang), {
+			...options,
+			timeZone: "UTC",
+		});
+		formats.set(key, format);
+	}
+	return format;
+}
+
+export interface Formatters {
+	lang: Lang;
+	locale: string;
+	t: Strings;
+	money: (amount: number) => string;
+	/** For a narrow place: "₺9,400" as it is, "₺1.2B" from `from` on (six digits). */
+	shortMoney: (amount: number, from?: number) => string;
+	/** "11 Dec"; with `year`, "11 Dec 2023". */
+	day: (date: string, year?: boolean) => string;
+	/** "Fri 11 Dec 2026" */
+	fullDay: (date: string) => string;
+	/** "Fri" */
+	weekday: (date: string) => string;
+	/** "Dec" */
+	monthName: (date: string) => string;
+	/** "December 2026" */
+	month: (month: string) => string;
+	/** "Dec 26" */
+	shortMonth: (month: string) => string;
+	sentence: (rule: Rule | null, start: string) => string;
+}
+
+export function formatters(lang: Lang): Formatters {
+	const t = STRINGS[lang];
+	const currency = new Intl.NumberFormat(locale(lang), {
+		style: "currency",
+		currency: "TRY",
+		currencyDisplay: "narrowSymbol",
+		maximumFractionDigits: 0,
+	});
+	const compact = new Intl.NumberFormat(locale(lang), {
+		style: "currency",
+		currency: "TRY",
+		currencyDisplay: "narrowSymbol",
+		notation: "compact",
+		maximumFractionDigits: 1,
+	});
+	return {
+		lang,
+		locale: locale(lang),
+		t,
+		money: (amount) => currency.format(amount),
+		shortMoney: (amount, from = 100_000) =>
+			(Math.abs(amount) < from ? currency : compact).format(amount),
+		day: (date, year) =>
+			dateFormat(lang, {
+				day: "numeric",
+				month: "short",
+				...(year && { year: "numeric" }),
+			}).format(forIntl(date)),
+		fullDay: (date) =>
+			dateFormat(lang, {
+				weekday: "short",
+				day: "numeric",
+				month: "short",
+				year: "numeric",
+			}).format(forIntl(date)),
+		weekday: (date) =>
+			dateFormat(lang, { weekday: "short" }).format(forIntl(date)),
+		monthName: (date) =>
+			dateFormat(lang, { month: "short" }).format(forIntl(date)),
+		month: (month) =>
+			dateFormat(lang, { month: "long", year: "numeric" }).format(
+				forIntl(`${month}-01`),
+			),
+		shortMonth: (month) =>
+			dateFormat(lang, { month: "short", year: "2-digit" }).format(
+				forIntl(`${month}-01`),
+			),
+		sentence: (rule, start) =>
+			rule
+				? describeRule(rule, {
+						start,
+						locale: lang === "tr" ? trLocale : enLocale,
+					})
+				: t.once,
+	};
+}

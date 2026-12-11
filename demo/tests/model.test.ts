@@ -1,0 +1,323 @@
+import { describe, expect, test } from "vite-plus/test";
+import {
+	amountOn,
+	around,
+	cancelOccurrence,
+	changeAmount,
+	createEntry,
+	type Draft,
+	draftOf,
+	forecast,
+	installment,
+	makeEngine,
+	markPaid,
+	monthRows,
+	moveOccurrence,
+	overdueBefore,
+	previewUpdate,
+	resetOccurrence,
+	totals,
+	updateEntry,
+} from "../src/model.ts";
+import { seedEntries } from "../src/seed.ts";
+
+const engine = makeEngine(true);
+const today = "2026-12-11";
+
+const rent: Draft = {
+	name: "Rent",
+	kind: "expense",
+	amount: 1000,
+	person: "Zeynep",
+	start: "2026-08-01",
+	plan: { repeat: "monthly", roll: "following", count: null },
+};
+
+const dates = (entry: ReturnType<typeof createEntry>, month: string) =>
+	monthRows(engine, [entry], month, today).map((row) => [
+		row.occurrence.date,
+		row.occurrence.dueDate,
+		row.amount,
+		row.status,
+	]);
+
+describe("reading", () => {
+	test("a due date rolls off a weekend and a holiday", () => {
+		const entry = createEntry("a", rent);
+		// 1 August 2026 is a Saturday; 1 January 2027 is a holiday and a Friday.
+		expect(dates(entry, "2026-08")).toEqual([
+			["2026-08-01", "2026-08-03", 1000, "overdue"],
+		]);
+		expect(dates(entry, "2027-01")).toEqual([
+			["2027-01-01", "2027-01-04", 1000, "upcoming"],
+		]);
+	});
+
+	test("a month lists by due date, and totals leave cancelled ones out", () => {
+		let entry = createEntry("a", rent);
+		const salary = createEntry("b", {
+			...rent,
+			name: "Salary",
+			kind: "income",
+			amount: 5000,
+			plan: { repeat: "lastBusinessDay", roll: "none", count: null },
+		});
+		entry = markPaid(engine, entry, "2026-12-01", true);
+		const rows = monthRows(engine, [salary, entry], "2026-12", today);
+		expect(
+			rows.map((r) => [r.entry.name, r.occurrence.dueDate, r.status]),
+		).toEqual([
+			["Rent", "2026-12-01", "paid"],
+			["Salary", "2026-12-31", "upcoming"],
+		]);
+		expect(totals(rows)).toEqual({
+			income: 5000,
+			received: 0,
+			expense: 1000,
+			spent: 1000,
+			net: 4000,
+		});
+		const cancelled = cancelOccurrence(engine, entry, "2026-12-01", "one");
+		expect(
+			totals(monthRows(engine, [salary, cancelled], "2026-12", today)).expense,
+		).toBe(0);
+	});
+
+	test("overdue is what was due before a day and isn't paid", () => {
+		let entry = createEntry("a", rent);
+		for (const date of ["2026-08-01", "2026-09-01", "2026-11-01"])
+			entry = markPaid(engine, entry, date, true);
+		expect(
+			overdueBefore(engine, [entry], "2026-12-01", today).map(
+				(row) => row.occurrence.originalDate,
+			),
+		).toEqual(["2026-10-01"]);
+		expect(overdueBefore(engine, [], "2026-12-01", today)).toEqual([]);
+	});
+
+	test("the forecast adds the nets up", () => {
+		const entry = createEntry("a", { ...rent, kind: "income" });
+		expect(
+			forecast(engine, [entry], "2026-12", 3, today).map((m) => [
+				m.month,
+				m.net,
+				m.running,
+			]),
+		).toEqual([
+			["2026-12", 1000, 1000],
+			["2027-01", 1000, 2000],
+			["2027-02", 1000, 3000],
+		]);
+	});
+});
+
+describe("installments", () => {
+	test("an endless entry counts from its start, out of order too", () => {
+		const entry = createEntry("rent", rent);
+		expect(installment(engine, entry, "2026-12-01")).toEqual({
+			number: 5,
+			total: null,
+		});
+		expect(installment(engine, entry, "2026-09-01")).toEqual({
+			number: 2,
+			total: null,
+		});
+		expect(installment(engine, entry, "2026-09-02")).toBeNull();
+	});
+
+	test("a loan has a total, kept when a payment is cancelled or moved", () => {
+		const loan = createEntry("loan", {
+			...rent,
+			plan: { ...rent.plan, count: 12 },
+		});
+		const edited = moveOccurrence(
+			engine,
+			cancelOccurrence(engine, loan, "2026-09-01", "one"),
+			"2026-10-01",
+			"2026-10-20",
+		);
+		expect(installment(engine, edited, "2026-10-01")).toEqual({
+			number: 3,
+			total: 12,
+		});
+		expect(installment(engine, edited, "2027-07-01")).toEqual({
+			number: 12,
+			total: 12,
+		});
+	});
+
+	test("ending an entry gives it a total; a one-off has no number", () => {
+		const ended = cancelOccurrence(
+			engine,
+			createEntry("rent", rent),
+			"2026-11-01",
+			"following",
+		);
+		expect(installment(engine, ended, "2026-10-01")).toEqual({
+			number: 3,
+			total: 3,
+		});
+		const once = createEntry("gift", {
+			...rent,
+			plan: { ...rent.plan, repeat: "once" },
+		});
+		expect(installment(engine, once, "2026-08-01")).toBeNull();
+	});
+});
+
+describe("the payments around one", () => {
+	test("two before and two after, empty where the series has none", () => {
+		const entry = createEntry("rent", rent);
+		const near = (date: string) =>
+			around(engine, entry, date, today, 2).map(
+				(row) => row && row.occurrence.originalDate,
+			);
+		expect(near("2026-10-01")).toEqual([
+			"2026-08-01",
+			"2026-09-01",
+			"2026-10-01",
+			"2026-11-01",
+			"2026-12-01",
+		]);
+		expect(near("2026-08-01")).toEqual([
+			null,
+			null,
+			"2026-08-01",
+			"2026-09-01",
+			"2026-10-01",
+		]);
+	});
+
+	test("a cancelled payment keeps its place", () => {
+		const entry = cancelOccurrence(
+			engine,
+			createEntry("rent", rent),
+			"2026-09-01",
+			"one",
+		);
+		expect(
+			around(engine, entry, "2026-10-01", today, 1).map((row) => row?.status),
+		).toEqual(["cancelled", "overdue", "overdue"]);
+	});
+});
+
+describe("editing an occurrence", () => {
+	test("an amount for one, then a raise from it on", () => {
+		let entry = createEntry("a", rent);
+		entry = changeAmount(engine, entry, "2026-10-01", 1200, "one");
+		expect(amountOn(engine, entry, "2026-10-01")).toBe(1200);
+		expect(amountOn(engine, entry, "2026-11-01")).toBe(1000);
+		// The raise replaces the occurrence's own amount, which would hide it.
+		entry = changeAmount(engine, entry, "2026-10-01", 1500, "following");
+		expect(amountOn(engine, entry, "2026-09-01")).toBe(1000);
+		expect(amountOn(engine, entry, "2026-10-01")).toBe(1500);
+		expect(amountOn(engine, entry, "2027-03-01")).toBe(1500);
+	});
+
+	test("a move, a cancel and taking them back", () => {
+		let entry = createEntry("a", rent);
+		entry = moveOccurrence(engine, entry, "2026-12-01", "2026-12-10");
+		expect(dates(entry, "2026-12")[0]?.[0]).toBe("2026-12-10");
+		entry = moveOccurrence(engine, entry, "2026-12-01", "2026-12-01");
+		expect(entry.series.exceptions ?? []).toEqual([]);
+		entry = cancelOccurrence(engine, entry, "2026-12-01", "one");
+		expect(dates(entry, "2026-12")[0]?.[3]).toBe("cancelled");
+		entry = resetOccurrence(engine, entry, "2026-12-01");
+		expect(dates(entry, "2026-12")[0]?.[3]).toBe("overdue");
+		entry = cancelOccurrence(engine, entry, "2027-02-01", "following");
+		expect(dates(entry, "2027-01")).toHaveLength(1);
+		expect(dates(entry, "2027-02")).toEqual([]);
+	});
+});
+
+describe("saving the form", () => {
+	test("an untouched entry is rewritten whole", () => {
+		const entry = createEntry("a", rent);
+		const next = updateEntry(
+			engine,
+			entry,
+			{ ...rent, start: "2026-08-05", amount: 900 },
+			today,
+		);
+		expect(next.series.start).toBe("2026-08-05");
+		expect(next.amount).toBe(900);
+	});
+
+	test("a touched entry changes from its next occurrence on", () => {
+		const entry = markPaid(engine, createEntry("a", rent), "2026-12-01", true);
+		const draft = draftOf(engine, entry, today);
+		expect(draft.amount).toBe(1000);
+		const next = updateEntry(
+			engine,
+			entry,
+			{
+				...draft,
+				name: "Rent (new flat)",
+				amount: 1300,
+				plan: { repeat: "monthEnd", roll: "preceding", count: null },
+			},
+			today,
+		);
+		expect(next.name).toBe("Rent (new flat)");
+		expect(dates(next, "2026-12")).toEqual([
+			["2026-12-01", "2026-12-01", 1000, "paid"],
+		]);
+		// 31 January 2027 is a Sunday: due the Friday before.
+		expect(dates(next, "2027-01")).toEqual([
+			["2027-01-31", "2027-01-29", 1300, "upcoming"],
+		]);
+		expect(draftOf(engine, next, today).amount).toBe(1300);
+		const preview = previewUpdate(
+			engine,
+			entry,
+			{ ...draft, amount: 1300 },
+			today,
+		);
+		expect(preview).toEqual({ changed: 12, added: 0, removed: 0 });
+	});
+
+	test("a one-off keeps its edits when its day changes", () => {
+		const once: Draft = {
+			...rent,
+			start: "2026-12-14",
+			plan: { repeat: "once", roll: "none", count: null },
+		};
+		const entry = markPaid(engine, createEntry("a", once), "2026-12-14", true);
+		const next = updateEntry(
+			engine,
+			entry,
+			{ ...once, start: "2026-12-16", amount: 700 },
+			today,
+		);
+		expect(dates(next, "2026-12")).toEqual([
+			["2026-12-16", "2026-12-16", 700, "paid"],
+		]);
+	});
+
+	test("an ended series only takes a new name", () => {
+		let entry = createEntry("a", rent);
+		entry = cancelOccurrence(engine, entry, "2026-10-01", "following");
+		const next = updateEntry(
+			engine,
+			entry,
+			{ ...rent, name: "Old rent", amount: 5 },
+			today,
+		);
+		expect(next.name).toBe("Old rent");
+		expect(next.series).toEqual(entry.series);
+	});
+});
+
+test("the sample household is valid and has every status", () => {
+	const entries = seedEntries(engine, today, "en");
+	for (const entry of entries) expect(engine.issues(entry.series)).toEqual([]);
+	const statuses = new Set(
+		[
+			...monthRows(engine, entries, "2026-12", today),
+			...overdueBefore(engine, entries, "2027-01-01", today),
+		].map((row) => row.status),
+	);
+	expect([...statuses].sort()).toEqual(["overdue", "paid", "upcoming"]);
+	expect(amountOn(engine, entries[2]!, "2026-12-01")).toBe(32_000);
+	expect(amountOn(engine, entries[2]!, "2026-11-01")).toBe(28_000);
+});

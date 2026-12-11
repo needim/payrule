@@ -1,0 +1,632 @@
+// What Mini Wageso stores and how it reads it back. An entry is a name, an amount and a PayRule
+// `Series`; every list on screen is `engine.between` over those series, and every edit is one
+// of the engine's own (`editOccurrence`, `editFollowing`, `rescheduleFrom`, `endBefore`,
+// `moveException`), which return the series to store.
+import {
+	createEngine,
+	type Engine,
+	type Occurrence,
+	type PaymentPolicy,
+	type Rule,
+	type Series,
+} from "payrule";
+import { addDays, addMonths, monthEnd, monthStart } from "./dates.ts";
+import { HOLIDAYS } from "./holidays.ts";
+
+export type Kind = "income" | "expense";
+
+export const PEOPLE = ["Zeynep", "Can"] as const;
+
+/** What an occurrence can carry of its own; the rest comes from its entry. */
+export interface Patch {
+	amount?: number;
+	paid?: boolean;
+}
+
+export type EntrySeries = Series<string, Patch>;
+export type EntryOccurrence = Occurrence<string, Patch>;
+
+export const REPEATS = [
+	"once",
+	"weekly",
+	"biweekly",
+	"monthly",
+	"monthEnd",
+	"firstBusinessDay",
+	"lastBusinessDay",
+	"yearly",
+] as const;
+export type Repeat = (typeof REPEATS)[number];
+
+/** Where a due date goes when the rule's day is a weekend or a holiday. */
+export type Roll = "none" | "following" | "preceding";
+
+/** The schedule as the form asks for it; `planRule` and `planPayment` turn it into PayRule's. */
+export interface Plan {
+	repeat: Repeat;
+	roll: Roll;
+	/** How many payments, for a loan; null runs on. */
+	count: number | null;
+}
+
+export interface Entry {
+	id: string;
+	name: string;
+	kind: Kind;
+	amount: number;
+	person: string;
+	plan: Plan;
+	series: EntrySeries;
+}
+
+/** The form's fields. */
+export interface Draft {
+	name: string;
+	kind: Kind;
+	amount: number;
+	person: string;
+	start: string;
+	plan: Plan;
+}
+
+export type Scope = "one" | "following";
+
+const CALENDAR = "tr";
+
+/** One engine for the whole app: ISO dates, and the calendar every series names. */
+export const makeEngine = (holidays: boolean): Engine<string> =>
+	createEngine({
+		calendars: { [CALENDAR]: { holidays: holidays ? HOLIDAYS.keys() : [] } },
+	});
+
+/** A business-day rule already lands on a business day, so rolling has nothing to do. */
+export const rollApplies = (repeat: Repeat): boolean =>
+	repeat !== "firstBusinessDay" && repeat !== "lastBusinessDay";
+
+export function planRule(plan: Plan): Rule | null {
+	const count = plan.count ? { count: plan.count } : {};
+	switch (plan.repeat) {
+		case "once":
+			return null;
+		case "weekly":
+			return { freq: "weekly", ...count };
+		case "biweekly":
+			return { freq: "weekly", interval: 2, ...count };
+		case "monthly":
+			// The day comes from the start; the 31st in a short month is its last day.
+			return { freq: "monthly", skip: "backward", ...count };
+		case "monthEnd":
+			return { freq: "monthly", byMonthDay: [-1], ...count };
+		case "firstBusinessDay":
+			return {
+				freq: "monthly",
+				byDayType: "businessDay",
+				bySetPos: [1],
+				...count,
+			};
+		case "lastBusinessDay":
+			return {
+				freq: "monthly",
+				byDayType: "businessDay",
+				bySetPos: [-1],
+				...count,
+			};
+		case "yearly":
+			return { freq: "yearly", skip: "backward", ...count };
+	}
+}
+
+export const planPayment = (plan: Plan): PaymentPolicy =>
+	rollApplies(plan.repeat) ? { roll: plan.roll } : { roll: "none" };
+
+function newSeries(start: string, plan: Plan): EntrySeries {
+	const rule = planRule(plan);
+	return {
+		start,
+		calendar: CALENDAR,
+		...(rule && { rule }),
+		...(rollApplies(plan.repeat) &&
+			plan.roll !== "none" && { payment: planPayment(plan) }),
+	};
+}
+
+export const createEntry = (id: string, draft: Draft): Entry => ({
+	id,
+	name: draft.name,
+	kind: draft.kind,
+	amount: draft.amount,
+	person: draft.person,
+	plan: draft.plan,
+	series: newSeries(draft.start, draft.plan),
+});
+
+/** Nothing has been done to the series yet, so the form can still rewrite all of it. */
+export const untouched = (entry: Entry): boolean =>
+	!entry.series.changes?.length &&
+	!entry.series.exceptions?.length &&
+	entry.series.until == null;
+
+// ————— reading —————
+
+export type Status = "paid" | "overdue" | "today" | "upcoming" | "cancelled";
+
+export interface Row {
+	id: string;
+	entry: Entry;
+	occurrence: EntryOccurrence;
+	amount: number;
+	status: Status;
+	/** This occurrence has an amount of its own. */
+	ownAmount: boolean;
+}
+
+const exceptionOf = (entry: Entry, date: string) =>
+	entry.series.exceptions?.find((e) => e.date === date);
+
+function toRow(entry: Entry, occurrence: EntryOccurrence, today: string): Row {
+	const paid = occurrence.patch?.paid === true;
+	const status: Status = occurrence.cancelled
+		? "cancelled"
+		: paid
+			? "paid"
+			: occurrence.dueDate < today
+				? "overdue"
+				: occurrence.dueDate === today
+					? "today"
+					: "upcoming";
+	return {
+		id: `${entry.id}:${occurrence.originalDate}`,
+		entry,
+		occurrence,
+		amount: occurrence.patch?.amount ?? entry.amount,
+		status,
+		ownAmount:
+			exceptionOf(entry, occurrence.originalDate)?.patch?.amount !== undefined,
+	};
+}
+
+/** Every occurrence due in `[from, to]`, cancelled ones included, in due order. */
+export function rowsBetween(
+	engine: Engine<string>,
+	entries: readonly Entry[],
+	from: string,
+	to: string,
+	today: string,
+): Row[] {
+	const byId = new Map(entries.map((entry) => [entry.id, entry]));
+	const rows: Row[] = [];
+	const occurrences = engine.between(
+		entries.map((entry) => ({ key: entry.id, series: entry.series })),
+		from,
+		to,
+		{ by: "dueDate", includeCancelled: true },
+	);
+	for (const occurrence of occurrences) {
+		const entry = byId.get(occurrence.key);
+		if (entry) rows.push(toRow(entry, occurrence, today));
+	}
+	return rows.sort(
+		(a, b) =>
+			a.occurrence.dueDate.localeCompare(b.occurrence.dueDate) ||
+			a.entry.name.localeCompare(b.entry.name),
+	);
+}
+
+/** One occurrence by its original date, as it is now; null once the series no longer has it. */
+export function rowOf(
+	engine: Engine<string>,
+	entry: Entry,
+	originalDate: string,
+	today: string,
+): Row | null {
+	const occurrence = engine.compile(entry.series).occurrence(originalDate);
+	return occurrence ? toRow(entry, occurrence, today) : null;
+}
+
+/** Where an occurrence stands in its entry: the 3rd of 12, or the 4th of a series without an end. */
+export interface Installment {
+	number: number;
+	/** How many the series has; null when it runs on. */
+	total: number | null;
+}
+
+interface Counted {
+	numbers: Map<string, number>;
+	rest: Iterator<string>;
+	last: string | null;
+	total: number | null;
+}
+
+// Original dates are counted once per series and calendar: both are replaced, never changed.
+const counted = new WeakMap<Engine<string>, WeakMap<EntrySeries, Counted>>();
+
+/**
+ * The number of an occurrence among its series' original dates (cancelled ones keep theirs),
+ * and how many there are. Null for a one-off payment and for a date the rule doesn't give.
+ */
+export function installment(
+	engine: Engine<string>,
+	entry: Entry,
+	originalDate: string,
+): Installment | null {
+	let bySeries = counted.get(engine);
+	if (!bySeries) counted.set(engine, (bySeries = new WeakMap()));
+	let count = bySeries.get(entry.series);
+	if (!count) {
+		const compiled = engine.compile(entry.series);
+		count = {
+			numbers: new Map(),
+			rest: compiled.originals(),
+			last: null,
+			total: null,
+		};
+		bySeries.set(entry.series, count);
+		// A series with an end is counted whole; an endless one only as far as it is asked.
+		if (compiled.bounds().to !== null) {
+			for (const date of { [Symbol.iterator]: () => count!.rest })
+				count.numbers.set(date, count.numbers.size + 1);
+			count.total = count.numbers.size;
+		}
+	}
+	while (count.total === null && (count.last ?? "") < originalDate) {
+		const next = count.rest.next();
+		if (next.done) break;
+		count.last = next.value;
+		count.numbers.set(next.value, count.numbers.size + 1);
+	}
+	const number = count.numbers.get(originalDate);
+	return number === undefined || count.total === 1
+		? null
+		: { number, total: count.total };
+}
+
+/**
+ * An occurrence with the `each` before and after it in its series, in order. The list is
+ * always `2 * each + 1` long, with null where the series has nothing (before its first, after
+ * its last), so the occurrence asked for is always in the middle.
+ */
+export function around(
+	engine: Engine<string>,
+	entry: Entry,
+	originalDate: string,
+	today: string,
+	each: number,
+): (Row | null)[] {
+	const compiled = engine.compile(entry.series);
+	const before: (string | null)[] = [];
+	const after: (string | null)[] = [];
+	let back: string | null = originalDate;
+	let ahead: string | null = originalDate;
+	for (let i = 0; i < each; i++) {
+		back = back && compiled.previousOriginal(back);
+		ahead = ahead && compiled.nextOriginal(ahead);
+		before.unshift(back);
+		after.push(ahead);
+	}
+	return [...before, originalDate, ...after].map((date) =>
+		date ? rowOf(engine, entry, date, today) : null,
+	);
+}
+
+export const monthRows = (
+	engine: Engine<string>,
+	entries: readonly Entry[],
+	month: string,
+	today: string,
+): Row[] =>
+	rowsBetween(engine, entries, monthStart(month), monthEnd(month), today);
+
+/** Every occurrence that was due before `before`. */
+export function rowsBefore(
+	engine: Engine<string>,
+	entries: readonly Entry[],
+	before: string,
+	today: string,
+): Row[] {
+	const first = entries.reduce<string | null>(
+		(min, entry) =>
+			min === null || entry.series.start < min ? entry.series.start : min,
+		null,
+	);
+	if (first === null || first >= before) return [];
+	// A year back covers an occurrence moved or rolled to before its series' start.
+	return rowsBetween(
+		engine,
+		entries,
+		addDays(first, -366),
+		addDays(before, -1),
+		today,
+	);
+}
+
+/** Unpaid occurrences that were due before `before`. */
+export const overdueBefore = (
+	engine: Engine<string>,
+	entries: readonly Entry[],
+	before: string,
+	today: string,
+): Row[] =>
+	rowsBefore(engine, entries, before, today).filter(
+		(row) => row.status === "overdue",
+	);
+
+export interface Totals {
+	income: number;
+	received: number;
+	expense: number;
+	spent: number;
+	net: number;
+}
+
+export function totals(rows: readonly Row[]): Totals {
+	const sum = { income: 0, received: 0, expense: 0, spent: 0, net: 0 };
+	for (const row of rows) {
+		if (row.status === "cancelled") continue;
+		if (row.entry.kind === "income") {
+			sum.income += row.amount;
+			if (row.status === "paid") sum.received += row.amount;
+		} else {
+			sum.expense += row.amount;
+			if (row.status === "paid") sum.spent += row.amount;
+		}
+	}
+	sum.net = sum.income - sum.expense;
+	return sum;
+}
+
+export interface ForecastMonth extends Totals {
+	month: string;
+	/** The nets added up from the first month shown. */
+	running: number;
+}
+
+export function forecast(
+	engine: Engine<string>,
+	entries: readonly Entry[],
+	from: string,
+	months: number,
+	today: string,
+): ForecastMonth[] {
+	let running = 0;
+	return Array.from({ length: months }, (_, i) => {
+		const month = addMonths(from, i);
+		const sum = totals(monthRows(engine, entries, month, today));
+		running += sum.net;
+		return { month, ...sum, running };
+	});
+}
+
+/** The occurrence a "from now on" edit starts at: the first one the rule gives from today. */
+export const nextOriginal = (
+	engine: Engine<string>,
+	entry: Entry,
+	today: string,
+): string | null =>
+	engine.compile(entry.series).nextOriginal(today, { inclusive: true });
+
+/** The amount in effect on an original date. */
+export const amountOn = (
+	engine: Engine<string>,
+	entry: Entry,
+	date: string,
+): number =>
+	engine.compile(entry.series).occurrence(date)?.patch?.amount ?? entry.amount;
+
+/** The form's values for an entry: what it says now, from its next occurrence on. */
+export function draftOf(
+	engine: Engine<string>,
+	entry: Entry,
+	today: string,
+): Draft {
+	const next = nextOriginal(engine, entry, today);
+	return {
+		name: entry.name,
+		kind: entry.kind,
+		amount: next ? amountOn(engine, entry, next) : entry.amount,
+		person: entry.person,
+		start: entry.series.start,
+		plan: entry.plan,
+	};
+}
+
+// ————— editing —————
+
+const withSeries = (entry: Entry, series: EntrySeries): Entry => ({
+	...entry,
+	series,
+});
+
+export const markPaid = (
+	engine: Engine<string>,
+	entry: Entry,
+	date: string,
+	paid: boolean,
+): Entry =>
+	withSeries(
+		entry,
+		engine.editOccurrence(
+			entry.series,
+			date,
+			paid ? { patch: { paid: true } } : { unset: ["paid"] },
+		),
+	);
+
+/** A new amount for one occurrence, or from it on (a raise). */
+export function changeAmount(
+	engine: Engine<string>,
+	entry: Entry,
+	date: string,
+	amount: number,
+	scope: Scope,
+): Entry {
+	if (scope === "one")
+		return withSeries(
+			entry,
+			engine.editOccurrence(entry.series, date, { patch: { amount } }),
+		);
+	// The occurrence's own amount would hide the new one on this date.
+	const series = exceptionOf(entry, date)
+		? engine.editOccurrence(entry.series, date, { unset: ["amount"] })
+		: entry.series;
+	return withSeries(
+		entry,
+		engine.editFollowing(series, date, { patch: { amount } }),
+	);
+}
+
+/** Another day for one occurrence; its original date puts it back. */
+export const moveOccurrence = (
+	engine: Engine<string>,
+	entry: Entry,
+	date: string,
+	to: string,
+): Entry =>
+	withSeries(
+		entry,
+		engine.editOccurrence(entry.series, date, {
+			moveTo: to === date ? null : to,
+		}),
+	);
+
+/** Cancels one occurrence, or ends the series before it. */
+export const cancelOccurrence = (
+	engine: Engine<string>,
+	entry: Entry,
+	date: string,
+	scope: Scope,
+): Entry =>
+	withSeries(
+		entry,
+		scope === "one"
+			? engine.editOccurrence(entry.series, date, { cancelled: true })
+			: engine.endBefore(entry.series, date),
+	);
+
+/** Takes every edit off one occurrence: it is what the rule says again. */
+export const resetOccurrence = (
+	engine: Engine<string>,
+	entry: Entry,
+	date: string,
+): Entry =>
+	withSeries(
+		entry,
+		engine.editOccurrence(entry.series, date, {
+			cancelled: null,
+			moveTo: null,
+			dueDate: null,
+			patch: null,
+		}),
+	);
+
+/** Moves edits a new schedule left without a date onto the occurrence that took their place. */
+function carryOrphans(engine: Engine<string>, series: EntrySeries) {
+	let result = series;
+	for (const orphan of engine.compile(series).orphans()) {
+		const target = orphan.after ?? orphan.before;
+		if (target)
+			result = engine.moveException(result, orphan.date, target, {
+				onCollision: "merge",
+			});
+	}
+	return result;
+}
+
+/**
+ * Saves the form over an entry. A name, person or type is the entry's own. An untouched
+ * series is rewritten whole. Otherwise the past stays as it was: the amount and the schedule
+ * change from the next occurrence on, and a one-off keeps its edits when its day changes.
+ */
+export function updateEntry(
+	engine: Engine<string>,
+	entry: Entry,
+	draft: Draft,
+	today: string,
+): Entry {
+	const base = {
+		...entry,
+		name: draft.name,
+		kind: draft.kind,
+		person: draft.person,
+	};
+	if (untouched(entry)) return createEntry(entry.id, draft);
+
+	if (entry.plan.repeat === "once") {
+		const from = entry.series.start;
+		const plan = { ...entry.plan, roll: draft.plan.roll };
+		let series: EntrySeries = {
+			...entry.series,
+			start: draft.start,
+			payment: planPayment(plan),
+		};
+		if (exceptionOf(entry, from)) {
+			if (draft.start !== from)
+				series = engine.moveException(series, from, draft.start);
+			series = engine.editOccurrence(series, draft.start, {
+				unset: ["amount"],
+			});
+		}
+		return { ...base, amount: draft.amount, plan, series };
+	}
+
+	const from = nextOriginal(engine, entry, today);
+	if (from === null) return base;
+	let series = entry.series;
+	let at = from;
+	const plan = {
+		...entry.plan,
+		repeat: draft.plan.repeat,
+		roll: draft.plan.roll,
+	};
+	const rule = planRule({ ...plan, count: null });
+	if (plan.repeat !== entry.plan.repeat && rule) {
+		const before = series.changes ?? [];
+		series = engine.rescheduleFrom(series, from, rule);
+		// The change can start earlier than the occurrence did: the 15th becoming the 5th.
+		at = (series.changes ?? []).find((c) => !before.includes(c))?.from ?? from;
+		series = carryOrphans(engine, series);
+	}
+	if (plan.repeat !== entry.plan.repeat || plan.roll !== entry.plan.roll)
+		series = engine.editFollowing(series, at, { payment: planPayment(plan) });
+	if (draft.amount !== amountOn(engine, entry, from)) {
+		if (series.exceptions?.some((e) => e.date === at))
+			series = engine.editOccurrence(series, at, { unset: ["amount"] });
+		series = engine.editFollowing(series, at, {
+			patch: { amount: draft.amount },
+		});
+	}
+	return { ...base, plan, series };
+}
+
+/** What saving the form would change in the year ahead. */
+export function previewUpdate(
+	engine: Engine<string>,
+	entry: Entry,
+	draft: Draft,
+	today: string,
+): { changed: number; added: number; removed: number } {
+	const diff = engine.diff(
+		entry.series,
+		updateEntry(engine, entry, draft, today).series,
+		today,
+		addDays(today, 365),
+	);
+	return {
+		changed: diff.changed.length,
+		added: diff.added.length,
+		removed: diff.removed.length,
+	};
+}
+
+/** The first dates a draft would give, for the form's preview. */
+export function previewDates(
+	engine: Engine<string>,
+	draft: Draft,
+	count: number,
+): EntryOccurrence[] {
+	return engine
+		.compile(newSeries(draft.start, draft.plan))
+		.upcoming(draft.start, count, { by: "date" });
+}
+
+/** The rule in effect now, for the sentence under an entry's name. */
+export const ruleOf = (entry: Entry): Rule | null => planRule(entry.plan);
