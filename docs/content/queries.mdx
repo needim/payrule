@@ -39,6 +39,7 @@ const series = engine.compile(definition); // validate once, query many times
 | Whether the rule gives a date | `series.isOriginal(date)` |
 | The range the series can touch, for a database | `series.bounds()` |
 | Many series in one list | `engine.between([{ key, series }, …], from, to)` |
+| A file for Google or Apple Calendar | `formatICS(engine.between(…), { summary, stamp })` |
 
 The outputs below come from one bill, computed as the page loads: on the 15th, due the next business day when that's a weekend, with <Term mark="cancelled">March cancelled</Term>.
 
@@ -159,6 +160,44 @@ No date or due date of the series falls outside `bounds()`; `to` is `null` for a
 ## Many series
 
 `engine.between` takes many series, each with your key, and merges their occurrences by date, for a ledger, a calendar or a cash flow. See [Getting started](/getting-started#many-entries-at-once).
+
+## Calendar files
+
+`formatICS` writes occurrences as an iCalendar file, for Google Calendar, Apple Calendar or Outlook to import or subscribe to. Each occurrence is one all-day event, on its due date by default:
+
+```ts twoslash
+import { createEngine, formatICS } from "payrule";
+const engine = createEngine();
+// ---cut---
+const rent = { start: "2026-01-31", rule: { freq: "monthly" }, payment: { roll: "following" } } as const;
+
+const ics = formatICS(
+	engine.between([{ key: "rent", series: rent }], "2026-12-01", "2027-11-30", {
+		by: "dueDate",
+		includeCancelled: true, // written as STATUS:CANCELLED, so a calendar removes the event
+	}),
+	{
+		summary: () => "Rent",
+		stamp: "2026-12-11", // DTSTAMP: today, passed in so the same input gives the same file
+		domain: "example.com",
+	},
+);
+```
+
+| Option | Does |
+| --- | --- |
+| `summary`, `description` | the event's title and notes, from the occurrence (its `patch` has your name and amount) |
+| `on` | `"dueDate"` (the default), `"date"`, or `"span"`: one event over the days from the date to the due date |
+| `stamp` | when the file was made, as a date |
+| `domain` | ends every `UID`; defaults to `"payrule"` |
+| `name` | the calendar's name, shown for a subscription |
+| `adapter` | for dates that aren't ISO strings |
+
+Which occurrences go in is up to `between`: the range, `by`, `includeCancelled`. There are no `RRULE`s in the file: business days, rolls and missing month days have no form calendar apps understand, so every day in it is one PayRule computed.
+
+Every event's `UID` is `<key>-<original date>@<domain>`. No edit changes an original date, so a moved or rolled payment updates its event instead of adding a second one. Calendar apps can match a `UID` across calendars, so in a feed per user, put the user in the key (`"u42:rent"`).
+
+A downloaded file is a copy: it doesn't see later edits. To keep a calendar current, serve the file at a URL the calendar subscribes to (`webcal://…`, `Content-Type: text/calendar`), made on each request for the months ahead.
 
 ## Errors
 

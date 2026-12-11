@@ -1,5 +1,6 @@
 import { Input } from "@ui-sdk/react/input";
 import {
+	CalendarDays,
 	ChevronDown,
 	Code,
 	Database,
@@ -55,7 +56,7 @@ import {
 } from "./components";
 import { type Derivation, derive } from "./explain";
 import { Mark } from "./site/Chrome";
-import { exportCode, exportInput, exportTest } from "./export";
+import { exportCode, exportICS, exportInput, exportTest } from "./export";
 import { SCENARIO_GROUPS, SCENARIOS, scenarioById } from "./scenarios";
 import { decodeShared, encodeShared, isSharedLink } from "./share";
 import {
@@ -652,6 +653,19 @@ export function App() {
 			});
 		}
 	};
+	const download = (ics: string) => {
+		const url = URL.createObjectURL(
+			new Blob([ics], { type: "text/calendar;charset=utf-8" }),
+		);
+		const link = document.createElement("a");
+		link.href = url;
+		link.download = `${state.data.name.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "payrule"}.ics`;
+		link.click();
+		URL.revokeObjectURL(url);
+		toast("Calendar file downloaded", {
+			description: "The next twelve months, on their due dates.",
+		});
+	};
 	const share = (action: string) => {
 		const input = () =>
 			exportInput(
@@ -667,6 +681,7 @@ export function App() {
 		if (action === "link") return copy(window.location.href, "Link");
 		if (action === "code") return copy(exportCode(input()), "Code");
 		if (action === "test") return copy(exportTest(input()), "Test");
+		if (action === "ics") return download(exportICS(engine, state, today));
 		return copy(snapshot(state), "Stored data");
 	};
 
@@ -704,6 +719,10 @@ export function App() {
 							<MenuItem value="test">
 								<FlaskConical size={15} aria-hidden="true" />
 								Copy as test
+							</MenuItem>
+							<MenuItem value="ics">
+								<CalendarDays size={15} aria-hidden="true" />
+								Download .ics
 							</MenuItem>
 							<MenuItem value="data">
 								<Database size={15} aria-hidden="true" />
