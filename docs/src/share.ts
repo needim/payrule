@@ -1,4 +1,6 @@
-import type { Step } from "./story";
+import { createEngine, isoDateAdapter, type Engine } from "../../src";
+import type { Patch } from "./model";
+import type { Op, Step } from "./story";
 
 /** Everything a link carries: the story, the calendar settings and the simulated today. */
 export interface Shared {
@@ -53,7 +55,79 @@ export const isSharedLink = (hash: string): boolean =>
 	hash.startsWith(PREFIX) || hash.startsWith(PLAIN);
 
 const isDate = (v: unknown): v is string =>
-	typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v);
+	typeof v === "string" &&
+	v.length === 10 &&
+	isoDateAdapter.fromParts(isoDateAdapter.toParts(v)) === v;
+
+const validPatch = (p: Patch) =>
+	p !== null &&
+	typeof p === "object" &&
+	!Array.isArray(p) &&
+	[p.name, p.group, p.tag, p.note].every(
+		(v) => v === undefined || typeof v === "string",
+	) &&
+	(p.type === undefined || p.type === "income" || p.type === "expense") &&
+	(p.amount === undefined || Number.isFinite(p.amount)) &&
+	(p.paid === undefined || typeof p.paid === "boolean");
+
+// Replay can skip edits that no longer fit a changed story. Every step must still
+// have the fields needed to display it, even when the user selects an earlier step.
+function validOp(op: Op, engine: Engine<string>): boolean {
+	switch (op.type) {
+		case "create": {
+			if (op.id !== undefined && typeof op.id !== "string") return false;
+			if (op.entry === undefined) return true;
+			const { data, series } = op.entry;
+			return (
+				validPatch(data) &&
+				data.type !== undefined &&
+				Number.isFinite(data.amount) &&
+				[data.name, data.tag, data.group].every((v) => typeof v === "string") &&
+				isDate(series.start) &&
+				engine.issues(series).length === 0 &&
+				[...(series.changes ?? []), ...(series.exceptions ?? [])].every(
+					({ patch }) => patch == null || validPatch(patch),
+				)
+			);
+		}
+		case "paid":
+			return isDate(op.date) && typeof op.paid === "boolean";
+		case "paidUpTo":
+		case "deleteOnly":
+		case "deleteFollowing":
+		case "restore":
+		case "undo":
+			return isDate(op.date);
+		case "editOnly":
+		case "editFollowing":
+			return (
+				isDate(op.date) &&
+				validPatch(op.patch) &&
+				(op.moveTo === undefined || isDate(op.moveTo)) &&
+				(op.type !== "editFollowing" ||
+					op.days === undefined ||
+					Number.isSafeInteger(op.days))
+			);
+		case "editAll":
+			return validPatch(op.patch) && typeof op.overwrite === "boolean";
+		case "scheduleFrom":
+		case "setSchedule":
+			return (
+				(op.type === "setSchedule" || isDate(op.date)) &&
+				isDate(op.start) &&
+				op.rule !== undefined &&
+				engine.issues({ start: op.start, rule: op.rule, payment: op.payment })
+					.length === 0
+			);
+		case "removeEntry":
+		case "restoreEntry":
+		case "resume":
+		case "removeOrphans":
+			return true;
+		default:
+			return false;
+	}
+}
 
 /** Reads a link's hash. Anything malformed gives null, so a broken link opens the default story. */
 export async function decodeShared(hash: string): Promise<Shared | null> {
@@ -65,25 +139,28 @@ export async function decodeShared(hash: string): Promise<Shared | null> {
 				? await pipe(bytes, new DecompressionStream("deflate-raw"))
 				: bytes,
 		);
-		const value = JSON.parse(text);
+		const value = JSON.parse(text) as Shared;
+		const engine = createEngine({
+			calendars: { default: { weekendDays: value.weekendDays } },
+		});
 		const ok =
 			value &&
 			Array.isArray(value.steps) &&
-			value.steps.length > 0 &&
+			value.steps[0]?.op?.type === "create" &&
 			value.steps.every(
-				(s: Step) =>
-					s && typeof s.text === "string" && typeof s.op?.type === "string",
+				(s, i) =>
+					typeof s.text === "string" &&
+					(s.detail === undefined || typeof s.detail === "string") &&
+					(i === 0 || s.op.type !== "create") &&
+					validOp(s.op, engine),
 			) &&
 			Number.isInteger(value.selected) &&
 			value.selected >= 0 &&
 			value.selected < value.steps.length &&
 			Array.isArray(value.weekendDays) &&
-			value.weekendDays.every(
-				(d: number) => Number.isInteger(d) && d >= 1 && d <= 7,
-			) &&
 			typeof value.useHolidays === "boolean" &&
 			(value.today === undefined || isDate(value.today));
-		return ok ? (value as Shared) : null;
+		return ok ? value : null;
 	} catch {
 		return null;
 	}

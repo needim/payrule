@@ -1,9 +1,11 @@
+import { isoDateAdapter } from "./adapters";
 import { isValidCivil } from "./calendar";
 import { PayruleError } from "./errors";
 import {
 	type Frequency,
 	type Rule,
 	validateRule,
+	type WeekdayCode,
 	type WeekdaySpec,
 } from "./rule";
 
@@ -46,8 +48,7 @@ const one = (value: string, part: string): number => {
  *
  * The result means what the RRULE means: without `SKIP`, a day a month doesn't have is left
  * out, so the rule gets `skip: "omit"` (PayRule's own default is `"backward"`). Parts PayRule
- * has no equivalent for (`BYYEARDAY`, `BYWEEKNO`, `BYHOUR`…, a week start other than Monday,
- * a frequency under a day) throw a `PayruleError` rather than being dropped.
+ * has no equivalent for (`BYYEARDAY`, `BYWEEKNO`, `BYHOUR`…, a frequency under a day) throw a `PayruleError` rather than being dropped.
  *
  * PayRule's rules are in days: an `UNTIL` with a time is read as its date. When the event's
  * own time of day is later than that time, the last day is one too many; pass the date the
@@ -64,12 +65,15 @@ export function parseRRule(text: string): Rule<string> {
 	const rule: { -readonly [K in keyof Rule<string>]?: Rule<string>[K] } = {};
 	let skip: Rule["skip"] = "omit";
 	const body = text.trim().replace(/^RRULE:/i, "");
+	const seen = new Set<string>();
 	for (const part of body.split(";")) {
 		if (part === "") continue;
 		const at = part.indexOf("=");
 		const name = part.slice(0, at).toUpperCase();
 		const value = part.slice(at + 1).toUpperCase();
 		if (at < 1 || value === "") fail(`Invalid RRULE part: ${part}`);
+		if (seen.has(name)) fail(`Duplicate RRULE part: ${name}`);
+		seen.add(name);
 		switch (name) {
 			case "FREQ":
 				rule.freq =
@@ -85,7 +89,10 @@ export function parseRRule(text: string): Rule<string> {
 				rule.count = one(value, name);
 				break;
 			case "UNTIL": {
-				const date = /^(\d{4})(\d{2})(\d{2})(T\d{6}Z?)?$/.exec(value);
+				const date =
+					/^(\d{4})(\d{2})(\d{2})(?:T(?:[01]\d|2[0-3])[0-5]\d(?:[0-5]\d|60)Z?)?$/.exec(
+						value,
+					);
 				if (
 					!date ||
 					!isValidCivil(Number(date[1]), Number(date[2]), Number(date[3]))
@@ -97,7 +104,7 @@ export function parseRRule(text: string): Rule<string> {
 			case "BYDAY":
 				rule.byWeekday = value.split(",").map(
 					// "+1MO" is "1MO"; the rule's own check finds anything else that is wrong.
-					(day) => day.replace(/^\+/, "") as WeekdaySpec,
+					(day) => day.replace(/^\+(?=\d)/, "") as WeekdaySpec,
 				);
 				break;
 			case "BYMONTHDAY":
@@ -119,10 +126,8 @@ export function parseRRule(text: string): Rule<string> {
 					fail(`RRULE calendar ${value} is not supported: only GREGORIAN`);
 				break;
 			case "WKST":
-				if (value !== "MO")
-					fail(
-						`RRULE week start ${value} is not supported: weeks start on Monday`,
-					);
+				// Monday is the default; written only when it isn't.
+				if (value !== "MO") rule.weekStart = value as WeekdayCode;
 				break;
 			default:
 				fail(`RRULE part ${name} is not supported`);
@@ -141,6 +146,7 @@ export function parseRRule(text: string): Rule<string> {
  * given, which means the start's), `skip` other than `"omit"` is written with
  * `RSCALE=GREGORIAN;SKIP=…` (RFC 7529), PayRule's default `"backward"` included, so the text
  * means what the rule does. Elsewhere it is left out, and the text is plain RFC 5545.
+ * `until` must be a valid ISO adapter date with a year from 0000 through 9999.
  * `byDayType` and `setPosScope` have no RRULE form and throw a `PayruleError`.
  *
  * @example
@@ -167,18 +173,29 @@ export function formatRRule(rule: Rule<string>): string {
 			? rule.byMonthDay.some((day) => Math.abs(day) > 28)
 			: rule.freq !== "daily" && !rule.byWeekday?.length);
 	const skip = canMiss ? (rule.skip ?? "backward") : "omit";
-	const until =
-		rule.until == null ? null : /^(\d{4})-(\d{2})-(\d{2})/.exec(rule.until);
-	if (
-		rule.until != null &&
-		!(
-			until &&
-			isValidCivil(Number(until[1]), Number(until[2]), Number(until[3]))
-		)
-	)
-		fail(`Invalid until: ${rule.until}`);
+	let until: string | null = null;
+	if (rule.until != null) {
+		try {
+			until = isoDateAdapter.fromParts(isoDateAdapter.toParts(rule.until));
+		} catch {
+			return fail(`Invalid until: ${rule.until}`);
+		}
+		if (until.length !== 10)
+			fail(`RRULE needs a four-digit year in until: ${rule.until}`);
+	}
 	const list = (values: readonly (string | number)[] | null | undefined) =>
 		values?.length ? values.join(",") : null;
+	// RRULE allows BYSETPOS only beside another BY part. Without one, a period has a single
+	// day (the start's), which the first or the last position picks and any other doesn't.
+	const alone =
+		!rule.byWeekday?.length &&
+		!rule.byMonthDay?.length &&
+		!rule.byMonth?.length &&
+		Boolean(rule.bySetPos?.length);
+	if (alone && !rule.bySetPos?.some((p) => Math.abs(p) === 1))
+		fail(
+			"bySetPos picks from one day here, so the rule gives no dates; RRULE has no form for that",
+		);
 	const parts: [string, string | number | null | undefined][] = [
 		["RSCALE", skip === "omit" ? null : "GREGORIAN"],
 		["FREQ", rule.freq.toUpperCase()],
@@ -189,9 +206,13 @@ export function formatRRule(rule: Rule<string>): string {
 		["BYMONTH", list(rule.byMonth)],
 		["BYMONTHDAY", list(rule.byMonthDay)],
 		["BYDAY", list(rule.byWeekday)],
-		["BYSETPOS", list(rule.bySetPos)],
+		["BYSETPOS", alone ? null : list(rule.bySetPos)],
 		["COUNT", rule.count],
-		["UNTIL", until && `${until[1]}${until[2]}${until[3]}`],
+		["UNTIL", until?.replaceAll("-", "")],
+		[
+			"WKST",
+			rule.weekStart != null && rule.weekStart !== "MO" ? rule.weekStart : null,
+		],
 		["SKIP", skip === "omit" ? null : skip.toUpperCase()],
 	];
 	return parts

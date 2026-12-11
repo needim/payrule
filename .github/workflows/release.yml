@@ -69,7 +69,7 @@ jobs:
         run: |
           npm pkg set version="$VERSION"
           # A prerelease goes to "next", so `npm i payrule` never picks it up.
-          case "$VERSION" in
+          case "${VERSION%%+*}" in
             *-*) TAG=next ;;
             *) TAG=latest ;;
           esac
@@ -81,6 +81,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           PRERELEASE=""
-          case "$VERSION" in *-*) PRERELEASE="--prerelease" ;; esac
+          case "${VERSION%%+*}" in *-*) PRERELEASE="--prerelease" ;; esac
           gh release create "v$VERSION" --target "$GITHUB_SHA" --title "v$VERSION" \
             --notes-file "$RUNNER_TEMP/notes.md" $PRERELEASE

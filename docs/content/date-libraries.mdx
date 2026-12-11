@@ -54,8 +54,8 @@ const today = (timeZone: string, now: Date = new Date()): string =>
 	// en-CA writes a date as YYYY-MM-DD.
 	new Intl.DateTimeFormat("en-CA", { timeZone }).format(now);
 
-today("Europe/Istanbul", new Date("2026-12-11T22:30:00Z")); // "2026-12-12"
-today("America/New_York", new Date("2026-12-11T22:30:00Z")); // "2026-12-11"
+today("Europe/Istanbul", new Date("2026-12-11T22:30:00Z")); // => "2026-12-12"
+today("America/New_York", new Date("2026-12-11T22:30:00Z")); // => "2026-12-11"
 ```
 
 `new Date().toISOString().slice(0, 10)` is UTC's today: a day behind for the first hours after midnight east of Greenwich, a day ahead in the evening to the west.

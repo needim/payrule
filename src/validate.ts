@@ -2,9 +2,10 @@ import type { DateAdapter } from "./adapters";
 import { type BusinessCalendar, validatePolicy } from "./business";
 import { type EpochDay, isValidCivil, toEpochDay } from "./calendar";
 import { type Rule, validateRule } from "./rule";
-import type { Series } from "./series";
+import { type Series, versionIssue } from "./series";
 
 const SERIES_FIELDS = [
+	"version",
 	"start",
 	"rule",
 	"payment",
@@ -47,6 +48,8 @@ export type IssueCode =
 	| "shape"
 	/** A field nothing reads, usually a misspelling. */
 	| "unknown-field"
+	/** A `version` this PayRule doesn't read. */
+	| "version"
 	/** A calendar the engine doesn't have. */
 	| "unknown-calendar"
 	/** Not a date, or not one that exists. */
@@ -197,6 +200,8 @@ export function seriesIssues<D, P>(
 	};
 
 	known(series, SERIES_FIELDS, "");
+	const version = versionIssue(series.version);
+	if (version) add("version", "version", version);
 	policyFields(series.payment, "payment");
 	const start = date(series.start, "start");
 	optional(series.until, "until");

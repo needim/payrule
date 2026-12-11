@@ -52,6 +52,8 @@ const en = {
 	date: "Date",
 	dueDate: "Due",
 	ruleDate: "Rule's date",
+	provisional:
+		"That year's holidays aren't announced yet, so this due date may still move.",
 	status: "Status",
 	schedule: "Schedule",
 	once: "One time",
@@ -100,7 +102,7 @@ const en = {
 	language: "Language",
 	holidays: "Turkish public holidays",
 	holidaysHint:
-		"Business days skip them, and due dates roll off them (2025–2027).",
+		"Business days exclude fixed holidays every year and religious holidays for 2025–2027.",
 	exportIcs: "Export calendar (.ics)",
 	exportHint: "The next 12 months of due dates, for any calendar app.",
 	resetSample: "Load the sample household",
@@ -185,6 +187,8 @@ const tr: Strings = {
 	date: "Tarih",
 	dueDate: "Vade",
 	ruleDate: "Kuralın günü",
+	provisional:
+		"O yılın bayram tarihleri henüz açıklanmadı; vade tarihi değişebilir.",
 	status: "Durum",
 	schedule: "Tekrar",
 	once: "Tek seferlik",
@@ -232,7 +236,7 @@ const tr: Strings = {
 	language: "Dil",
 	holidays: "Türkiye resmî tatilleri",
 	holidaysHint:
-		"İş günleri bunları atlar, vadeler bunlardan kaydırılır (2025–2027).",
+		"Sabit tatiller her yıl, dini bayramlar ise 2025–2027 arasında iş günü sayılmaz.",
 	exportIcs: "Takvimi dışa aktar (.ics)",
 	exportHint:
 		"Önümüzdeki 12 ayın vadeleri, herhangi bir takvim uygulaması için.",

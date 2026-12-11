@@ -37,8 +37,8 @@ const markOf = (i: number) =>
  */
 export function RowsVsRule() {
 	return (
-		<figure className="rvr" data-pagefind-ignore>
-			<div className="rvr-axis" aria-hidden="true">
+		<figure className="rvr">
+			<div className="rvr-axis" aria-hidden="true" data-pagefind-ignore>
 				{MONTHS.map((m) => (
 					<span key={m} className="rvr-month">
 						{m}
@@ -54,7 +54,7 @@ export function RowsVsRule() {
 					Stored as rows
 					<span className="rvr-count">12 rows, more every month</span>
 				</p>
-				<ol className="rvr-track">
+				<ol className="rvr-track" data-pagefind-ignore>
 					{MONTHS.map((m, i) => (
 						<li
 							key={m}
@@ -82,7 +82,7 @@ export function RowsVsRule() {
 					Stored with PayRule
 					<span className="rvr-count">4 records, for any range</span>
 				</p>
-				<div className="rvr-track rvr-rule">
+				<div className="rvr-track rvr-rule" data-pagefind-ignore>
 					<span
 						className="rvr-segment is-rule"
 						style={{ gridColumn: "1 / 14" }}
@@ -111,7 +111,7 @@ export function RowsVsRule() {
 						<span>from Apr: 1,100</span>
 					</span>
 				</div>
-				<ol className="rvr-track rvr-computed">
+				<ol className="rvr-track rvr-computed" data-pagefind-ignore>
 					{MONTHS.map((m, i) => (
 						<li
 							key={m}
@@ -141,16 +141,19 @@ interface Timing {
 }
 
 const TIMINGS: Timing[] = [
-	{ label: "Compile a simple series", us: 0.4 },
-	{ label: "One month of a monthly series started in 1990", us: 1.9 },
-	{ label: "The same month in the year 2500", us: 2 },
-	{ label: "next() from a date", us: 3.5 },
-	{ label: "One month of a daily series started in 1990", us: 4.3 },
-	{ label: "Compile a series with 432 exceptions and 35 changes", us: 120 },
-	{ label: "One month of that series", us: 2 },
-	{ label: "One month of 10,000 compiled series, merged", us: 8_000 },
-	{ label: "The same, compiling all 10,000 in the call", us: 19_000 },
-	{ label: "A whole year of 10,000 series (120,000 occurrences)", us: 47_000 },
+	{ label: "Compile a simple series", us: 0.8 },
+	{ label: "One month of a monthly series started in 1990", us: 1.2 },
+	{ label: "The same month in the year 2500", us: 1.3 },
+	{ label: "next() from a date in 2026", us: 1.2 },
+	{ label: "One payment among 10,000 changes", us: 0.3 },
+	{ label: "Next five from 100 daily schedules", us: 101.1 },
+	{ label: "Invoices due in March with 90 business days of grace", us: 18.6 },
+	{ label: "One month of a daily series started in 1990", us: 4 },
+	{ label: "Compile a series with 432 exceptions and 35 changes", us: 179.1 },
+	{ label: "One month of that series", us: 3.8 },
+	{ label: "One month of 10,000 compiled series, merged", us: 16_000 },
+	{ label: "The same, compiling all 10,000 in the call", us: 39_000 },
+	{ label: "A whole year of 10,000 series (120,000 occurrences)", us: 107_200 },
 ];
 
 const written = (us: number) => (us >= 1000 ? `~${us / 1000} ms` : `~${us} µs`);
@@ -159,7 +162,7 @@ const written = (us: number) => (us >= 1000 ? `~${us / 1000} ms` : `~${us} µs`)
 export function Timings() {
 	const top = Math.log10(Math.max(...TIMINGS.map((t) => t.us)));
 	return (
-		<figure className="timings" data-pagefind-ignore>
+		<figure className="timings">
 			<ol>
 				{TIMINGS.map((t) => (
 					<li key={t.label}>
@@ -177,9 +180,9 @@ export function Timings() {
 				))}
 			</ol>
 			<figcaption>
-				Median of repeated runs, Node 26 on an Apple-silicon laptop, December
-				2026: a rough order of magnitude, on a log scale. Grey bars are one
-				series, light ones 10,000. Run it yourself with <code>pnpm bench</code>.
+				Median per call on Node 26.15, macOS arm64, December 2026. The bars use
+				a log scale. Light bars show times of at least one millisecond. Run it
+				yourself with <code>pnpm bench</code>.
 			</figcaption>
 		</figure>
 	);
@@ -234,7 +237,7 @@ export function SyncChecklist() {
 		},
 	];
 	return (
-		<ul className="sync-checklist" data-pagefind-ignore>
+		<ul className="sync-checklist">
 			{items.map(({ icon: Icon, title, body, match }) => (
 				<li key={title} data-mark={match ? "moved" : "paid"}>
 					<span className="sync-icon" aria-hidden="true">
@@ -243,7 +246,7 @@ export function SyncChecklist() {
 					<div>
 						<p className="sync-title">
 							{title}
-							<span className="sync-status">
+							<span className="sync-status" data-pagefind-ignore>
 								{match ? "must match" : "can differ"}
 							</span>
 						</p>
@@ -264,8 +267,8 @@ export function SyncChecklist() {
 export function OrphanedEdit() {
 	const months = ["Mar", "Apr", "May", "Jun"];
 	return (
-		<figure className="orphan" data-pagefind-ignore>
-			<div className="orphan-grid">
+		<figure className="orphan">
+			<div className="orphan-grid" data-pagefind-ignore>
 				<span className="orphan-label">before · the 15th</span>
 				{months.map((m) => (
 					<span key={m} className="orphan-cell">

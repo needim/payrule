@@ -1,23 +1,89 @@
 import { isoDateAdapter } from "./adapters";
-import { dayOfWeek, type EpochDay, fromEpochDay } from "./calendar";
+import { dayOfWeek, type EpochDay, fromEpochDay, toEpochDay } from "./calendar";
 import { PayruleError } from "./errors";
+import {
+	type HolidayRule,
+	MAX_SUBSTITUTE,
+	nearestWeekday,
+	ruleHolidays,
+} from "./holidays";
 
 /** Weekend days and holidays of one place. */
 export interface CalendarSpec<D> {
 	/** ISO weekdays (1 = Monday … 7 = Sunday). Defaults to `[6, 7]`. */
 	weekendDays?: readonly number[];
-	holidays?: Iterable<D>;
+	/**
+	 * Holidays as dates, or as a function that gives a year's holidays: called once for each
+	 * source year needed. Dates may lie in the source year or an adjacent year. A calendar
+	 * without substitute rules reads only those three source years for a single civil year.
+	 * A provider must give the same dates every time.
+	 */
+	holidays?: Iterable<D> | ((year: number) => Iterable<D>);
+	/** Holidays that come back every year, by rule: see `HolidayRule`. */
+	holidayRules?: readonly HolidayRule[];
+	/**
+	 * The days the holidays are known for. A date or due date that depends on a day outside
+	 * them may still change once the holidays of that year are announced: `provisional` says
+	 * which occurrences. Leave it out when the holidays are known for every year (rules alone).
+	 */
+	covers?: { from: D; to: D } | null;
 }
 
 export interface BusinessCalendar {
 	isWeekend(day: EpochDay): boolean;
 	isHoliday(day: EpochDay): boolean;
 	isBusinessDay(day: EpochDay): boolean;
+	/** The days the holidays are known for, or null for all of them. */
+	readonly covers: { readonly from: EpochDay; readonly to: EpochDay } | null;
+	/**
+	 * The end of known one-off effects, including displacement across year boundaries.
+	 * A calendar without Easter or a provider repeats beyond this horizon.
+	 */
+	readonly horizon: EpochDay;
+	/** Whether some holiday is observed on another day, which other holidays can move. */
+	readonly observes: boolean;
+	/** Whether the calendar can use holidays outside the Gregorian 400-year cycle. */
+	readonly irregular: boolean;
+	/** Can dates earlier than coverage push a substitute onto this day? */
+	substituteUncertain(day: EpochDay): boolean;
+}
+
+/** Holidays that are found a year at a time, as the calendar is asked about days. */
+export interface YearlyHolidays {
+	rules: readonly HolidayRule[];
+	/** A year's holidays, as epoch days. */
+	byYear: ((year: number) => Iterable<EpochDay>) | null;
+	covers: { from: EpochDay; to: EpochDay } | null;
+}
+
+/** The last day a calendar's holidays can stop repeating on: see `BusinessCalendar.horizon`. */
+function horizonOf(holidays: readonly EpochDay[], yearly: YearlyHolidays) {
+	let last = Number.NEGATIVE_INFINITY;
+	for (const day of holidays) last = Math.max(last, day);
+	for (const rule of yearly.rules)
+		for (const year of [rule.fromYear, rule.toYear])
+			if (year != null) last = Math.max(last, toEpochDay(year, 12, 31));
+	if (yearly.covers) last = Math.max(last, yearly.covers.to);
+	return last;
+}
+
+/** Only complete years enter the cache, so a provider failure can be retried. */
+function byYearCache<T>(load: (year: number) => T) {
+	const years = new Map<number, T>();
+	return (year: number): T => {
+		let found = years.get(year);
+		if (found === undefined) {
+			found = load(year);
+			years.set(year, found);
+		}
+		return found;
+	};
 }
 
 export function createBusinessCalendar(
 	weekendDays: readonly number[],
 	holidays: Iterable<EpochDay>,
+	yearly: YearlyHolidays,
 ): BusinessCalendar {
 	const weekend = Array.from({ length: 8 }, () => false);
 	for (const day of weekendDays) {
@@ -33,11 +99,110 @@ export function createBusinessCalendar(
 	}
 	const holidaySet = new Set(holidays);
 	const isWeekend = (day: EpochDay) => weekend[dayOfWeek(day)] === true;
-	const isHoliday = (day: EpochDay) => holidaySet.has(day);
+	const { rules, byYear } = yearly;
+	const hasNext = rules.some((r) => r.observed === "next");
+	const own = byYearCache((year) => {
+		const fixed = byYear ? [...byYear(year)] : [];
+		const next: EpochDay[] = [];
+		for (const { day, observed } of ruleHolidays(rules, year)) {
+			fixed.push(day);
+			if (observed === "none" || !isWeekend(day)) continue;
+			if (observed === "nearest") fixed.push(nearestWeekday(day, isWeekend));
+			else next.push(day);
+		}
+		return { fixed, next };
+	});
+	// Easter offsets and nearest weekdays can cross into the adjacent civil year. Providers
+	// have the same one-year allowance. Index by actual date before assigning substitutes.
+	const civil = byYearCache((year) => {
+		const near = [own(year - 1), own(year), own(year + 1)];
+		const lo = toEpochDay(year, 1, 1);
+		const hi = toEpochDay(year, 12, 31);
+		const within = (day: EpochDay) => day >= lo && day <= hi;
+		return {
+			fixed: new Set(near.flatMap((y) => y.fixed.filter(within))),
+			next: near.flatMap((y) => y.next.filter(within)).sort((a, b) => a - b),
+		};
+	});
+	const fixed = (day: EpochDay) =>
+		holidaySet.has(day) ||
+		((rules.length > 0 || byYear !== null) &&
+			civil(fromEpochDay(day).year).fixed.has(day));
+	const available = (day: EpochDay) => !isWeekend(day) && !fixed(day);
+	const requests = (lo: EpochDay, hi: EpochDay) => {
+		const dates: EpochDay[] = [];
+		const endYear = fromEpochDay(hi).year;
+		for (let y = fromEpochDay(lo).year; y <= endYear; y++)
+			for (const day of civil(y).next)
+				if (day >= lo && day <= hi) dates.push(day);
+		return dates;
+	};
+	const substitutes = byYearCache((year) => {
+		const jan = toEpochDay(year, 1, 1);
+		const dec = toEpochDay(year, 12, 31);
+		let from = jan - MAX_SUBSTITUTE;
+		// At most this many earlier requests could still be waiting. Once even that queue
+		// drains, allocation from here is independent of all earlier years.
+		let waiting = requests(from - MAX_SUBSTITUTE, from - 1).length;
+		const dates = requests(from, dec);
+		let k = 0;
+		while (waiting && from < jan) {
+			while (dates[k] === from) {
+				waiting++;
+				k++;
+			}
+			if (available(from)) waiting--;
+			from++;
+		}
+		if (waiting)
+			throw new PayruleError(
+				`Cannot resolve substitute holidays for ${year} within the preceding 366 days; supply their dates explicitly`,
+			);
+		const placed = new Set<EpochDay>();
+		let last = from - 1;
+		for (const day of dates.slice(k)) {
+			let next = Math.max(day, last) + 1;
+			while (next - day <= MAX_SUBSTITUTE && !available(next)) next++;
+			if (next - day > MAX_SUBSTITUTE)
+				throw new PayruleError(
+					`No day to observe the holiday of ${isoDateAdapter.fromParts(fromEpochDay(day))} on within ${MAX_SUBSTITUTE} days; check the holidays`,
+				);
+			placed.add(next);
+			last = next;
+		}
+		return placed;
+	});
+	const isHoliday = (day: EpochDay) =>
+		fixed(day) || (hasNext && substitutes(fromEpochDay(day).year).has(day));
+	// Unknown dated holidays may displace every outstanding weekend holiday into coverage.
+	// Each currently free covered weekday absorbs one such request, including any cascade.
+	let certainFrom: EpochDay | undefined;
+	const substituteUncertain = (day: EpochDay) => {
+		if (!hasNext || !yearly.covers) return false;
+		if (certainFrom === undefined) {
+			let d = yearly.covers.from;
+			let pending = requests(d - MAX_SUBSTITUTE, d - 1).length;
+			while (pending && d <= yearly.covers.to) {
+				if (!isWeekend(d) && !isHoliday(d)) pending--;
+				d++;
+			}
+			certainFrom = d;
+		}
+		return day < certainFrom;
+	};
+
 	return {
 		isWeekend,
 		isHoliday,
 		isBusinessDay: (day) => !isWeekend(day) && !isHoliday(day),
+		covers: yearly.covers,
+		horizon:
+			horizonOf([...holidaySet], yearly) +
+			(hasNext ? 4 * MAX_SUBSTITUTE : MAX_SUBSTITUTE),
+		irregular:
+			byYear !== null || rules.some((r) => "easter" in r && r.easter != null),
+		substituteUncertain,
+		observes: rules.some((rule) => (rule.observed ?? "none") !== "none"),
 	};
 }
 
@@ -120,26 +285,49 @@ function step(
 }
 
 /**
- * The dates whose due date can fall in `[lo, hi]`, as a range that holds them all. A due date
- * never comes earlier for a later date, so the range is found by stepping away from each end,
- * twice as far each time, until the due date is outside: no assumption about how far a grace
- * period or a roll can reach on this calendar.
+ * An inverse bound using the same limits as a real roll. No synthetic date has its policy
+ * evaluated: a policy is only applied to an original that uses it, after checking exceptions.
  */
 export function dueWindow(
 	lo: EpochDay,
 	hi: EpochDay,
 	policy: PaymentPolicy,
-	calendar: BusinessCalendar,
+	calendar?: BusinessCalendar,
 ): { first: EpochDay; last: EpochDay } {
-	if (!(policy.grace ?? 0) && (policy.roll ?? "none") === "none")
-		return { first: lo, last: hi };
-	let first = lo;
-	for (let span = 8; dueDay(first, policy, calendar) >= lo; span *= 2)
-		first = lo - span;
-	let last = hi;
-	for (let span = 8; dueDay(last, policy, calendar) <= hi; span *= 2)
-		last = hi + span;
-	return { first, last };
+	const grace = policy.grace ?? 0;
+	const roll = policy.roll ?? "none";
+	const business = policy.graceUnit === "businessDays" && grace > 0;
+	const left = lo - (roll === "none" || roll === "preceding" ? 0 : MAX_RUN - 1);
+	const right =
+		hi + (roll === "none" || roll === "following" ? 0 : MAX_RUN - 1);
+	if (!calendar)
+		return {
+			first: left - grace * (business ? MAX_RUN : 1),
+			last: right - grace,
+		};
+	// A roll cannot cross a business day. Reverse a business-day grace by counting open
+	// days backward, with the same maximum travel as the corresponding forward steps.
+	let first = lo,
+		last = hi;
+	while (first > left && !calendar.isBusinessDay(first - 1)) first--;
+	while (last < right && !calendar.isBusinessDay(last + 1)) last++;
+	if (!business) return { first: first - grace, last: last - grace };
+	const retreat = (end: EpochDay) => {
+		let d = end;
+		const limit = end - grace * MAX_RUN;
+		for (let remaining = grace; remaining && d > limit;) {
+			if (calendar.isBusinessDay(--d)) remaining--;
+		}
+		return d;
+	};
+	return { first: retreat(first), last: retreat(last + 1) - 1 };
+}
+
+/** Whether two days are in the same month of the same year. */
+function sameMonth(a: EpochDay, b: EpochDay): boolean {
+	const x = fromEpochDay(a);
+	const y = fromEpochDay(b);
+	return x.year === y.year && x.month === y.month;
 }
 
 export function dueDay(
@@ -161,15 +349,11 @@ export function dueDay(
 			return step(result, -1, calendar);
 		case "modifiedFollowing": {
 			const next = step(result, 1, calendar);
-			return fromEpochDay(next).month === fromEpochDay(result).month
-				? next
-				: step(result, -1, calendar);
+			return sameMonth(next, result) ? next : step(result, -1, calendar);
 		}
 		case "modifiedPreceding": {
 			const previous = step(result, -1, calendar);
-			return fromEpochDay(previous).month === fromEpochDay(result).month
-				? previous
-				: step(result, 1, calendar);
+			return sameMonth(previous, result) ? previous : step(result, 1, calendar);
 		}
 		default:
 			// "none": the date stays, business day or not.

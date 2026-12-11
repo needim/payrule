@@ -1,24 +1,17 @@
 // The API reference: every export of payrule, read from the source at build time
 // (scripts/api-model.ts), grouped by the file that declares it.
-import raw from "virtual:payrule-api";
-import type { ApiEntry } from "../../scripts/api-model.ts";
-
+import entries, { popups } from "virtual:payrule-api";
 import { Fragment, type ReactNode } from "react";
+import { popupHandler } from "./CodeBlock";
+import { Layout } from "./Layout";
+import { apiPage } from "./pages";
 
-const entries = raw as (Omit<ApiEntry, "members" | "examples"> & {
-	signatureHtml: string;
-	headHtml: string;
-	examples: { title: string; html: string }[];
-	members: (ApiEntry["members"][number] & { html: string })[];
-})[];
+const preparePopup = popupHandler(popups);
 
 /** Code highlighted at build time by Shiki, from the library's own source. */
-function Code({ html, className }: { html: string; className?: string }) {
+function Code({ html }: { html: string }) {
 	return (
-		<div
-			className={className ? `code-block ${className}` : "code-block"}
-			dangerouslySetInnerHTML={{ __html: html }}
-		/>
+		<div className="code-block" dangerouslySetInnerHTML={{ __html: html }} />
 	);
 }
 
@@ -69,7 +62,7 @@ function inline(text: string): ReactNode[] {
 		);
 }
 
-export const apiHeadings = (): { id: string; text: string; depth: number }[] =>
+const apiHeadings = (): { id: string; text: string; depth: number }[] =>
 	Object.keys(MODULES).flatMap((module) => {
 		const inModule = entries.filter((e) => e.module === module);
 		return inModule.length
@@ -80,9 +73,9 @@ export const apiHeadings = (): { id: string; text: string; depth: number }[] =>
 			: [];
 	});
 
-export function ApiPage() {
+export default function ApiPage() {
 	return (
-		<>
+		<Layout title={apiPage.title} headings={apiHeadings()}>
 			<h1>API reference</h1>
 			<p className="lede">
 				Every export of <code>payrule</code>, generated from the source with the
@@ -92,38 +85,37 @@ export function ApiPage() {
 				const inModule = entries.filter((e) => e.module === module);
 				if (!inModule.length) return null;
 				return (
-					<section key={module}>
+					<section
+						key={module}
+						onPointerOverCapture={preparePopup}
+						onClickCapture={preparePopup}
+					>
 						<h2 id={module}>{title}</h2>
 						{inModule.map((entry) => (
 							<article key={entry.name} className="api-entry">
 								<h3 id={entry.name}>
 									<code>{entry.name}</code>
-									<span className="api-kind">{entry.kind}</span>
+									<span className="api-kind" data-pagefind-ignore>
+										{entry.kind}
+									</span>
 								</h3>
-								{entry.members.length > 0 ? (
-									<>
-										<Code html={entry.headHtml} />
-										<Doc text={entry.doc} />
-										<dl className="api-members">
-											{entry.members.map((m) => (
-												<div
-													key={m.name}
-													id={`${entry.name}.${m.name}`}
-													className="api-member"
-												>
-													<dt>
-														<Code html={m.html} />
-													</dt>
-													{m.doc && <dd>{inline(m.doc)}</dd>}
-												</div>
-											))}
-										</dl>
-									</>
-								) : (
-									<>
-										<Code html={entry.signatureHtml} />
-										<Doc text={entry.doc} />
-									</>
+								<Code html={entry.html} />
+								<Doc text={entry.doc} />
+								{entry.members.length > 0 && (
+									<dl className="api-members">
+										{entry.members.map((m) => (
+											<div
+												key={m.name}
+												id={`${entry.name}.${m.name}`}
+												className="api-member"
+											>
+												<dt>
+													<Code html={m.html} />
+												</dt>
+												{m.doc && <dd>{inline(m.doc)}</dd>}
+											</div>
+										))}
+									</dl>
 								)}
 								{entry.examples.map((example, i) => (
 									<div key={i} className="api-example">
@@ -138,6 +130,6 @@ export function ApiPage() {
 					</section>
 				);
 			})}
-		</>
+		</Layout>
 	);
 }

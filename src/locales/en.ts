@@ -128,7 +128,20 @@ function on(
 			date ||
 			`${monthDays(days.monthDays)}${days.everyMonth ? " of every month" : ofMonth}`
 		}${note}${
-			days.dayType || days.weekdays.length ? ` when it is a ${kind(days)}` : ""
+			days.positions.some(Boolean)
+				? ` when it is ${days.weekdays
+						.map((code, k) => {
+							const n = days.positions[k] as number;
+							return n
+								? `the ${position(n)} ${WEEKDAYS[code]}`
+								: `a ${WEEKDAYS[code]}`;
+						})
+						.join(
+							" or ",
+						)}${days.dayType ? ` and a ${DAY_TYPES[days.dayType]}` : ""}`
+				: days.dayType || days.weekdays.length
+					? ` when it is a ${kind(days)}`
+					: ""
 		}`;
 	if (days.type === "every") return `every ${kind(days)}`;
 	// Weekdays without positions share one "every", or need none where the period already says
@@ -151,7 +164,9 @@ function on(
 		...days.weekdays
 			.filter((w) => !w.nth)
 			.map((w) => `every ${WEEKDAYS[w.day]}`),
-	])}${days.ofYear ? " of the year" : ofMonth}`;
+	])}${days.ofYear ? " of the year" : ofMonth}${
+		days.dayType ? `, when it is a ${DAY_TYPES[days.dayType]}` : ""
+	}`;
 }
 
 /** "December 31, 2026" for an ISO date; anything else as written. */
@@ -166,6 +181,7 @@ const day = (iso: string) => {
  * Monday and Thursday, 10 times", "Yearly on March 1st".
  */
 export const enLocale: RuleLocale = (parts) => {
+	if (parts.empty) return "No occurrences";
 	const { freq, interval, months, count, until } = parts;
 	const rule = parts.days;
 	// Nothing but one occurrence.
@@ -227,6 +243,8 @@ export const enLocale: RuleLocale = (parts) => {
 	if (!conditional) text += note;
 	if (parts.pick)
 		text += `, the ${positions(parts.pick.positions)} of these each ${parts.pick.per}`;
+	if (parts.weekStart)
+		text += `, weeks starting on ${WEEKDAYS[parts.weekStart]}`;
 	if (count !== null) text += `, ${count === 1 ? "once" : `${count} times`}`;
 	else if (until !== null) text += `, until ${day(until)}`;
 	return text;

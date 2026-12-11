@@ -10,7 +10,9 @@ import {
 	type ShikiTransformer,
 } from "shiki";
 import { defineConfig, type Plugin } from "vite-plus";
-import { readApi } from "./scripts/api-model.ts";
+import { searchFiles } from "./scripts/search-index.ts";
+import { codeHighlight, docsHighlight } from "./scripts/highlight.ts";
+import { readApi, type HighlightedEntry } from "./scripts/api-model.ts";
 
 const repo = new URL("..", import.meta.url).pathname.replace(/\/$/, "");
 
@@ -245,6 +247,7 @@ function api(): Plugin {
 				langs: ["ts"],
 			});
 			const api = readApi(new URL("..", import.meta.url).pathname);
+			const { transformer, popups } = codeHighlight();
 			// Every export in scope, above the cut: names in a signature, a member or an
 			// example resolve to the library's own declarations, with their docs on hover.
 			const imports = `import { ${api.map((e) => e.name).join(", ")} } from "payrule";`;
@@ -252,7 +255,8 @@ function api(): Plugin {
 				highlighter.codeToHtml(code, {
 					lang: "ts",
 					theme: "payrule",
-					transformers: [wrapLines],
+					mergeSameStyleTokens: true,
+					transformers: [wrapLines, transformer],
 				});
 			// Checked like the pages' examples: code that no longer compiles fails the build.
 			const checked = (code: string) => {
@@ -260,7 +264,8 @@ function api(): Plugin {
 					return highlighter.codeToHtml(code, {
 						lang: "ts",
 						theme: "payrule",
-						transformers: [twoslash(false), wrapLines],
+						mergeSameStyleTokens: true,
+						transformers: [twoslash(false), wrapLines, transformer],
 					});
 				} catch (error) {
 					const shown = code.split("// ---cut---\n").pop() ?? code;
@@ -292,24 +297,74 @@ function api(): Plugin {
 					),
 				};
 			};
-			const entries = api.map((entry) => {
+			const entries = api.map((entry): HighlightedEntry => {
 				// An interface is listed by its members; its head keeps the type parameters.
 				const head =
 					entry.signature.split("\n")[0]?.replace(/\s*\{$/, "") ?? "";
 				return {
-					...entry,
-					signatureHtml: entry.members.length
-						? ""
+					name: entry.name,
+					module: entry.module,
+					kind: entry.kind,
+					doc: entry.doc,
+					html: entry.members.length
+						? plain(head)
 						: declaration(entry.signature),
-					headHtml: plain(head),
 					examples: entry.examples.map(example),
 					members: entry.members.map((m) => ({
-						...m,
+						name: m.name,
+						doc: m.doc,
 						html: member(head, memberLine(m.name, m.optional, m.type)),
 					})),
 				};
 			});
-			return `export default ${JSON.stringify(entries)};`;
+			return `export const popups = ${JSON.stringify([...popups.keys()])};\nexport default ${JSON.stringify(entries)};`;
+		},
+	};
+}
+
+// Serve Pagefind from the current sources, even before the first production build.
+function devSearch(): Plugin {
+	let files: ReturnType<typeof searchFiles> | undefined;
+	return {
+		name: "payrule-dev-search",
+		configureServer(server) {
+			async function build() {
+				const site = (await server.ssrLoadModule(
+					"/src/entry-server.tsx",
+				)) as typeof import("./src/entry-server.tsx");
+				const articles = new Map<string, string>();
+				for (const path of site.routes()) {
+					const { html } = await site.render(path);
+					if (html) articles.set(path, html);
+				}
+				return searchFiles(articles);
+			}
+			server.middlewares.use("/pagefind", async (req, res, next) => {
+				const file = req.url?.slice(1).split("?")[0] ?? "";
+				try {
+					const index = await (files ??= build());
+					const content = index.get(file);
+					if (!content) return next();
+					res.setHeader("Cache-Control", "no-store");
+					res.setHeader(
+						"Content-Type",
+						file.endsWith(".js")
+							? "text/javascript"
+							: file.endsWith(".json")
+								? "application/json"
+								: "application/octet-stream",
+					);
+					res.end(content);
+				} catch (error) {
+					files = undefined;
+					next(error);
+				}
+			});
+		},
+		handleHotUpdate({ file, server }) {
+			if (!files || !/\.(?:mdx|tsx?)$/.test(file)) return;
+			files = undefined;
+			server.ws.send({ type: "custom", event: "payrule:search-changed" });
 		},
 	};
 }
@@ -340,8 +395,26 @@ export default defineConfig({
 	root: import.meta.dirname,
 	base: "/",
 	// The T3 Code "Docs" script previews this exact port.
-	server: { port: 5173, strictPort: true },
+	server: {
+		port: 5173,
+		strictPort: true,
+		// Compile Twoslash on the dev server ahead of the first navigation.
+		// The browser still only downloads the routes the reader opens.
+		warmup: { clientFiles: ["./content/*.mdx", "./src/site/ApiPage.tsx"] },
+	},
 	plugins: [
+		// The rail and search need every title. Keep the highlighted MDX bodies
+		// out of their imports, including in development.
+		{
+			name: "payrule-page-meta",
+			enforce: "pre",
+			transform(source, id) {
+				if (!id.endsWith(".mdx?meta")) return;
+				const meta = /^export const meta = \{[\s\S]*?^\};/m.exec(source);
+				if (!meta) throw new Error(`Missing page metadata in ${id}`);
+				return meta[0];
+			},
+		},
 		{
 			enforce: "pre",
 			...mdx({
@@ -359,6 +432,7 @@ export default defineConfig({
 								// compiles fails the build.
 								twoslash(true),
 								wrapLines,
+								docsHighlight,
 							],
 						},
 					],
@@ -366,11 +440,13 @@ export default defineConfig({
 			}),
 		},
 		api(),
+		devSearch(),
 		prerenderedPages(),
 	],
 	build: {
 		outDir: "dist",
 		emptyOutDir: true,
+		manifest: true,
 		// React, ui-sdk and the playground ship in a few chunks; that's fine for a docs site.
 		chunkSizeWarningLimit: 800,
 		rolldownOptions: {

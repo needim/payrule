@@ -26,6 +26,16 @@ export interface ApiEntry {
 	members: ApiMember[];
 }
 
+/** Only the fields the browser renders. The raw declarations stay in the build. */
+export interface HighlightedEntry extends Pick<
+	ApiEntry,
+	"name" | "kind" | "module" | "doc"
+> {
+	html: string;
+	examples: { title: string; html: string }[];
+	members: { name: string; doc: string; html: string }[];
+}
+
 const FORMAT =
 	ts.TypeFormatFlags.NoTruncation |
 	ts.TypeFormatFlags.UseAliasDefinedOutsideCurrentScope;
@@ -88,9 +98,11 @@ export function readApi(root: string): ApiEntry[] {
 			.map((tag) => ts.displayPartsToString(tag.text).trim());
 		const base = {
 			name: exported.getName(),
-			// The languages in src/locales belong with `describeRule`.
+			// The languages in src/locales belong with `describeRule`; holiday rules with
+			// business calendars.
 			module: file.fileName
 				.replace(/^.*\/locales\/\w+\.ts$/, "describe")
+				.replace(/^.*\/holidays\.ts$/, "business")
 				.replace(/^.*\/(\w+)\.ts$/, "$1"),
 			doc,
 			examples,

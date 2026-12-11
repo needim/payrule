@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vite-plus/test";
 import fc from "fast-check";
-import { createEngine, type Rule, type Series } from "../src";
+import { createEngine, type Exception, type Rule, type Series } from "../src";
+import { referenceDueDate } from "./corpus-reference";
 import { isoDateAdapter } from "../src/adapters";
 import { fromEpochDay, toEpochDay } from "../src/calendar";
 
@@ -33,6 +34,8 @@ const rule: fc.Arbitrary<Rule> = fc
 				{ minLength: 1, maxLength: 3 },
 			),
 			byWeekday: fc.array(weekday, { minLength: 1, maxLength: 3 }),
+			weekStart: weekday,
+			setPosScope: fc.constantFrom("period" as const, "month" as const),
 			byDayType: fc.constantFrom(
 				"weekday" as const,
 				"weekend" as const,
@@ -54,6 +57,8 @@ const rule: fc.Arbitrary<Rule> = fc
 	)
 	.map((r) => {
 		const cleaned: Rule = { ...r };
+		if (r.freq !== "yearly") delete cleaned.setPosScope;
+		if (r.freq !== "weekly") delete cleaned.weekStart;
 		if (r.freq === "weekly") delete cleaned.byMonthDay;
 		// Keep daily rules from being too sparse to test quickly.
 		if (r.freq === "daily") {
@@ -63,12 +68,13 @@ const rule: fc.Arbitrary<Rule> = fc
 		return cleaned;
 	});
 
-const series: fc.Arbitrary<Series> = fc.record({
+const series = fc.record({
 	start: isoDate("2020-01-01", "2024-12-31"),
 	rule,
 	payment: fc.record(
 		{
 			grace: fc.integer({ min: 0, max: 10 }),
+			graceUnit: fc.constantFrom("days" as const, "businessDays" as const),
 			roll: fc.constantFrom(
 				"following" as const,
 				"preceding" as const,
@@ -80,23 +86,17 @@ const series: fc.Arbitrary<Series> = fc.record({
 	),
 });
 
-const engine = createEngine({
-	calendars: {
-		default: { holidays: ["2024-01-01", "2024-05-01", "2025-01-01"] },
-	},
-});
+const holidays = ["2024-01-01", "2024-05-01", "2025-01-01"];
+const engine = createEngine({ calendars: { default: { holidays } } });
 
 /** All occurrences from the series start, walked one by one, without any skipping ahead. */
 function naive(s: Series, until: string) {
-	const compiled = engine.compile(s);
+	const compiled = engine.compile({ ...s, until });
 	const result = [];
 	for (const original of compiled.originals()) {
-		if (original > until) break;
-		result.push(
-			...compiled
-				.between(original, original)
-				.filter((o) => o.originalDate === original),
-		);
+		const occurrence = compiled.occurrence(original);
+		expect.assert(occurrence);
+		result.push(occurrence);
 	}
 	return result;
 }
@@ -147,7 +147,8 @@ describe("properties", { timeout: 30_000 }, () => {
 				isoDate(),
 				fc.array(
 					fc.record({
-						nth: fc.integer({ min: 0, max: 30 }),
+						nth: fc.nat(),
+						cancelled: fc.boolean(),
 						dueDate: fc.option(isoDate("2019-06-01", "2031-06-30"), {
 							nil: undefined,
 						}),
@@ -159,54 +160,58 @@ describe("properties", { timeout: 30_000 }, () => {
 				),
 				(s, a, b, edits) => {
 					const [from, to] = a <= b ? [a, b] : [b, a];
-					const originals: string[] = [];
-					for (const original of engine.compile(s).originals()) {
-						if (original > "2031-12-31" || originals.length > 30) break;
-						originals.push(original);
-					}
-					const exceptions = new Map<string, object>();
-					for (const { nth, dueDate, moveTo } of edits) {
-						const date = originals[nth];
+					// The latest query ends in 2030. Preceding can reach back
+					// at most 365 days, and every edited original is in this walk.
+					const until = "2031-12-31";
+					const originals = Array.from(
+						engine.compile({ ...s, until }).originals(),
+					);
+					const exceptions = new Map<string, Exception>();
+					for (const { nth, dueDate, moveTo, cancelled } of edits) {
+						if (originals.length === 0) break;
+						const date = originals[nth % originals.length];
 						if (date)
 							exceptions.set(date, {
 								date,
+								cancelled,
 								...(dueDate ? { dueDate } : {}),
 								...(moveTo ? { moveTo } : {}),
 							});
 					}
-					const compiled = engine.compile({
-						...s,
-						exceptions: [...exceptions.values()],
-					} as Series);
-					// Everything there can be: dates and due dates stay within a few years.
-					const expected = compiled
-						.between("2015-01-01", "2040-12-31")
+					const input: Series = { ...s, exceptions: [...exceptions.values()] };
+					const expected = naive(input, until)
 						.filter((o) => o.dueDate >= from && o.dueDate <= to)
 						.sort(
 							(x, y) =>
 								x.dueDate.localeCompare(y.dueDate) ||
 								x.originalDate.localeCompare(y.originalDate),
 						);
-					expect(compiled.between(from, to, { by: "dueDate" })).toEqual(
-						expected,
-					);
+					const compiled = engine.compile(input);
+					for (const includeCancelled of [false, true, false]) {
+						expect(
+							compiled.between(from, to, { by: "dueDate", includeCancelled }),
+						).toEqual(
+							includeCancelled
+								? expected
+								: expected.filter((o) => !o.cancelled),
+						);
+					}
 				},
 			),
 			{ numRuns: 400 },
 		);
 	});
 
-	it("next agrees with between", () => {
+	it("next and upcoming agree with the entire remaining finite range", () => {
 		fc.assert(
 			fc.property(series, isoDate(), (s, date) => {
-				const compiled = engine.compile(s);
+				const until = toIso(toDay(date) + 800);
+				const compiled = engine.compile({ ...s, until });
 				const next = compiled.next(date);
-				const window = compiled.between(
-					toIso(toDay(date) + 1),
-					toIso(toDay(date) + 800),
-				);
-				expect(next).toEqual(window[0] ?? (next === null ? null : next));
-				if (next) expect(next.date > date).toBe(true);
+				const from = toIso(toDay(date) + 1);
+				const window = naive(s, until).filter((o) => o.date >= from);
+				expect(next).toEqual(window[0] ?? null);
+				expect(compiled.upcoming(from, 5)).toEqual(window.slice(0, 5));
 			}),
 			{ numRuns: 300 },
 		);
@@ -229,23 +234,113 @@ describe("properties", { timeout: 30_000 }, () => {
 		);
 	});
 
-	it("due dates honor the roll convention", () => {
+	it("counts grace and rolls to the exact working day", () => {
 		fc.assert(
 			fc.property(series, (s) => {
-				const roll = s.payment?.roll;
-				return engine
-					.compile(s)
-					.between(s.start, "2026-12-31")
-					.every((o) => {
-						if (!roll) return true;
-						const weekday = new Date(`${o.dueDate}T00:00:00Z`).getUTCDay();
-						const holidays = ["2024-01-01", "2024-05-01", "2025-01-01"];
-						return (
-							weekday !== 0 && weekday !== 6 && !holidays.includes(o.dueDate)
-						);
-					});
+				const single = engine.compile({ start: s.start, payment: s.payment });
+				expect(single.occurrence(s.start)?.dueDate).toBe(
+					referenceDueDate(s.start, s.payment, holidays),
+				);
+				const occurrences = engine.compile(s).between(s.start, "2026-12-31");
+				for (const o of occurrences)
+					expect(o.dueDate).toBe(referenceDueDate(o.date, s.payment, holidays));
 			}),
-			{ numRuns: 200 },
+			{ numRuns: 400 },
 		);
 	});
 });
+
+it("holiday ranges match walking originals on fresh and previously queried calendars", () => {
+	fc.assert(
+		fc.property(
+			series,
+			fc.array(
+				fc.record({
+					easter: fc.integer({ min: -366, max: 366 }),
+					observed: fc.constantFrom(
+						"none" as const,
+						"nearest" as const,
+						"next" as const,
+					),
+				}),
+				{ minLength: 1, maxLength: 4 },
+			),
+			isoDate("2024-01-01", "2027-12-31"),
+			fc.boolean(),
+			fc.boolean(),
+			(input, holidays, from, byDue, warmLater) => {
+				const make = () =>
+					createEngine({
+						calendars: {
+							default: {
+								holidays: ["2025-01-01", "2026-01-05"],
+								holidayRules: [
+									...holidays,
+									{ month: 12, day: 31, observed: "next" },
+									{ month: 1, day: 1, observed: "next" },
+								],
+							},
+						},
+					});
+				const to = toIso(toDay(from) + 45);
+				const s: Series = {
+					...input,
+					until: "2028-12-31",
+					rule: { ...input.rule, byDayType: "businessDay", skip: "forward" },
+					changes: [
+						{ from: input.start, shift: 4 },
+						{ from: "2025-06-01", shift: -10 },
+					],
+					exceptions: [
+						{ date: input.start, dueDate: from },
+						{ date: from, moveTo: to },
+						{ date: to, cancelled: true },
+					],
+				};
+				const key = byDue ? "dueDate" : "date";
+				const walk = make().compile(s);
+				const walked = Array.from(walk.originals(), (d) => {
+					const occurrence = walk.occurrence(d);
+					expect.assert(occurrence);
+					return occurrence;
+				}).filter((o) => !o.cancelled);
+				walked.sort(
+					(a, b) =>
+						a[key].localeCompare(b[key]) ||
+						a.originalDate.localeCompare(b.originalDate),
+				);
+				const expected = walked.filter((o) => o[key] >= from && o[key] <= to);
+				const next = walked.find((o) => o[key] >= from) ?? null;
+				const previous = walked.filter((o) => o[key] <= to).at(-1) ?? null;
+				for (const warmed of [false, true]) {
+					const engine = make();
+					if (warmed) {
+						const date = warmLater ? "2031-01-02" : "2017-01-02";
+						engine
+							.compile({ start: date, payment: { roll: "following" } })
+							.occurrence(date);
+					}
+					const compiled = engine.compile(s);
+					expect(compiled.between(from, to, { by: key })).toEqual(expected);
+					expect(compiled.next(from, { by: key, inclusive: true })).toEqual(
+						next,
+					);
+					expect(compiled.previous(to, { by: key, inclusive: true })).toEqual(
+						previous,
+					);
+					const upcoming = walked.filter((o) => o[key] >= from).slice(0, 3);
+					expect(compiled.upcoming(from, 3, { by: key })).toEqual(upcoming);
+					const bounds = compiled.bounds();
+					expect(
+						walked.every(
+							(o) =>
+								o[key] >= bounds.from &&
+								(bounds.to === null || o[key] <= bounds.to),
+						),
+					).toBe(true);
+				}
+			},
+		),
+		{ numRuns: 400 },
+	);
+}, 30_000);

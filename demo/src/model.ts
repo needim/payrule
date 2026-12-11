@@ -3,6 +3,7 @@
 // of the engine's own (`editOccurrence`, `editFollowing`, `rescheduleFrom`, `endBefore`,
 // `moveException`), which return the series to store.
 import {
+	type CompiledSeries,
 	createEngine,
 	type Engine,
 	type Occurrence,
@@ -11,7 +12,7 @@ import {
 	type Series,
 } from "payrule";
 import { addDays, addMonths, monthEnd, monthStart } from "./dates.ts";
-import { HOLIDAYS } from "./holidays.ts";
+import { HOLIDAY_RULES, HOLIDAYS_KNOWN, MOVING_HOLIDAYS } from "./holidays.ts";
 
 export type Kind = "income" | "expense";
 
@@ -73,10 +74,22 @@ export type Scope = "one" | "following";
 
 const CALENDAR = "tr";
 
-/** One engine for the whole app: ISO dates, and the calendar every series names. */
+/**
+ * One engine for the whole app: ISO dates, and the calendar every series names. The fixed
+ * holidays come back every year by rule; the religious ones follow the lunar calendar and are
+ * listed for the years they are announced, so `covers` says which due dates may still move.
+ */
 export const makeEngine = (holidays: boolean): Engine<string> =>
 	createEngine({
-		calendars: { [CALENDAR]: { holidays: holidays ? HOLIDAYS.keys() : [] } },
+		calendars: {
+			[CALENDAR]: holidays
+				? {
+						holidayRules: HOLIDAY_RULES,
+						holidays: MOVING_HOLIDAYS,
+						covers: HOLIDAYS_KNOWN,
+					}
+				: {},
+		},
 	});
 
 /** A business-day rule already lands on a business day, so rolling has nothing to do. */
@@ -196,7 +209,10 @@ export function rowsBetween(
 	const byId = new Map(entries.map((entry) => [entry.id, entry]));
 	const rows: Row[] = [];
 	const occurrences = engine.between(
-		entries.map((entry) => ({ key: entry.id, series: entry.series })),
+		entries.map((entry) => ({
+			key: entry.id,
+			series: compiledOf(engine, entry.series),
+		})),
 		from,
 		to,
 		{ by: "dueDate", includeCancelled: true },
@@ -219,7 +235,7 @@ export function rowOf(
 	originalDate: string,
 	today: string,
 ): Row | null {
-	const occurrence = engine.compile(entry.series).occurrence(originalDate);
+	const occurrence = compiledOf(engine, entry.series).occurrence(originalDate);
 	return occurrence ? toRow(entry, occurrence, today) : null;
 }
 
@@ -230,15 +246,19 @@ export interface Installment {
 	total: number | null;
 }
 
-interface Counted {
-	numbers: Map<string, number>;
-	rest: Iterator<string>;
-	last: string | null;
-	total: number | null;
-}
-
-// Original dates are counted once per series and calendar: both are replaced, never changed.
-const counted = new WeakMap<Engine<string>, WeakMap<EntrySeries, Counted>>();
+// Compiled once per series and engine: both are replaced, never changed, and a compiled series
+// keeps what `ordinal` and `size` have counted.
+const compiledCache = new WeakMap<
+	Engine<string>,
+	WeakMap<EntrySeries, CompiledSeries<string, Patch>>
+>();
+const compiledOf = (engine: Engine<string>, series: EntrySeries) => {
+	let bySeries = compiledCache.get(engine);
+	if (!bySeries) compiledCache.set(engine, (bySeries = new WeakMap()));
+	let compiled = bySeries.get(series);
+	if (!compiled) bySeries.set(series, (compiled = engine.compile(series)));
+	return compiled;
+};
 
 /**
  * The number of an occurrence among its series' original dates (cancelled ones keep theirs),
@@ -249,36 +269,18 @@ export function installment(
 	entry: Entry,
 	originalDate: string,
 ): Installment | null {
-	let bySeries = counted.get(engine);
-	if (!bySeries) counted.set(engine, (bySeries = new WeakMap()));
-	let count = bySeries.get(entry.series);
-	if (!count) {
-		const compiled = engine.compile(entry.series);
-		count = {
-			numbers: new Map(),
-			rest: compiled.originals(),
-			last: null,
-			total: null,
-		};
-		bySeries.set(entry.series, count);
-		// A series with an end is counted whole; an endless one only as far as it is asked.
-		if (compiled.bounds().to !== null) {
-			for (const date of { [Symbol.iterator]: () => count!.rest })
-				count.numbers.set(date, count.numbers.size + 1);
-			count.total = count.numbers.size;
-		}
-	}
-	while (count.total === null && (count.last ?? "") < originalDate) {
-		const next = count.rest.next();
-		if (next.done) break;
-		count.last = next.value;
-		count.numbers.set(next.value, count.numbers.size + 1);
-	}
-	const number = count.numbers.get(originalDate);
-	return number === undefined || count.total === 1
-		? null
-		: { number, total: count.total };
+	const compiled = compiledOf(engine, entry.series);
+	const number = compiled.ordinal(originalDate);
+	const total = compiled.size();
+	return number === null || total === 1 ? null : { number, total };
 }
+
+/** Whether an occurrence's due date may still move once next years' holidays are announced. */
+export const provisional = (
+	engine: Engine<string>,
+	entry: Entry,
+	originalDate: string,
+): boolean => compiledOf(engine, entry.series).provisional(originalDate);
 
 /**
  * An occurrence with the `each` before and after it in its series, in order. The list is
@@ -292,7 +294,7 @@ export function around(
 	today: string,
 	each: number,
 ): (Row | null)[] {
-	const compiled = engine.compile(entry.series);
+	const compiled = compiledOf(engine, entry.series);
 	const before: (string | null)[] = [];
 	const after: (string | null)[] = [];
 	let back: string | null = originalDate;
@@ -323,20 +325,14 @@ export function rowsBefore(
 	before: string,
 	today: string,
 ): Row[] {
-	const first = entries.reduce<string | null>(
-		(min, entry) =>
-			min === null || entry.series.start < min ? entry.series.start : min,
-		null,
-	);
+	// The earliest day any of them can have a payment on: a payment moved or rolled to before
+	// its series' start included, however far.
+	const first = entries.reduce<string | null>((min, entry) => {
+		const from = compiledOf(engine, entry.series).bounds().from;
+		return min === null || from < min ? from : min;
+	}, null);
 	if (first === null || first >= before) return [];
-	// A year back covers an occurrence moved or rolled to before its series' start.
-	return rowsBetween(
-		engine,
-		entries,
-		addDays(first, -366),
-		addDays(before, -1),
-		today,
-	);
+	return rowsBetween(engine, entries, first, addDays(before, -1), today);
 }
 
 /** Unpaid occurrences that were due before `before`. */
@@ -387,10 +383,27 @@ export function forecast(
 	months: number,
 	today: string,
 ): ForecastMonth[] {
+	if (months <= 0) return [];
+	// One query for the whole span, grouped by the month each payment is due in: every series
+	// compiled once, not once a month.
+	const last = addMonths(from, months - 1);
+	const byMonth = new Map<string, Row[]>();
+	for (const row of rowsBetween(
+		engine,
+		entries,
+		monthStart(from),
+		monthEnd(last),
+		today,
+	)) {
+		const month = row.occurrence.dueDate.slice(0, 7);
+		const rows = byMonth.get(month);
+		if (rows) rows.push(row);
+		else byMonth.set(month, [row]);
+	}
 	let running = 0;
 	return Array.from({ length: months }, (_, i) => {
 		const month = addMonths(from, i);
-		const sum = totals(monthRows(engine, entries, month, today));
+		const sum = totals(byMonth.get(month) ?? []);
 		running += sum.net;
 		return { month, ...sum, running };
 	});
@@ -402,7 +415,7 @@ export const nextOriginal = (
 	entry: Entry,
 	today: string,
 ): string | null =>
-	engine.compile(entry.series).nextOriginal(today, { inclusive: true });
+	compiledOf(engine, entry.series).nextOriginal(today, { inclusive: true });
 
 /** The amount in effect on an original date. */
 export const amountOn = (
@@ -410,7 +423,11 @@ export const amountOn = (
 	entry: Entry,
 	date: string,
 ): number =>
-	engine.compile(entry.series).occurrence(date)?.patch?.amount ?? entry.amount;
+	compiledOf(engine, entry.series).occurrence(date)?.patch?.amount ??
+	entry.amount;
+
+const oneOffDate = (engine: Engine<string>, { series }: Entry) =>
+	compiledOf(engine, series).occurrence(series.start)?.date ?? series.start;
 
 /** The form's values for an entry: what it says now, from its next occurrence on. */
 export function draftOf(
@@ -418,13 +435,20 @@ export function draftOf(
 	entry: Entry,
 	today: string,
 ): Draft {
-	const next = nextOriginal(engine, entry, today);
+	// The amount of the payment the form changes: the next one, or a one-off's own, past or not.
+	const next =
+		entry.plan.repeat === "once"
+			? entry.series.start
+			: nextOriginal(engine, entry, today);
 	return {
 		name: entry.name,
 		kind: entry.kind,
 		amount: next ? amountOn(engine, entry, next) : entry.amount,
 		person: entry.person,
-		start: entry.series.start,
+		start:
+			entry.plan.repeat === "once"
+				? oneOffDate(engine, entry)
+				: entry.series.start,
 		plan: entry.plan,
 	};
 }
@@ -502,6 +526,16 @@ export const cancelOccurrence = (
 			: engine.endBefore(entry.series, date),
 	);
 
+export const restoreOccurrence = (
+	engine: Engine<string>,
+	entry: Entry,
+	date: string,
+): Entry =>
+	withSeries(
+		entry,
+		engine.editOccurrence(entry.series, date, { cancelled: null }),
+	);
+
 /** Takes every edit off one occurrence: it is what the rule says again. */
 export const resetOccurrence = (
 	engine: Engine<string>,
@@ -518,30 +552,33 @@ export const resetOccurrence = (
 		}),
 	);
 
-/**
- * Moves edits a new schedule left without a date onto the occurrence that took their place:
- * the one `diff` pairs the old occurrence with ("the 12th became the 1st" is the same
- * month's payment, earlier), or else the next one.
- */
+/** Walk the edited stretches together. Each replacement can receive one payment's history. */
 function carryOrphans(
 	engine: Engine<string>,
 	old: EntrySeries,
 	series: EntrySeries,
+	from: string,
+	at: string,
 ) {
-	const before = engine.compile(old);
+	const before = compiledOf(engine, old);
+	const after = compiledOf(engine, series);
+	const orphans = after.orphans();
+	const last = orphans.at(-1);
+	if (!last) return series;
+	const displaced = new Set(orphans.map((o) => o.date));
+	const occupied = new Set(series.exceptions?.map((e) => e.date));
+	const replacements = after.originals(at);
 	let result = series;
-	for (const orphan of engine.compile(series).orphans()) {
-		const was = before.occurrence(orphan.date);
-		const pair =
-			was &&
-			engine
-				.diff(old, series, was.date, was.date)
-				.changed.find((c) => c.before.originalDate === orphan.date);
-		const target = pair?.after.originalDate ?? orphan.after ?? orphan.before;
-		if (target)
-			result = engine.moveException(result, orphan.date, target, {
-				onCollision: "merge",
-			});
+	for (const original of before.originals(from)) {
+		if (original > last.date) break;
+		const target = replacements.next();
+		if (target.done) break;
+		if (
+			displaced.has(original) &&
+			!occupied.has(target.value) &&
+			!before.isOriginal(target.value)
+		)
+			result = engine.moveException(result, original, target.value);
 	}
 	return result;
 }
@@ -567,20 +604,31 @@ export function updateEntry(
 
 	if (entry.plan.repeat === "once") {
 		const from = entry.series.start;
+		const dateChanged = draft.start !== oneOffDate(engine, entry);
+		const start = dateChanged ? draft.start : from;
 		const plan = { ...entry.plan, roll: draft.plan.roll };
 		let series: EntrySeries = {
 			...entry.series,
-			start: draft.start,
+			start,
 			payment: planPayment(plan),
 		};
+		// The payment's own amount (one paid differently) stays unless the form changes it.
+		const changed = draft.amount !== amountOn(engine, entry, from);
 		if (exceptionOf(entry, from)) {
-			if (draft.start !== from)
-				series = engine.moveException(series, from, draft.start);
-			series = engine.editOccurrence(series, draft.start, {
-				unset: ["amount"],
-			});
+			// A new date is the date: an earlier move of the payment doesn't follow it there.
+			if (start !== from) series = engine.moveException(series, from, start);
+			if (dateChanged || changed)
+				series = engine.editOccurrence(series, start, {
+					...(dateChanged && { moveTo: null }),
+					...(changed && { unset: ["amount"] }),
+				});
 		}
-		return { ...base, amount: draft.amount, plan, series };
+		return {
+			...base,
+			amount: changed ? draft.amount : entry.amount,
+			plan,
+			series,
+		};
 	}
 
 	const from = nextOriginal(engine, entry, today);
@@ -599,14 +647,16 @@ export function updateEntry(
 		series = engine.rescheduleFrom(old, from, rule);
 		// The change can start earlier than the occurrence did: the 15th becoming the 5th.
 		at = (series.changes ?? []).find((c) => !before.includes(c))?.from ?? from;
-		series = carryOrphans(engine, old, series);
+		series = carryOrphans(engine, old, series, from, at);
 	}
 	if (plan.repeat !== entry.plan.repeat || plan.roll !== entry.plan.roll)
 		series = engine.editFollowing(series, at, { payment: planPayment(plan) });
 	if (draft.amount !== amountOn(engine, entry, from)) {
 		// The first payment's own amount would hide the new one: on a new schedule that is
 		// the first occurrence from the change on, where its edits were carried.
-		const first = engine.compile(series).nextOriginal(at, { inclusive: true });
+		const first = compiledOf(engine, series).nextOriginal(at, {
+			inclusive: true,
+		});
 		if (first !== null && series.exceptions?.some((e) => e.date === first))
 			series = engine.editOccurrence(series, first, { unset: ["amount"] });
 		series = engine.editFollowing(series, at, {
@@ -623,9 +673,24 @@ export function previewUpdate(
 	draft: Draft,
 	today: string,
 ): { changed: number; added: number; removed: number } {
+	const saved = updateEntry(engine, entry, draft, today);
+	if (entry.series === saved.series && entry.kind === saved.kind)
+		return { changed: 0, added: 0, removed: 0 };
+	// Compare the effective amounts and direction, including values stored on the entry.
+	const payments = ({
+		series,
+		amount,
+		kind,
+	}: Entry): Series<string, Patch & { kind?: Kind }> => ({
+		...series,
+		changes: [
+			{ from: series.start, patch: { amount, kind } },
+			...(series.changes ?? []),
+		],
+	});
 	const diff = engine.diff(
-		entry.series,
-		updateEntry(engine, entry, draft, today).series,
+		payments(entry),
+		payments(saved),
 		today,
 		addDays(today, 365),
 	);

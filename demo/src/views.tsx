@@ -23,12 +23,13 @@ import { useApp } from "./App.tsx";
 import {
 	addDays,
 	addMonths,
+	inMonth,
 	monthEnd,
 	monthOf,
 	monthStart,
 	weekdayOf,
 } from "./dates.ts";
-import { HOLIDAYS } from "./holidays.ts";
+import { holidayOn } from "./holidays.ts";
 import { STATUS_LABELS } from "./i18n.ts";
 import {
 	type Entry,
@@ -537,7 +538,8 @@ export function MonthView() {
 export function CalendarView() {
 	const { engine, today, f, state, month, setMonth } = useApp();
 	const entries = usePeople();
-	const [picked, setPicked] = useState(today);
+	const [selection, setPicked] = useState(today);
+	const picked = inMonth(selection, month);
 	// The grid shows the ends of the months beside it too.
 	const byDay = useMemo(() => {
 		const map = new Map<string, Row[]>();
@@ -555,7 +557,7 @@ export function CalendarView() {
 		return map;
 	}, [engine, entries, month, today]);
 	const dayRows = byDay.get(picked) ?? [];
-	const holiday = state.holidays ? HOLIDAYS.get(picked) : undefined;
+	const holiday = state.holidays ? holidayOn(picked) : undefined;
 
 	return (
 		<div className="mw-view">
@@ -587,16 +589,14 @@ export function CalendarView() {
 					<CalendarWeeks>
 						{(cell) => {
 							const rows = byDay.get(cell.date) ?? [];
-							const off =
-								weekdayOf(cell.date) % 6 === 0 ||
-								(state.holidays && HOLIDAYS.has(cell.date));
+							const isHoliday =
+								state.holidays && holidayOn(cell.date) !== undefined;
+							const off = weekdayOf(cell.date) % 6 === 0 || isHoliday;
 							return (
 								<CalendarDay
 									value={cell.date}
 									data-off={off || undefined}
-									data-holiday={
-										(state.holidays && HOLIDAYS.has(cell.date)) || undefined
-									}
+									data-holiday={isHoliday || undefined}
 								>
 									{(day) => (
 										<>

@@ -16,8 +16,13 @@ export function Install() {
 	const [copied, setCopied] = useState(false);
 	const command = MANAGERS[picked]?.[1] ?? MANAGERS[0][1];
 	return (
-		<div className="install" data-pagefind-ignore>
-			<div className="install-tabs" role="tablist" aria-label="Package manager">
+		<div className="install">
+			<div
+				className="install-tabs"
+				role="tablist"
+				aria-label="Package manager"
+				data-pagefind-ignore
+			>
 				{MANAGERS.map(([name], i) => (
 					<button
 						key={name}
@@ -69,7 +74,7 @@ export function Steps({ children }: { children: ReactNode }) {
  */
 export function Anatomy() {
 	return (
-		<figure className="anatomy" data-pagefind-ignore>
+		<figure className="anatomy">
 			<ol>
 				<li>
 					<span className="anatomy-field">originalDate</span>

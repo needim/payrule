@@ -1,5 +1,6 @@
 import { type Engine, formatICS } from "../../src";
 import type { PlaygroundSeries, PlaygroundState } from "./model";
+import type { Op } from "./story";
 import { formatMoney } from "./support";
 
 /**
@@ -41,43 +42,21 @@ function literal(value: unknown, indent: string): string {
 	return JSON.stringify(value);
 }
 
-const RESERVED = new Set(
-	"await break case catch class const continue debugger default delete do else enum export extends false finally for function if implements import in instanceof interface let new null package private protected public return static super switch this throw true try typeof var void while with yield engine".split(
-		" ",
-	),
-);
-
-const variable = (name: string) => {
-	const words = name.toLowerCase().match(/[a-z0-9]+/g) ?? ["series"];
-	const id = words
-		.map((w, i) => (i === 0 ? w : w.charAt(0).toUpperCase() + w.slice(1)))
-		.join("");
-	if (!/^[a-z]/.test(id)) return `series${id}`;
-	// A name that is a JavaScript word ("class", "new") can't be a variable.
-	return RESERVED.has(id) ? `${id}Series` : id;
-};
-
 const addDays = (iso: string, days: number) => {
 	const date = new Date(`${iso}T00:00:00Z`);
 	date.setUTCDate(date.getUTCDate() + days);
 	return date.toISOString().slice(0, 10);
 };
 
-/** The range, and the holidays that can matter in it: up to the last due date, which can pass `to`. */
-const range = (input: ExportInput) => {
-	const lastDue = input.occurrences.reduce(
-		(max, o) => (o.dueDate > max ? o.dueDate : max),
-		input.to,
-	);
-	return {
-		from: input.from,
-		to: input.to,
-		// With a margin: a roll or a business-day rule looks at the days around the range.
-		holidays: [...new Set(input.holidays)].filter(
-			(h) => h >= addDays(input.from, -45) && h <= addDays(lastDue, 45),
-		),
-	};
-};
+/**
+ * The range, and the calendar's holidays: all of them, since a date can depend on a holiday far
+ * from it (the 245th business day counted from the end of the year depends on all of it).
+ */
+const range = (input: ExportInput) => ({
+	from: input.from,
+	to: input.to,
+	holidays: [...new Set(input.holidays)].sort(),
+});
 
 const engineCode = (input: ExportInput, holidays: string[], indent: string) =>
 	`createEngine({
@@ -92,14 +71,13 @@ ${indent}})`;
 /** A snippet that builds the same series with payrule and lists the same dates. */
 export function exportCode(input: ExportInput): string {
 	const { from, to, holidays } = range(input);
-	const name = variable(input.name);
 	return `import { createEngine } from "payrule";
 
 const engine = ${engineCode(input, holidays, "")};
 
-const ${name} = engine.compile(${literal(input.series, "")});
+const series = engine.compile(${literal(input.series, "")});
 
-${name}.between("${from}", "${to}");
+series.between("${from}", "${to}");
 `;
 }
 
@@ -127,7 +105,7 @@ ${rows}
 }
 
 /**
- * The input for an export: from the series' start to the last of its first `limit` original dates,
+ * The input for an export: the span of the first `limit` displayed dates and the series start,
  * with what `between` returns for that range on the same engine.
  */
 export function exportInput(
@@ -137,18 +115,24 @@ export function exportInput(
 	calendar: { weekendDays: number[]; holidays: string[] },
 	limit: number,
 ): ExportInput {
-	const compiled = engine.compile(state.series);
-	let last = state.series.start;
+	// A deleted entry has no payments: its series ends before it starts.
+	const series = state.removed
+		? { ...state.series, until: addDays(state.series.start, -1) }
+		: state.series;
+	const compiled = engine.compile(series);
+	let from = series.start;
+	let last = from;
 	let k = 0;
 	for (const original of compiled.originals()) {
-		last = original;
-		if (++k >= limit) break;
+		if (k++ >= limit) break;
+		const date = compiled.occurrence(original)!.date;
+		if (date < from) from = date;
+		if (date > last) last = date;
 	}
-	const from = state.series.start;
 	return {
 		name: state.data.name,
 		title,
-		series: state.series,
+		series,
 		...calendar,
 		from,
 		to: last,
@@ -174,14 +158,14 @@ const hash = (text: string): string => {
  * The entry's next twelve months from `today` as an iCalendar file: one event per occurrence on
  * its due date, cancelled ones included so a calendar that had them removes them.
  *
- * `created` is the story's first step (the entry as it was created): the key comes from it, so
+ * `created` is the story's first step (the entry as it was created): its ID supplies the key (older links keep their original hash), so
  * two entries get different UIDs while one entry keeps its UIDs through every later edit.
  */
 export function exportICS(
 	engine: Engine<string>,
 	state: PlaygroundState,
 	today: string,
-	created: unknown,
+	created: Op | undefined,
 ): string {
 	const end = new Date(`${today}T00:00:00Z`);
 	end.setUTCFullYear(end.getUTCFullYear() + 1);
@@ -189,7 +173,7 @@ export function exportICS(
 	const occurrences = engine.between(
 		[
 			{
-				key: `entry-${hash(JSON.stringify(created) ?? "")}`,
+				key: `entry-${created?.type === "create" && created.id ? created.id : hash(JSON.stringify(created) ?? "")}`,
 				series: state.series,
 			},
 		],
@@ -197,14 +181,20 @@ export function exportICS(
 		end.toISOString().slice(0, 10),
 		{ by: "dueDate", includeCancelled: true },
 	);
-	return formatICS(occurrences, {
-		summary: (o) => {
-			const data = { ...state.data, ...o.patch };
-			return `${data.name} · ${formatMoney(data.amount)}${data.paid ? " (paid)" : ""}`;
+	// A deleted entry's events are written cancelled, so a calendar that has them removes them.
+	return formatICS(
+		state.removed
+			? occurrences.map((o) => ({ ...o, cancelled: true }))
+			: occurrences,
+		{
+			summary: (o) => {
+				const data = { ...state.data, ...o.patch };
+				return `${data.name} · ${formatMoney(data.amount)}${data.paid ? " (paid)" : ""}`;
+			},
+			description: (o) => ({ ...state.data, ...o.patch }).note,
+			stamp: today,
+			domain: "payrule.ned.im",
+			name: `PayRule: ${state.data.name}`,
 		},
-		description: (o) => ({ ...state.data, ...o.patch }).note,
-		stamp: today,
-		domain: "payrule.ned.im",
-		name: `PayRule: ${state.data.name}`,
-	});
+	);
 }

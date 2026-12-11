@@ -423,8 +423,8 @@ describe("RRULE", () => {
 			],
 			["FREQ=WEEKLY;BYYEARDAY=1", "RRULE part BYYEARDAY is not supported"],
 			[
-				"FREQ=WEEKLY;WKST=SU",
-				"RRULE week start SU is not supported: weeks start on Monday",
+				"FREQ=WEEKLY;WKST=XX",
+				'Invalid RRULE: weekStart must be a weekday code (MO … SU), got "XX"',
 			],
 			[
 				"FREQ=MONTHLY;RSCALE=HEBREW",
@@ -433,6 +433,15 @@ describe("RRULE", () => {
 			["FREQ=MONTHLY;SKIP=SIDEWAYS", "Invalid SKIP in RRULE: SIDEWAYS"],
 			["FREQ=MONTHLY;UNTIL=tomorrow", "Invalid UNTIL in RRULE: TOMORROW"],
 			["FREQ=MONTHLY;UNTIL=20261340", "Invalid UNTIL in RRULE: 20261340"],
+			["FREQ=MONTHLY;UNTIL=20261231T240000Z", "Invalid UNTIL in RRULE"],
+			["FREQ=MONTHLY;UNTIL=20261231T016000", "Invalid UNTIL in RRULE"],
+			["FREQ=MONTHLY;UNTIL=20261231T000061", "Invalid UNTIL in RRULE"],
+			["FREQ=YEARLY;freq=DAILY", "Duplicate RRULE part: FREQ"],
+			["FREQ=DAILY;COUNT=3;COUNT=9", "Duplicate RRULE part: COUNT"],
+			[
+				"FREQ=MONTHLY;BYDAY=+MO,+-1FR",
+				"byWeekday has invalid values: +MO, +-1FR",
+			],
 			["FREQ=MONTHLY;COUNT=2,12", "Invalid COUNT in RRULE: 2,12"],
 			["FREQ=MONTHLY;INTERVAL=2,3", "Invalid INTERVAL in RRULE: 2,3"],
 			["FREQ=MONTHLY;BYMONTHDAY=1,x", "Invalid BYMONTHDAY in RRULE: X"],
@@ -477,6 +486,18 @@ describe("RRULE", () => {
 				skip: "forward",
 			}),
 		).toBe("FREQ=YEARLY;BYMONTH=3;BYDAY=FR;BYSETPOS=-1;UNTIL=20301231");
+	});
+
+	it("selects positions in the whole first week before filtering on the start", () => {
+		const start = "2024-07-30";
+		const rule = parseRRule("FREQ=WEEKLY;BYDAY=MO,TH;BYSETPOS=1;WKST=MO");
+		// Monday already passed. Thursday cannot become the first weekday of that week.
+		expect(
+			engine
+				.compile({ start, rule })
+				.between(start, "2024-08-15")
+				.map((o) => o.date),
+		).toEqual(["2024-08-05", "2024-08-12"]);
 	});
 
 	it("writes skip only where a day can be missing", () => {

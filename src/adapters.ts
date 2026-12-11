@@ -139,7 +139,9 @@ export const utcDateAdapter: DateAdapter<Date> = {
 /**
  * Adapter for JavaScript `Date`s that represent a calendar day at local
  * midnight, such as `new Date(2024, 0, 31)` (the convention date-fns uses).
- * Reads and writes the local fields.
+ * Reads and writes the local fields. A day the time zone skipped (Samoa's
+ * 30 December 2011) has no local `Date`, and writing one throws a
+ * `PayruleError` rather than give the next day.
  */
 export const localDateAdapter: DateAdapter<Date> = {
 	toParts(date) {
@@ -156,6 +158,12 @@ export const localDateAdapter: DateAdapter<Date> = {
 		const date = new Date(2000, month - 1, day, 12);
 		date.setFullYear(year);
 		date.setHours(0, 0, 0, 0);
+		// A day the time zone skipped (Samoa went from 29 to 31 December 2011) has no local
+		// midnight: the Date lands on another day, which would be a wrong date in silence.
+		if (date.getDate() !== day || date.getMonth() !== month - 1)
+			throw new PayruleError(
+				`${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")} doesn't exist in this time zone (its clocks skipped the day); use utcDateAdapter or ISO dates`,
+			);
 		return date;
 	},
 };

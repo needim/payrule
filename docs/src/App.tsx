@@ -69,13 +69,16 @@ import {
 } from "./views";
 import {
 	type PlaygroundState,
-	dayDiff,
 	type EntryData,
 	type Patch,
 	patchesTouching,
+	scheduleAt,
 } from "./model";
 import { describe, formatDate, WEEKDAYS } from "./schedule";
 import {
+	followingEdit,
+	followingSchedule,
+	newStory,
 	numberOf,
 	type Op,
 	replay,
@@ -234,7 +237,6 @@ interface History {
 	future: { story: Story; label: string }[];
 }
 
-const START: Story = { steps: [firstStep], selected: 0 };
 const HISTORY_LIMIT = 200;
 
 export function App() {
@@ -242,11 +244,11 @@ export function App() {
 	const [opening] = useState(() => window.location.hash);
 	// A story link decodes asynchronously; until it has, nothing renders and nothing rewrites the URL.
 	const [ready, setReady] = useState(() => !isSharedLink(opening));
-	const [history, setHistory] = useState<History>({
-		now: START,
+	const [history, setHistory] = useState<History>(() => ({
+		now: newStory([firstStep]),
 		past: [],
 		future: [],
-	});
+	}));
 	const { steps, selected } = history.now;
 	/** Changes the story and records it, so undo can step back; a new change clears redo. */
 	const commit = useCallback(
@@ -357,6 +359,13 @@ export function App() {
 		[compiled, state, limit],
 	);
 	const width = indexWidth(rows);
+	const selectedSchedule = useMemo(
+		() =>
+			modal?.kind === "schedule" && compiled.series
+				? scheduleAt(state.series, compiled.series, modal.row.original)
+				: null,
+		[modal, compiled.series, state.series],
+	);
 
 	const orphans = useMemo(
 		() =>
@@ -391,10 +400,8 @@ export function App() {
 					rule: value.rule,
 					payment: value.payment ?? null,
 				});
-				const end = `${Number(value.start.slice(0, 4)) + 3}-12-31`;
 				return series
-					.between(value.start, end)
-					.slice(0, 3)
+					.upcoming(value.start, 3)
 					.map((o) => ({ date: o.date, due: o.dueDate }));
 			} catch {
 				return [];
@@ -432,10 +439,8 @@ export function App() {
 		const scenario = scenarioById(id);
 		if (!scenario) return;
 		const list = scenario.build(engine);
-		commit(`Play “${scenario.name}”`, () => ({
-			steps: list,
-			selected: list.length - 1,
-		}));
+		const story = newStory(list);
+		commit(`Play “${scenario.name}”`, () => story);
 		setLimit(18);
 	};
 
@@ -445,16 +450,17 @@ export function App() {
 		// The sample is where history starts, not a change to undo; setting it (rather than
 		// committing it) also stays correct when StrictMode runs this effect twice.
 		if (opening !== "#sample") return;
-		const list = SCENARIOS[0]?.build(engine) ?? START.steps;
+		const list = SCENARIOS[0]?.build(engine) ?? [firstStep];
 		setHistory({
-			now: { steps: list, selected: list.length - 1 },
+			now: newStory(list),
 			past: [],
 			future: [],
 		});
 	}, []);
 
 	const reset = () => {
-		commit("Start over", () => START);
+		const story = newStory([firstStep]);
+		commit("Start over", () => story);
 		setLimit(18);
 	};
 
@@ -485,13 +491,12 @@ export function App() {
 				"Only this occurrence",
 			);
 		} else if (row && scope === "following") {
-			const days =
-				date && date !== current ? dayDiff(current, date) : undefined;
+			const op = followingEdit(row.original, patch, current, date);
 			run(
-				{ type: "editFollowing", date: row.original, patch, days },
+				op,
 				what,
 				"edit",
-				days
+				op.days
 					? "This and following occurrences, all shifted by the same days"
 					: "This and following occurrences",
 			);
@@ -591,15 +596,9 @@ export function App() {
 			"paid",
 		);
 
-	// The URL carries the story, so a reload or a shared link opens the same state. The default
-	// state keeps a clean URL.
+	// Even a fresh story carries its entry ID so a reload keeps the same calendar events.
 	useEffect(() => {
 		if (!ready) return;
-		const fresh =
-			JSON.stringify(history.now) === JSON.stringify(START) &&
-			weekendDays.join() === "6,7" &&
-			useHolidays &&
-			today === REAL_TODAY;
 		let stale = false;
 		const write = (hash: string) => {
 			if (stale || window.location.hash === hash) return;
@@ -609,17 +608,15 @@ export function App() {
 				hash || `${window.location.pathname}${window.location.search}`,
 			);
 		};
-		if (fresh) write("");
-		else
-			encodeShared({
-				steps,
-				selected,
-				weekendDays,
-				useHolidays,
-				...(today !== REAL_TODAY && { today }),
-			}).then(write, () => {
-				// Couldn't encode: the URL keeps its last good link.
-			});
+		encodeShared({
+			steps,
+			selected,
+			weekendDays,
+			useHolidays,
+			...(today !== REAL_TODAY && { today }),
+		}).then(write, () => {
+			// Couldn't encode: the URL keeps its last good link.
+		});
 		// A newer change supersedes this one's slower encoding.
 		return () => {
 			stale = true;
@@ -1258,7 +1255,7 @@ export function App() {
 				</Modal>
 			)}
 
-			{modal?.kind === "schedule" && (
+			{modal?.kind === "schedule" && selectedSchedule && (
 				<Modal
 					wide
 					title={`Change schedule from ${formatIndex(modal.row.n, width)}`}
@@ -1267,8 +1264,9 @@ export function App() {
 				>
 					<ScheduleEditor
 						start={modal.row.original}
-						rule={state.series.rule}
-						payment={state.series.payment}
+						minStart={modal.row.original}
+						rule={selectedSchedule.rule}
+						payment={selectedSchedule.payment}
 						submitLabel={`Apply from ${formatIndex(modal.row.n, width)}`}
 						preview={previewDates}
 						note={
@@ -1287,14 +1285,7 @@ export function App() {
 							payment?: PaymentPolicy;
 						}) =>
 							run(
-								{
-									type: "scheduleFrom",
-									date: modal.row.original,
-									start:
-										start < modal.row.original ? modal.row.original : start,
-									rule,
-									payment,
-								},
+								followingSchedule(modal.row.original, { start, rule, payment }),
 								`${describe(start, rule, payment).split(", from")[0]} from here`,
 								"schedule",
 								describe(start, rule, payment),

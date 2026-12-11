@@ -67,6 +67,7 @@ export const ROLLS: { value: Roll; label: string }[] = [
 ];
 
 export interface ScheduleForm {
+	source?: { rule: Rule; selection: string };
 	freq: "none" | Rule["freq"];
 	interval: number;
 	weekdays: WeekdayCode[];
@@ -83,6 +84,19 @@ export interface ScheduleForm {
 	graceUnit: "days" | "businessDays";
 	roll: Roll;
 }
+
+// Keep selectors that the form cannot express when only the policy or end changes.
+const selection = (form: ScheduleForm) =>
+	JSON.stringify([
+		form.start,
+		form.freq,
+		form.months,
+		form.weekdays,
+		form.dayMode,
+		form.monthDay,
+		form.position,
+		form.target,
+	]);
 
 const weekdayOf = (iso: string): WeekdayCode =>
 	WEEKDAYS[(new Date(`${iso}T00:00:00Z`).getUTCDay() + 6) % 7].code;
@@ -128,6 +142,7 @@ export function toForm(
 	} else if (rule.byMonthDay?.length) {
 		form.monthDay = rule.byMonthDay[0];
 	}
+	form.source = { rule, selection: selection(form) };
 	return form;
 }
 
@@ -146,17 +161,25 @@ export function fromForm(form: ScheduleForm): {
 	if (form.freq === "none")
 		return { start: form.start, rule: null, payment: paymentOrNone };
 
-	const rule: Rule = { freq: form.freq };
+	const original = form.source?.rule;
+	const unchanged = form.source?.selection === selection(form);
+	const rule: Rule =
+		unchanged && original ? { ...original } : { freq: form.freq };
+	if (original?.freq === form.freq) {
+		if (original.skip) rule.skip = original.skip;
+		if (original.weekStart) rule.weekStart = original.weekStart;
+	}
 	if (form.interval > 1) rule.interval = form.interval;
-	if (form.freq === "weekly")
+	else delete rule.interval;
+	if (!unchanged && form.freq === "weekly")
 		rule.byWeekday = [...form.weekdays].sort(
 			(a, b) =>
 				WEEKDAYS.findIndex((w) => w.code === a) -
 				WEEKDAYS.findIndex((w) => w.code === b),
 		);
-	if (form.freq === "yearly")
+	if (!unchanged && form.freq === "yearly")
 		rule.byMonth = [...form.months].sort((a, b) => a - b);
-	if (form.freq === "monthly" || form.freq === "yearly") {
+	if (!unchanged && (form.freq === "monthly" || form.freq === "yearly")) {
 		if (form.dayMode === "monthDay") {
 			rule.byMonthDay = [form.monthDay];
 		} else if (WEEKDAYS.some((w) => w.code === form.target)) {
@@ -169,6 +192,8 @@ export function fromForm(form: ScheduleForm): {
 			if (form.freq === "yearly") rule.setPosScope = "month";
 		}
 	}
+	delete rule.count;
+	delete rule.until;
 	if (form.end === "count") rule.count = form.count;
 	if (form.end === "until") rule.until = form.until;
 	return { start: form.start, rule, payment: paymentOrNone };

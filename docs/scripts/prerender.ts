@@ -4,11 +4,17 @@
  * every route as HTML, a 404 page, llms.txt and llms-full.txt for agents, and the Pagefind
  * search index. The result in dist/ is a static site: any host that serves files works.
  */
-import { execFileSync } from "node:child_process";
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+	existsSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	writeFileSync,
+} from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { readApi } from "./api-model.ts";
+import { searchFiles } from "./search-index.ts";
 
 const docs = resolve(import.meta.dirname, "..");
 const dist = join(docs, "dist");
@@ -17,13 +23,34 @@ const SITE = (process.env.SITE_URL ?? "").replace(/\/$/, "");
 
 interface Server {
 	routes(): string[];
-	render(path: string): { html: string; title: string; description: string };
+	render(
+		path: string,
+	): Promise<{ html: string; title: string; description: string }>;
 }
 const server = (await import(
 	pathToFileURL(join(docs, "dist-server/entry-server.js")).href
 )) as Server;
 
 const template = readFileSync(join(dist, "index.html"), "utf8");
+const manifest = JSON.parse(
+	readFileSync(join(dist, ".vite/manifest.json"), "utf8"),
+) as Record<string, { file: string }>;
+
+// Fetch only this page's module in parallel with the shared client. A missing
+// chunk here would otherwise go unnoticed until the browser tries to hydrate.
+function routePreload(path: string) {
+	if (path === "/404") return "";
+	const source =
+		path === "/api"
+			? "src/site/ApiPage.tsx"
+			: path === "/playground"
+				? "src/App.tsx"
+				: `content/${path.slice(1) || "index"}.mdx`;
+	const chunk = manifest[source];
+	if (!chunk || !existsSync(join(dist, chunk.file)))
+		throw new Error(`Missing client module for ${path}: ${source}`);
+	return `<link rel="modulepreload" crossorigin href="/${chunk.file}" />`;
+}
 const escape = (text: string) =>
 	text
 		.replace(/&/g, "&amp;")
@@ -41,10 +68,16 @@ const meta = (page: string, key: string, content: string) =>
 		`$1${escape(content)}$2`,
 	);
 
-function write(path: string, file: string) {
-	const { html, title, description } = server.render(path);
+const articles = new Map<string, string>();
+
+async function write(path: string, file: string) {
+	const { html, title, description } = await server.render(path);
+	if (path !== "/playground" && !html.includes("<h1"))
+		throw new Error(`Missing prerendered content for ${path}`);
 	const notFound = path === "/404";
+	if (html && !notFound) articles.set(path, html);
 	let page = template
+		.replace("</head>", `${routePreload(path)}\n\t</head>`)
 		.replace("<!--app-html-->", html)
 		.replace(/<title>[^<]*<\/title>/, `<title>${escape(title)}</title>`);
 	for (const key of ["description", "og:description", "twitter:description"])
@@ -77,8 +110,11 @@ function write(path: string, file: string) {
 }
 
 for (const path of server.routes())
-	write(path, path === "/" ? "index.html" : `${path.slice(1)}/index.html`);
-write("/404", "404.html");
+	await write(
+		path,
+		path === "/" ? "index.html" : `${path.slice(1)}/index.html`,
+	);
+await write("/404", "404.html");
 
 // --- robots.txt and sitemap.xml: every route (the playground too), absolute with SITE_URL. ---
 
@@ -255,15 +291,12 @@ writeFileSync(
 
 // --- Search. ------------------------------------------------------------------------------
 
-// Twoslash popups hold every hovered name's type and docs: indexed, they'd make the text of
-// every page with a code block match every API term.
-execFileSync(
-	join(docs, "node_modules/.bin/pagefind"),
-	["--site", dist, "--exclude-selectors", ".twoslash-popup-container"],
-	{
-		stdio: "inherit",
-	},
-);
+for (const [file, content] of await searchFiles(articles)) {
+	const target = join(dist, "pagefind", file);
+	mkdirSync(dirname(target), { recursive: true });
+	writeFileSync(target, content);
+}
+console.log(`Indexed ${articles.size} pages for search.`);
 console.log(
 	`Prerendered ${server.routes().length} pages, 404.html and llms.txt.`,
 );

@@ -1,6 +1,7 @@
 import type { Engine, PaymentPolicy, Rule } from "../../src";
 import {
-	addChange,
+	dayDiff,
+	editFollowing,
 	type PlaygroundState,
 	deleteFollowing,
 	deleteOnly,
@@ -14,7 +15,6 @@ import {
 	scheduleFrom,
 	setPaid,
 	setSchedule,
-	shiftAt,
 	undoOccurrence,
 } from "./model";
 
@@ -24,12 +24,18 @@ import {
  */
 export type Op =
 	/** Starts the story with an entry; without one, the default salary. */
-	| { type: "create"; entry?: PlaygroundState }
+	| { type: "create"; id?: string; entry?: PlaygroundState }
 	| { type: "paid"; date: string; paid: boolean }
 	| { type: "paidUpTo"; date: string }
 	| { type: "editOnly"; date: string; patch: Patch; moveTo?: string }
 	/** `days` shifts this and later occurrences, on top of any shift already in effect. */
-	| { type: "editFollowing"; date: string; patch: Patch; days?: number }
+	| {
+			type: "editFollowing";
+			date: string;
+			patch: Patch;
+			days?: number;
+			moveTo?: string;
+	  }
 	| { type: "editAll"; patch: Patch; overwrite: boolean }
 	| { type: "deleteOnly"; date: string }
 	| { type: "deleteFollowing"; date: string }
@@ -63,6 +69,20 @@ export interface Step {
 	tone: Tone;
 }
 
+/** Give a newly created entry an identity that follows its story through edits and sharing. */
+export function newStory(steps: Step[]) {
+	const [first, ...rest] = steps;
+	if (first?.op.type !== "create")
+		throw new Error("A new story starts with a create step");
+	return {
+		steps: [
+			{ ...first, op: { ...first.op, id: crypto.randomUUID() } },
+			...rest,
+		],
+		selected: steps.length - 1,
+	};
+}
+
 export interface Replayed {
 	state: PlaygroundState;
 	/** Why the step had no effect, when it couldn't be applied. */
@@ -80,6 +100,41 @@ const formatDay = (iso: string) =>
 /** The occurrence date a step targets, if any. */
 export const targetOf = (op: Op): string | undefined =>
 	"date" in op ? op.date : undefined;
+
+/** The selected row keeps its absolute target. Later payments move by the displayed difference. */
+export function followingEdit(
+	date: string,
+	patch: Patch,
+	current: string,
+	target?: string,
+): Extract<Op, { type: "editFollowing" }> {
+	return {
+		type: "editFollowing",
+		date,
+		patch,
+		...(target && target !== current
+			? { days: dayDiff(current, target), moveTo: target }
+			: {}),
+	};
+}
+
+/** The form's "Once" gives one payment. A stored null rule would pause the series. */
+export function followingSchedule(
+	date: string,
+	{
+		start,
+		rule,
+		payment,
+	}: { start: string; rule: Rule | null; payment?: PaymentPolicy },
+): Extract<Op, { type: "scheduleFrom" }> {
+	return {
+		type: "scheduleFrom",
+		date,
+		start: start < date ? date : start,
+		rule: rule ?? { freq: "daily", count: 1 },
+		payment,
+	};
+}
 
 /** Applies one step. Throws with a readable reason when the step no longer fits. */
 export function applyOp(
@@ -100,41 +155,43 @@ export function applyOp(
 		case "create":
 			return op.entry ?? initialState;
 		case "paid":
-			return setPaid(state, op.date, op.paid);
+			return setPaid(engine, state, op.date, op.paid);
 		case "paidUpTo": {
-			let next = state;
-			const cancelled = new Set(
-				(state.series.exceptions ?? [])
-					.filter((e) => e.cancelled)
-					.map((e) => e.date),
-			);
-			for (const original of engine.compile(state.series).originals()) {
-				if (original > op.date) break;
-				if (!cancelled.has(original)) next = setPaid(next, original, true);
+			const compiled = engine.compile(state.series);
+			const paid = [];
+			for (const original of compiled.originals()) {
+				if (!compiled.occurrence(original)?.cancelled)
+					paid.push({ date: original, patch: { paid: true } });
+				if (original >= op.date) break;
 			}
-			return next;
+			// Fold the batch once instead of recompiling every preceding edit for each row.
+			const { exceptions } = engine.compact({
+				...state.series,
+				exceptions: [...(state.series.exceptions ?? []), ...paid],
+			});
+			return { ...state, series: { ...state.series, exceptions } };
 		}
 		case "editOnly":
-			return editOnly(state, op.date, op.patch, op.moveTo);
+			return editOnly(engine, state, op.date, op.patch, op.moveTo);
 		case "editFollowing":
-			return addChange(state, {
-				from: op.date,
-				patch: Object.keys(op.patch).length ? op.patch : undefined,
-				shift:
-					op.days === undefined
-						? undefined
-						: shiftAt(state.series, op.date) + op.days,
-			});
+			return editFollowing(
+				engine,
+				state,
+				op.date,
+				op.patch,
+				op.days,
+				op.moveTo,
+			);
 		case "editAll":
 			return editAll(state, op.patch, op.overwrite);
 		case "deleteOnly":
-			return deleteOnly(state, op.date);
+			return deleteOnly(engine, state, op.date);
 		case "deleteFollowing":
 			return deleteFollowing(state, op.date);
 		case "restore":
-			return restore(state, op.date);
+			return restore(engine, state, op.date);
 		case "undo":
-			return undoOccurrence(state, op.date);
+			return undoOccurrence(engine, state, op.date);
 		case "removeEntry":
 			return removeEntry(state);
 		case "restoreEntry":
@@ -158,7 +215,7 @@ export function applyOp(
 			const compiled = engine.compile(state.series);
 			return (state.series.exceptions ?? [])
 				.filter((e) => !compiled.isOriginal(e.date))
-				.reduce((s, e) => undoOccurrence(s, e.date), state);
+				.reduce((s, e) => undoOccurrence(engine, s, e.date, true), state);
 		}
 	}
 }
@@ -185,13 +242,8 @@ export function numberOf(
 	date: string,
 	engine: Engine<string>,
 ): number | undefined {
-	let n = 0;
 	try {
-		for (const original of engine.compile(state.series).originals()) {
-			n++;
-			if (original === date) return n;
-			if (original > date || n > 5000) return undefined;
-		}
+		return engine.compile(state.series).ordinal(date) ?? undefined;
 	} catch {
 		// an invalid series has no numbers
 	}

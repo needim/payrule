@@ -24,6 +24,7 @@ export const meta = {
 | Last business day                      | `{ freq: "monthly", byDayType: "businessDay", bySetPos: [-1] }`                                   |
 | First weekday (ignoring holidays)      | `{ freq: "monthly", byDayType: "weekday", bySetPos: [1] }`                                        |
 | Every other Monday and Thursday        | `{ freq: "weekly", interval: 2, byWeekday: ["MO", "TH"] }`                                        |
+| Every other Sunday and Tuesday, weeks from Sunday | `{ freq: "weekly", interval: 2, byWeekday: ["SU", "TU"], weekStart: "SU" }`            |
 | Quarterly                              | `{ freq: "monthly", interval: 3 }`                                                                |
 | March and September, on the start day  | `{ freq: "yearly", byMonth: [3, 9] }`                                                             |
 | Last weekday of March and of September | `{ freq: "yearly", byMonth: [3, 9], byDayType: "weekday", bySetPos: [-1], setPosScope: "month" }` |
@@ -104,6 +105,8 @@ const series: Series =
 	count={4}
 />
 
+Positions count the whole period, including days before the series starts. For example, if the series starts on Tuesday and takes the first of Monday and Thursday each week, Monday has already passed. The first payment falls on the following Monday.
+
 In yearly rules, `setPosScope: "month"` applies `bySetPos` to each month instead of the year.
 
 ## In words
@@ -114,13 +117,13 @@ In yearly rules, `setPosScope: "month"` applies `bySetPos` to each month instead
 import { describeRule } from "payrule";
 // ---cut---
 describeRule({ freq: "monthly", byDayType: "businessDay", bySetPos: [-1] });
-// "Monthly on the last business day"
+// => "Monthly on the last business day"
 
 describeRule({ freq: "monthly" }, { start: "2026-01-31" });
-// "Monthly on the 31st (or the month's last day)"
+// => "Monthly on the 31st (or the month's last day)"
 
 describeRule({ freq: "weekly", interval: 2, byWeekday: ["MO", "TH"], count: 10 });
-// "Every 2 weeks on Monday and Thursday, 10 times"
+// => "Every 2 weeks on Monday and Thursday, 10 times"
 ```
 
 The words are English unless a `locale` says otherwise. Turkish is built in as `trLocale`:
@@ -129,11 +132,13 @@ The words are English unless a `locale` says otherwise. Turkish is built in as `
 import { describeRule, trLocale } from "payrule";
 // ---cut---
 describeRule({ freq: "monthly", byDayType: "businessDay", bySetPos: [-1] }, { locale: trLocale });
-// "Her ayın son iş günü"
+// => "Her ayın son iş günü"
 
 describeRule({ freq: "weekly", interval: 2, byWeekday: ["MO", "TH"], count: 10 }, { locale: trLocale });
-// "2 haftada bir pazartesi ve perşembe günleri, 10 kez"
+// => "2 haftada bir pazartesi ve perşembe günleri, 10 kez"
 ```
+
+A weekly rule whose weeks start on another day says so, since that decides its dates: "Every 2 weeks on Tuesday and Sunday, weeks starting on Sunday".
 
 ### Adding a language
 
@@ -146,6 +151,7 @@ The parts, `RuleParts`, and what each one asks a locale to say:
 | `freq`, `interval` | the period, and every how many | "Monthly", "Every 3 months" |
 | `months` | months 1–12, empty for all | "in March and September" |
 | `days` | the days within the period, or `null` | "on the last Friday" |
+| `empty` | `true` when the positions exclude the only day the start supplies | "No occurrences" |
 | `missing` | what happens to a day some months don't have | "(or the month's last day)" |
 | `pick` | positions `days` couldn't say, and per what | ", the last of these each month" |
 | `count`, `until` | the end: one of them, or neither | ", 10 times", ", until December 31, 2026" |
@@ -155,7 +161,7 @@ The parts, `RuleParts`, and what each one asks a locale to say:
 | `type` | Holds | In English |
 | --- | --- | --- |
 | `"nth"` | `positions` among a kind of day (`dayType`, `weekdays`, maybe only `monthDays`), counted within `of` | "the last business day", "the first of the Mondays and Tuesdays of the year" |
-| `"monthDays"` | days of the month, maybe only when they are a `dayType` or one of `weekdays`; `everyMonth` for a yearly rule without months | "the 1st and the 15th", "the 13th when it is a Friday" |
+| `"monthDays"` | days of the month, filtered by `dayType` or `weekdays`. Each weekday has a matching `positions` entry, zero for any occurrence of that weekday. `everyMonth` marks a yearly rule without named months | "the 1st and the 15th", "the 13th when it is a Friday" |
 | `"every"` | every day of a `dayType`, maybe only on `weekdays` | "every business day" |
 | `"weekdays"` | weekdays, each with its position (`nth`, 0 for every one); `ofYear` when positions count within the year | "Monday and Thursday", "the first Monday and the last Friday" |
 
@@ -179,7 +185,12 @@ function days(d: RuleDays): string {
     return `${d.positions.map(nth).join(",")} ${kind(d)}${among} of ${d.of}`;
   }
   if (d.type === "monthDays") {
-    const when = d.dayType || d.weekdays.length ? ` if ${kind(d)}` : "";
+    const weekdays = d.weekdays.map((w, i) => {
+      const position = d.positions[i];
+      return position ? `${nth(position)} ${w}` : w;
+    });
+    const condition = [d.dayType, weekdays.join("/")].filter(Boolean).join(" & ");
+    const when = condition ? ` if ${condition}` : "";
     return `day ${d.monthDays.map(nth).join(",")}${when}${d.everyMonth ? " of every month" : ""}`;
   }
   if (d.type === "every") return `every ${kind(d)}`;
@@ -189,7 +200,7 @@ function days(d: RuleDays): string {
 }
 
 const terse: RuleLocale = (parts) =>
-  [
+  parts.empty ? "∅" : [
     `${parts.interval}× ${parts.freq}`,
     parts.months.length ? `months ${parts.months.join(",")}` : "",
     parts.days ? days(parts.days) : "",
@@ -201,13 +212,13 @@ const terse: RuleLocale = (parts) =>
     .join(" · ");
 
 describeRule({ freq: "monthly", byDayType: "businessDay", bySetPos: [-1] }, { locale: terse });
-// "1× monthly · last businessDay of period"
+// => "1× monthly · last businessDay of period"
 
 describeRule({ freq: "monthly" }, { start: "2026-01-31", locale: terse });
-// "1× monthly · day #31 · else lastDay"
+// => "1× monthly · day #31 · else lastDay"
 
 describeRule({ freq: "weekly", interval: 2, byWeekday: ["MO", "TH"], count: 10 }, { locale: terse });
-// "2× weekly · MO,TH · ×10"
+// => "2× weekly · MO,TH · ×10"
 ```
 
 For a real language, a few things the built-in ones learned:
@@ -266,21 +277,23 @@ A rule can be read from and written as iCalendar text, for imports from a calend
 import { formatRRule, parseRRule } from "payrule";
 // ---cut---
 parseRRule("FREQ=MONTHLY;INTERVAL=3;BYDAY=-1FR;UNTIL=20261231");
-// { freq: "monthly", interval: 3, byWeekday: ["-1FR"], until: "2026-12-31", skip: "omit" }
+// => { freq: "monthly", interval: 3, byWeekday: ["-1FR"], until: "2026-12-31", skip: "omit" }
 
 formatRRule({ freq: "monthly", byMonthDay: [31] });
-// "RSCALE=GREGORIAN;FREQ=MONTHLY;BYMONTHDAY=31;SKIP=BACKWARD"
+// => "RSCALE=GREGORIAN;FREQ=MONTHLY;BYMONTHDAY=31;SKIP=BACKWARD"
 ```
 
 Both keep the **meaning**, not just the fields, so a rule gives the same dates on both sides:
 
 - **Reading: no `SKIP` means omit.** An RRULE leaves out a day a month doesn't have (no 31 April), so `parseRRule` sets `skip: "omit"`, and the dates match what the calendar shows.
 - **Writing: PayRule's default is spelled out.** `skip: "backward"` is written as `SKIP=BACKWARD` (RFC 7529), but only when the rule names a day some months don't have, like the 31st. Everywhere else it is left out, so most rules come out as plain RFC 5545 that any calendar reads.
+- Each part can appear only once, even with different casing. `parseRRule` rejects duplicate parts, invalid times in `UNTIL` and malformed weekday ordinals such as `+MO`. Use `MO` for Monday or `+1MO` for the first Monday.
+- An `until` value must pass the ISO adapter's date check and fit the four-digit year in an iCalendar date. A value such as `"2026-01-01oops"` raises a `PayruleError`.
 - **What the other side can't say throws.** It is an error, never a silently dropped part:
 
 | Direction | Not supported |
 | --- | --- |
-| Reading | `BYYEARDAY`, `BYWEEKNO`, times (`BYHOUR` and smaller), a frequency under a day (`HOURLY`…), a `WKST` other than Monday, an `RSCALE` other than Gregorian |
+| Reading | `BYYEARDAY`, `BYWEEKNO`, times (`BYHOUR` and smaller), a frequency under a day (`HOURLY`…), an `RSCALE` other than Gregorian |
 | Writing | `byDayType`, `setPosScope` |
 
 <Callout tone="warning">
@@ -294,10 +307,11 @@ Dates on both sides are ISO strings (`"2026-12-31"`).
 - The default `skip` is `"backward"`, not RRULE's omission.
 - `start` is not an occurrence unless the rule produces it.
 - `byDayType` and `setPosScope` are extensions.
-- Weeks start on Monday: there is no `WKST`. There is no `BYYEARDAY`, `BYWEEKNO` or anything smaller than a day.
+- Weeks start on Monday unless `weekStart` (RRULE's `WKST`) says otherwise. There is no `BYYEARDAY`, `BYWEEKNO` or anything smaller than a day.
 - `byMonthDay` isn't allowed in weekly rules, `bySetPos` isn't allowed in daily ones, and `count` and `until` can't both be set.
 - A negative month day past the start of a month (`-31` in February) becomes the 1st, unless `skip` is `"omit"`.
 - A day filter doesn't roll: `byMonthDay: [15]` with `byDayType: "businessDay"` leaves out the months where the 15th is a day off. To pay on the nearest business day instead, keep the rule on the 15th and use [`payment.roll`](/business-days).
-- A rule whose dates are more than 400 years apart is treated as finished when walked without an end (`originals()`, `count`); a range query always runs to its end.
+- With only the day supplied by the start, a position other than first or last selects nothing. `describeRule` reports this even when the start is omitted.
+- An open-ended walk can prove a rule exhausted after a full Gregorian cycle at its interval beyond the known holiday horizon. With Easter or a holiday provider, that proof does not apply. A business-day walk then throws after 366,000 quiet days beyond the horizon. A series or rule with an explicit end date searches to that date.
 
 `validateRule(rule)` lists a rule's problems without throwing, for forms; `compile` throws a `PayruleError` with the same messages.

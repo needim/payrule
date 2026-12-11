@@ -471,6 +471,114 @@ describe("diff", () => {
 		expect([result.added, result.removed]).toEqual([[], []]);
 	});
 
+	it.each([
+		["2026-01-16", true],
+		["2026-01-30", true],
+		["2026-01-31", false],
+	] as const)(
+		"bounds the preview when the next rule never fires, moving to %s",
+		(start, paired) => {
+			const years: number[] = [];
+			const e = createEngine({
+				calendars: {
+					default: {
+						holidays: (year) => {
+							years.push(year);
+							return [year + "-01-01"];
+						},
+					},
+				},
+			});
+			const schedule = (date: string): Series => ({
+				start: date,
+				changes: [
+					{
+						from: "2026-02-01",
+						rule: {
+							freq: "yearly",
+							byMonth: [1],
+							byMonthDay: [1],
+							byDayType: "businessDay",
+						},
+					},
+				],
+			});
+			const from = "2026-01-15";
+			const result = e.diff(
+				schedule(from),
+				schedule(start),
+				"2026-01-01",
+				"2026-01-31",
+			);
+			expect(moves(result.changed)).toEqual(paired ? [from + ">" + start] : []);
+			expect(result.removed.map((o) => o.date)).toEqual(paired ? [] : [from]);
+			expect(result.added.map((o) => o.date)).toEqual(paired ? [] : [start]);
+			// The pairing window reaches January 2027. Each civil year needs its neighbours.
+			expect(years.length).toBeLessThanOrEqual(4);
+			expect(years.filter((y) => y > 2028)).toEqual([]);
+		},
+	);
+
+	it.each([false, true])(
+		"keeps a four-year interval when inferring a move (later patch %s)",
+		(patch) => {
+			const plan = (start: string): Series => ({
+				start,
+				rule: { freq: "yearly", interval: 4, count: 2 },
+				...(patch
+					? { changes: [{ from: "2026-07-01", patch: { amount: 200 } }] }
+					: {}),
+			});
+			const first = plan("2026-01-15");
+			const later = plan("2026-06-15");
+			const short = engine.diff(first, later, "2026-01-01", "2026-01-31");
+			expect(moves(short.changed)).toEqual(["2026-01-15>2026-06-15"]);
+			expect(
+				moves(engine.diff(first, later, "2026-01-01", "2030-12-31").changed),
+			).toEqual(["2026-01-15>2026-06-15", "2030-01-15>2030-06-15"]);
+		},
+	);
+
+	it.each([
+		["2027-01-16", true],
+		["2027-01-17", false],
+	] as const)(
+		"limits the inferred shift to 366 days for a long interval ending at %s",
+		(start, paired) => {
+			const rule: Rule = { freq: "yearly", interval: 4 };
+			const result = engine.diff(
+				{ start: "2026-01-15", rule },
+				{ start, rule },
+				"2026-01-15",
+				start,
+			);
+			expect(moves(result.changed)).toEqual(
+				paired ? ["2026-01-15>" + start] : [],
+			);
+			expect(result.removed.map((o) => o.date)).toEqual(
+				paired ? [] : ["2026-01-15"],
+			);
+			expect(result.added.map((o) => o.date)).toEqual(paired ? [] : [start]);
+		},
+	);
+
+	it("ignores later changes to a rule that already reached its count", () => {
+		const once = (start: string): Series => ({
+			start,
+			rule: { freq: "yearly", count: 1 },
+			changes: [{ from: "2029-01-01", patch: { amount: 200 } }],
+		});
+		const result = engine.diff(
+			once("2026-01-15"),
+			once("2026-06-15"),
+			"2026-01-01",
+			"2026-12-31",
+		);
+		expect(result.changed).toEqual([]);
+		expect(result.removed.map((o) => o.date)).toEqual(["2026-01-15"]);
+		expect(result.added.map((o) => o.date)).toEqual(["2026-06-15"]);
+	});
+
 	it("a one-off whose day moves far is removed and added", () => {
 		const once: Series<string, Bill> = { start: "2026-03-01" };
 		const near = engine.diff(
@@ -1211,6 +1319,24 @@ describe("describeRule", () => {
 			"Her ayın 31. günü (yoksa ayın son günü), iş gününe denk gelirse",
 		],
 	];
+	it("says a week that doesn't start on Monday", () => {
+		const rule: Rule = {
+			freq: "weekly",
+			interval: 2,
+			byWeekday: ["TU", "SU"],
+			weekStart: "SU",
+		};
+		expect(describeRule(rule)).toBe(
+			"Every 2 weeks on Tuesday and Sunday, weeks starting on Sunday",
+		);
+		expect(describeRule(rule, { locale: trLocale })).toBe(
+			"2 haftada bir salı ve pazar günleri, haftalar pazar günü başlar",
+		);
+		// Monday is the default, said or not; other rules have no weeks to start.
+		expect(describeRule({ freq: "weekly", weekStart: "MO" })).toBe("Weekly");
+		expect(describeRule({ freq: "monthly", weekStart: "SU" })).toBe("Monthly");
+	});
+
 	it("names what makes a missing day possible, and only then", () => {
 		const said = (rule: Rule, start?: string) =>
 			describeRule(rule, { start: start ?? null });
@@ -1321,10 +1447,12 @@ describe("describeRule", () => {
 					monthDays: [1, 31],
 					dayType: null,
 					weekdays: [],
+					positions: [],
 					everyMonth: false,
 				},
 				missing: ["lastDay"],
 				pick: { positions: [1], per: "month" },
+				weekStart: null,
 				count: null,
 				until: "2026-12-31",
 			},
@@ -1336,9 +1464,11 @@ describe("describeRule", () => {
 					type: "weekdays",
 					weekdays: [{ day: "TH", nth: 0 }],
 					ofYear: false,
+					dayType: null,
 				},
 				missing: [],
 				pick: null,
+				weekStart: null,
 				count: 3,
 				until: null,
 			},

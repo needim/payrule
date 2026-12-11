@@ -19,7 +19,9 @@ export {
 	type Engine,
 	type EngineOptions,
 	type KeyedSeries,
+	type MergeConflict,
 	type SeriesDiff,
+	type SeriesMerge,
 } from "./engine";
 export {
 	type ChangeEdit,
@@ -28,6 +30,7 @@ export {
 	type OccurrenceEdit,
 } from "./edits";
 export { PayruleError } from "./errors";
+export type { HolidayObserved, HolidayRule } from "./holidays";
 export {
 	type Frequency,
 	type Rule,
@@ -48,4 +51,5 @@ export {
 	type Occurrence,
 	type Orphan,
 	type Series,
+	SERIES_VERSION,
 } from "./series";

@@ -147,9 +147,17 @@ function on(
 	}
 	if (days.type === "monthDays")
 		return `${date || monthDays(days.monthDays, days.everyMonth)}${note}${
-			days.dayType || days.weekdays.length
-				? `, ${kind(days)}ne denk gelirse`
-				: ""
+			days.positions.some(Boolean)
+				? `, ayın ${list(
+						days.weekdays.map((code, k) => {
+							const n = days.positions[k] as number;
+							return n ? `${position(n)} ${WEEKDAYS[code]}` : WEEKDAYS[code];
+						}),
+						"veya",
+					)} gününe denk gelirse${days.dayType ? ` ve ${DAY_TYPES[days.dayType]}yse` : ""}`
+				: days.dayType || days.weekdays.length
+					? `, ${kind(days)}ne denk gelirse`
+					: ""
 		}`;
 	// "cumartesi olan her hafta sonu günü": "her" belongs to the kind of day, not the weekday.
 	if (days.type === "every")
@@ -173,7 +181,11 @@ function on(
 				`${list(ordered(nths).map(position))} ${WEEKDAYS[day]} günü`,
 		),
 		...days.weekdays.filter((w) => !w.nth).map((w) => `her ${WEEKDAYS[w.day]}`),
-	])}`;
+	])}${
+		days.dayType
+			? `, ${kind({ dayType: days.dayType, weekdays: [] })}ne denk gelirse`
+			: ""
+	}`;
 }
 
 /** "31 Aralık 2026" for an ISO date; anything else as written. */
@@ -195,6 +207,7 @@ const date = (iso: string) => {
  * ```
  */
 export const trLocale: RuleLocale = (parts) => {
+	if (parts.empty) return "Ödeme oluşmaz";
 	const { freq, interval, months, count, until } = parts;
 	const [unit, inUnit] = EVERY[freq];
 	// Nothing but one occurrence.
@@ -261,6 +274,8 @@ export const trLocale: RuleLocale = (parts) => {
 		const per = `her ${UNITS[parts.pick.per]}`;
 		text += `, ${text.startsWith(capital(per)) && !days.startsWith("her ayın ") ? "" : `${per} `}bunlardan ${list(ordered(parts.pick.positions).map(which))}`;
 	}
+	if (parts.weekStart)
+		text += `, haftalar ${WEEKDAYS[parts.weekStart]} günü başlar`;
 	if (count !== null) text += `, ${count === 1 ? "bir" : count} kez`;
 	else if (until !== null) text += `, ${date(until)} tarihine kadar`;
 	return text;

@@ -1,5 +1,11 @@
 import { describe, it, expect } from "vite-plus/test";
-import { createEngine, type Rule, validateRule } from "../src";
+import {
+	createEngine,
+	formatRRule,
+	parseRRule,
+	type Rule,
+	validateRule,
+} from "../src";
 
 const engine = createEngine();
 const dates = (start: string, rule: Rule, to = "2026-12-31", from = start) =>
@@ -428,6 +434,128 @@ describe("found in a second review", () => {
 		).toEqual(['unknown field "every"']);
 		expect(validateRule([] as unknown as Rule)).toEqual([
 			"rule must be an object",
+		]);
+	});
+});
+
+describe("weekStart", () => {
+	// RFC 5545's own example: WKST changes which Sunday shares a week with a Tuesday.
+	const rfcExample = (weekStart: "MO" | "SU") =>
+		engine
+			.compile({
+				start: "1997-08-05",
+				rule: {
+					freq: "weekly",
+					interval: 2,
+					count: 4,
+					byWeekday: ["TU", "SU"],
+					weekStart,
+				},
+			})
+			.between("1997-08-01", "1997-09-30")
+			.map((o) => o.date);
+
+	it("decides which days share a week", () => {
+		expect(rfcExample("MO")).toEqual([
+			"1997-08-05",
+			"1997-08-10",
+			"1997-08-19",
+			"1997-08-24",
+		]);
+		expect(rfcExample("SU")).toEqual([
+			"1997-08-05",
+			"1997-08-17",
+			"1997-08-19",
+			"1997-08-31",
+		]);
+	});
+
+	it("gives the anchor's own weekday and positions within its week", () => {
+		const series = engine.compile({
+			start: "2026-01-04", // a Sunday
+			rule: { freq: "weekly", interval: 2, weekStart: "SU" },
+		});
+		expect(
+			series.between("2026-01-01", "2026-01-31").map((o) => o.date),
+		).toEqual(["2026-01-04", "2026-01-18"]);
+		// The first weekday of each week that starts on Wednesday.
+		const lastOfWeek = engine.compile({
+			start: "2026-01-04",
+			rule: {
+				freq: "weekly",
+				byDayType: "weekday",
+				bySetPos: [1],
+				weekStart: "WE",
+			},
+		});
+		expect(
+			lastOfWeek.between("2026-01-04", "2026-01-17").map((o) => o.date),
+		).toEqual(["2026-01-07", "2026-01-14"]);
+	});
+
+	it("is read from and written to RRULE", () => {
+		const rule = parseRRule("FREQ=WEEKLY;INTERVAL=2;BYDAY=TU,SU;WKST=SU");
+		expect(rule).toEqual({
+			freq: "weekly",
+			interval: 2,
+			byWeekday: ["TU", "SU"],
+			weekStart: "SU",
+			skip: "omit",
+		});
+		expect(formatRRule(rule)).toBe(
+			"FREQ=WEEKLY;INTERVAL=2;BYDAY=TU,SU;WKST=SU",
+		);
+		expect(parseRRule("FREQ=WEEKLY;WKST=MO")).toEqual({
+			freq: "weekly",
+			skip: "omit",
+		});
+		expect(formatRRule({ freq: "weekly", weekStart: "MO" })).toBe(
+			"FREQ=WEEKLY",
+		);
+	});
+
+	it("is checked", () => {
+		expect(validateRule({ freq: "weekly", weekStart: "XX" as never })).toEqual([
+			'weekStart must be a weekday code (MO … SU), got "XX"',
+		]);
+		expect(validateRule({ freq: "weekly", wkst: "SU" } as never)).toEqual([
+			'unknown field "wkst" (did you mean weekStart?)',
+		]);
+	});
+
+	it("keeps a new weekly schedule in the week it starts", () => {
+		const series = engine.rescheduleFrom(
+			{ start: "2026-01-01", rule: { freq: "weekly", byWeekday: ["TH"] } },
+			"2026-01-15",
+			{ freq: "weekly", byWeekday: ["SU"], weekStart: "SU" },
+		);
+		// Thursday the 15th becomes Sunday the 11th, the Sunday that starts its week.
+		expect(
+			engine
+				.compile(series)
+				.between("2026-01-01", "2026-01-25")
+				.map((o) => o.date),
+		).toEqual([
+			"2026-01-01",
+			"2026-01-08",
+			"2026-01-11",
+			"2026-01-18",
+			"2026-01-25",
+		]);
+	});
+});
+
+describe("weekStart from storage", () => {
+	it("refuses a list that stringifies to a weekday code", () => {
+		expect(
+			validateRule({ freq: "weekly", weekStart: ["MO"] as never }),
+		).toEqual(['weekStart must be a weekday code (MO … SU), got ["MO"]']);
+	});
+	it("refuses a name an object inherits", () => {
+		expect(
+			validateRule({ freq: "weekly", weekStart: "constructor" as never }),
+		).toEqual([
+			'weekStart must be a weekday code (MO … SU), got "constructor"',
 		]);
 	});
 });

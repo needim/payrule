@@ -1,7 +1,7 @@
 // The API reference, generated at build time by the payrule-api plugin in vite.config.ts.
-// Its shape is ApiEntry from scripts/api-model.ts plus highlighted HTML; ApiPage.tsx types it.
 declare module "virtual:payrule-api" {
-	const entries: unknown[];
+	const entries: import("../../scripts/api-model.ts").HighlightedEntry[];
+	export const popups: readonly string[];
 	export default entries;
 }
 

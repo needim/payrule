@@ -15,10 +15,14 @@ import {
 	moveOccurrence,
 	overdueBefore,
 	previewUpdate,
+	provisional,
 	resetOccurrence,
 	totals,
 	updateEntry,
 } from "../src/model.ts";
+import type { Series } from "payrule";
+import { inMonth } from "../src/dates.ts";
+import { holidayOn } from "../src/holidays.ts";
 import { seedEntries } from "../src/seed.ts";
 
 const engine = makeEngine(true);
@@ -95,6 +99,51 @@ describe("reading", () => {
 		expect(overdueBefore(engine, [], "2026-12-01", today)).toEqual([]);
 	});
 
+	test("a paid salary and a bill crossing opposite month boundaries follow their due dates", () => {
+		const e = makeEngine(false);
+		const salary = createEntry("salary", {
+			...rent,
+			kind: "income",
+			amount: 3000,
+			start: "2026-01-31",
+			plan: { repeat: "once", roll: "following", count: null },
+		});
+		const bill = createEntry("bill", {
+			...rent,
+			start: "2026-02-01",
+			plan: { repeat: "once", roll: "preceding", count: null },
+		});
+		const entries = [markPaid(e, salary, "2026-01-31", true), bill];
+		const asOf = "2026-02-03";
+		// Saturday rolls to Monday 2 February. Sunday rolls back to Friday 30 January.
+		expect(
+			monthRows(e, entries, "2026-01", asOf).map((r) => r.occurrence.dueDate),
+		).toEqual(["2026-01-30"]);
+		expect(
+			monthRows(e, entries, "2026-02", asOf).map((r) => r.occurrence.dueDate),
+		).toEqual(["2026-02-02"]);
+		expect(forecast(e, entries, "2026-01", 2, asOf)).toEqual([
+			{
+				month: "2026-01",
+				income: 0,
+				received: 0,
+				expense: 1000,
+				spent: 0,
+				net: -1000,
+				running: -1000,
+			},
+			{
+				month: "2026-02",
+				income: 3000,
+				received: 3000,
+				expense: 0,
+				spent: 0,
+				net: 3000,
+				running: 2000,
+			},
+		]);
+	});
+
 	test("the forecast adds the nets up", () => {
 		const entry = createEntry("a", { ...rent, kind: "income" });
 		expect(
@@ -108,6 +157,28 @@ describe("reading", () => {
 			["2027-01", 1000, 2000],
 			["2027-02", 1000, 3000],
 		]);
+	});
+});
+
+describe("holidays", () => {
+	test("fixed holidays come back every year; due dates past the religious ones may move", () => {
+		const salary = createEntry("salary", {
+			...rent,
+			kind: "income",
+			start: "2026-01-01",
+			plan: { repeat: "lastBusinessDay", roll: "none", count: null },
+		});
+		// Republic Day, 29 October 2027, is a Friday: the month's last business day is the 28th.
+		// The rule finds it in any year, past the listed ones too.
+		const october = (year: number) =>
+			monthRows(engine, [salary], `${year}-10`, today).map(
+				(row) => row.occurrence.date,
+			);
+		expect(october(2027)).toEqual(["2027-10-28"]);
+		expect(october(2031)).toEqual(["2031-10-31"]);
+		expect(provisional(engine, salary, "2027-12-31")).toBe(false);
+		expect(provisional(engine, salary, "2028-01-31")).toBe(true);
+		expect(provisional(makeEngine(false), salary, "2028-01-31")).toBe(false);
 	});
 });
 
@@ -385,4 +456,100 @@ test("the sample household is valid and has every status", () => {
 	expect([...statuses].sort()).toEqual(["overdue", "paid", "upcoming"]);
 	expect(amountOn(engine, entries[2]!, "2026-12-01")).toBe(32_000);
 	expect(amountOn(engine, entries[2]!, "2026-11-01")).toBe(28_000);
+});
+
+describe("entry form and ledger agree", () => {
+	test("a moved one-off opens on its displayed day and a rename keeps the original key", () => {
+		const once: Draft = {
+			...rent,
+			start: today,
+			plan: { repeat: "once", roll: "none", count: null },
+		};
+		const moved = moveOccurrence(
+			engine,
+			markPaid(engine, createEntry("bill", once), today, true),
+			today,
+			"2026-12-17",
+		);
+		const draft = draftOf(engine, moved, today);
+		expect(draft.start).toBe("2026-12-17");
+		const renamed = updateEntry(
+			engine,
+			moved,
+			{ ...draft, name: "Bill" },
+			today,
+		);
+		expect(renamed.series.start).toBe(today);
+		expect(renamed.series.exceptions).toEqual(moved.series.exceptions);
+		expect(dates(renamed, "2026-12")).toEqual([
+			["2026-12-17", "2026-12-17", 1000, "paid"],
+		]);
+		const reset = updateEntry(
+			engine,
+			renamed,
+			{ ...draft, start: today },
+			today,
+		);
+		expect(dates(reset, "2026-12")).toEqual([[today, today, 1000, "paid"]]);
+	});
+	test("the preview counts a change from expense to income even with the same dates", () => {
+		const entry = markPaid(engine, createEntry("rent", rent), rent.start, true);
+		const draft = draftOf(engine, entry, today);
+		expect(
+			previewUpdate(engine, entry, { ...draft, kind: "income" }, today),
+		).toEqual({ changed: 12, added: 0, removed: 0 });
+		expect(
+			previewUpdate(engine, entry, { ...draft, name: "Flat" }, today),
+		).toEqual({ changed: 0, added: 0, removed: 0 });
+	});
+	test("several views reuse the compiled plan until an edit or calendar change", () => {
+		let calls = 0;
+		const local = {
+			...engine,
+			compile: <P>(series: Series<string, P>) => {
+				calls++;
+				return engine.compile(series);
+			},
+		};
+		const entry = createEntry("rent", rent);
+		monthRows(local, [entry], "2026-12", today);
+		around(local, entry, "2026-12-01", today, 2);
+		forecast(local, [entry], "2026-12", 12, today);
+		overdueBefore(local, [entry], "2026-12-01", today);
+		expect(calls).toBe(1);
+		const edited = markPaid(local, entry, "2026-12-01", true);
+		expect(monthRows(local, [edited], "2026-12", today)[0]?.status).toBe(
+			"paid",
+		);
+		expect(calls).toBe(2);
+		const holiday = createEntry("new-year", { ...rent, start: "2026-01-01" });
+		expect(
+			monthRows(local, [holiday], "2026-01", today)[0]?.occurrence.dueDate,
+		).toBe("2026-01-02");
+		expect(
+			monthRows(makeEngine(false), [holiday], "2026-01", today)[0]?.occurrence
+				.dueDate,
+		).toBe("2026-01-01");
+	});
+});
+
+describe("calendar selection and holiday labels", () => {
+	test("the selected day stays in the displayed month, including leap February", () => {
+		expect(inMonth("2026-01-31", "2026-02")).toBe("2026-02-28");
+		expect(inMonth("2026-01-31", "2028-02")).toBe("2028-02-29");
+		expect(inMonth("2026-12-15", "2027-01")).toBe("2027-01-15");
+	});
+	test("the calendar marks the same fixed holidays the payment policy uses in later years", () => {
+		expect(holidayOn("2016-07-15")).toBeUndefined();
+		expect(holidayOn("2017-07-15")?.en).toBe("Democracy Day");
+		expect(holidayOn("2029-01-01")?.tr).toBe("Yılbaşı");
+		expect(holidayOn("2029-03-09")).toBeUndefined();
+		expect(holidayOn("2027-05-19")?.en).toBe(
+			"Youth and Sports Day · Sacrifice Feast",
+		);
+		const bill = createEntry("bill", { ...rent, start: "2029-01-01" });
+		expect(
+			monthRows(engine, [bill], "2029-01", today)[0]?.occurrence.dueDate,
+		).toBe("2029-01-02");
+	});
 });

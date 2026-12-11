@@ -44,12 +44,23 @@ export const holidayName = (date: string) =>
 
 export type DiffLine = { kind: "same" | "add" | "remove"; text: string };
 
-/** Line diff (longest common subsequence). Inputs are small JSON documents. */
+/** Leave unchanged runs at either end out of the quadratic LCS table. */
 export function diffLines(before: string, after: string): DiffLine[] {
-	const a = before ? before.split("\n") : [];
-	const b = after.split("\n");
-	const table = Array.from({ length: a.length + 1 }, () =>
-		Array.from({ length: b.length + 1 }, () => 0),
+	const left = before ? before.split("\n") : [];
+	const right = after.split("\n");
+	let start = 0,
+		end = left.length,
+		stop = right.length;
+	while (start < end && start < stop && left[start] === right[start]) start++;
+	while (end > start && stop > start && left[end - 1] === right[stop - 1]) {
+		end--;
+		stop--;
+	}
+	const a = left.slice(start, end);
+	const b = right.slice(start, stop);
+	const table = Array.from(
+		{ length: a.length + 1 },
+		() => new Uint32Array(b.length + 1),
 	);
 	for (let i = a.length - 1; i >= 0; i--) {
 		for (let j = b.length - 1; j >= 0; j--) {
@@ -59,7 +70,9 @@ export function diffLines(before: string, after: string): DiffLine[] {
 					: Math.max(table[i + 1][j], table[i][j + 1]);
 		}
 	}
-	const lines: DiffLine[] = [];
+	const lines: DiffLine[] = left
+		.slice(0, start)
+		.map((text) => ({ kind: "same", text }));
 	let i = 0;
 	let j = 0;
 	while (i < a.length && j < b.length) {
@@ -75,6 +88,7 @@ export function diffLines(before: string, after: string): DiffLine[] {
 	}
 	while (i < a.length) lines.push({ kind: "remove", text: a[i++] });
 	while (j < b.length) lines.push({ kind: "add", text: b[j++] });
+	for (const text of left.slice(end)) lines.push({ kind: "same", text });
 	return lines;
 }
 
@@ -94,7 +108,7 @@ export interface Row {
 	/** Position among the rule's dates, counting deleted ones. */
 	n: number;
 	original: string;
-	occurrence?: Occurrence<string, Patch>;
+	occurrence: Occurrence<string, Patch>;
 	cancelled: boolean;
 	/** Data after patches. */
 	data: PlaygroundState["data"];
@@ -124,86 +138,69 @@ const PATCH_KEYS: (keyof Patch)[] = [
 	"note",
 ];
 
-const addDays = (iso: string, days: number) => {
-	const date = new Date(`${iso}T00:00:00Z`);
-	date.setUTCDate(date.getUTCDate() + days);
-	return date.toISOString().slice(0, 10);
-};
-
 /** The first `limit` rows of a series, numbered by original date. */
 export function buildRows(
 	state: PlaygroundState,
 	compiled: CompiledSeries<string, Patch>,
 	limit: number,
 ) {
-	const originals: string[] = [];
+	const rows: Row[] = [];
 	for (const original of compiled.originals()) {
-		originals.push(original);
-		if (originals.length > limit) break;
+		if (rows.length >= limit) return { rows, hasMore: true };
+		const occurrence = compiled.occurrence(original);
+		if (occurrence)
+			rows.push({
+				n: rows.length + 1,
+				...ledgerRow(state, occurrence, rows.at(-1)?.original),
+			});
 	}
-	const hasMore = originals.length > limit;
-	originals.length = Math.min(originals.length, limit);
-
-	const exceptions = new Map(
-		(state.series.exceptions ?? []).map((e) => [e.date, e]),
-	);
-	const moveTargets = (state.series.exceptions ?? []).flatMap((e) =>
-		e.moveTo ? [e.moveTo] : [],
-	);
-	const bounds = [state.series.start, ...originals, ...moveTargets].sort();
-	// Shifts can push dates before the start or past the last original; look a little further.
-	const occurrences = new Map(
-		compiled
-			.between(
-				addDays(bounds[0], -400),
-				addDays(bounds[bounds.length - 1], 400),
-			)
-			.map((o) => [o.originalDate, o]),
-	);
-	const changes = state.series.changes ?? [];
-
-	const rows: Row[] = originals.map((original, k) => {
-		const occurrence = occurrences.get(original);
-		const data = {
-			...state.data,
-			...occurrence?.patch,
-		} as PlaygroundState["data"];
-		const changed = PATCH_KEYS.filter(
-			(key) =>
-				occurrence?.patch &&
-				key in occurrence.patch &&
-				occurrence.patch[key] !== state.data[key],
-		);
-		let segment = -1;
-		changes.forEach((c, i) => {
-			if (c.from <= original) segment = i;
-		});
-		const previous = originals[k - 1];
-		const changeStarts = changes
-			.map((change, index) => ({ change, index, empty: index !== segment }))
-			.filter(
-				({ change }) =>
-					change.from <= original &&
-					(previous === undefined || change.from > previous),
-			);
-		return {
-			n: k + 1,
-			original,
-			occurrence,
-			cancelled: !!exceptions.get(original)?.cancelled,
-			data,
-			changed,
-			changeStarts,
-			segment,
-		};
-	});
-	return { rows, hasMore };
+	return { rows, hasMore: false };
 }
 
-export const formatMoney = (amount: number) =>
-	new Intl.NumberFormat("tr-TR", {
-		style: "currency",
-		currency: "TRY",
-		maximumFractionDigits: 2,
-		minimumFractionDigits: 0,
-	}).format(amount);
+export function ledgerRow(
+	state: PlaygroundState,
+	occurrence: Occurrence<string, Patch>,
+	previous: string | null | undefined,
+): Omit<Row, "n"> {
+	const original = occurrence.originalDate;
+	const changes = state.series.changes ?? [];
+	const data = {
+		...state.data,
+		...occurrence.patch,
+	} as PlaygroundState["data"];
+	const changed = PATCH_KEYS.filter(
+		(key) =>
+			occurrence.patch &&
+			key in occurrence.patch &&
+			occurrence.patch[key] !== state.data[key],
+	);
+	let segment = -1;
+	changes.forEach((c, i) => {
+		if (c.from <= original) segment = i;
+	});
+
+	const changeStarts = changes
+		.map((change, index) => ({ change, index, empty: index !== segment }))
+		.filter(
+			({ change }) =>
+				change.from <= original && (previous == null || change.from > previous),
+		);
+	return {
+		original,
+		occurrence,
+		cancelled: occurrence.cancelled,
+		data,
+		changed,
+		changeStarts,
+		segment,
+	};
+}
+
+const currency = new Intl.NumberFormat("tr-TR", {
+	style: "currency",
+	currency: "TRY",
+	maximumFractionDigits: 2,
+	minimumFractionDigits: 0,
+});
+
+export const formatMoney = (amount: number) => currency.format(amount);

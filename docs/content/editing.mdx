@@ -79,11 +79,13 @@ If your app keeps each exception as its own row (the shape that [syncs best](/de
 import { mergeException } from "payrule";
 type Bill = { amount?: number; paid?: boolean };
 // ---cut---
+// Insert the new row.
 let row = mergeException<string, Bill>("2026-03-01", null, { patch: { paid: true } });
-// { date: "2026-03-01", patch: { paid: true } }: insert it
+// => { date: "2026-03-01", patch: { paid: true } }
 
+// Delete the row when its last field is removed.
 row = mergeException("2026-03-01", row, { unset: ["paid"] });
-// null: delete the row
+// => null
 ```
 
 ### Previewing an edit
@@ -108,6 +110,8 @@ const { added, removed, changed, orphans } = engine.diff(before, after, "2026-01
 />
 
 The 15ths from June on become 5ths: seven occurrences changed, none added or removed, since each new date is paired with the old one it replaces.
+
+For dates that lose their original key, PayRule infers the shift from the first unmatched payment on each side. A shift of up to 15 days can pair even two one-off payments. For a larger shift, up to 366 days, the gap to the next original payment on at least one side has to be longer than the shift. If the rule is still running after 366 days without another payment, PayRule treats that gap as long enough. This keeps the preview from searching indefinitely for a future payment.
 
 ## Exceptions: only this one
 
@@ -151,6 +155,26 @@ Below, February's is moved and March's cancelled; switch them to see the other e
 
 Whatever the edit, its `date` stays the original one, 10 February or 10 March.
 
+Patch comparisons in `diff`, `merge` and `deferOccurrence` use the contents of acyclic arrays, plain records, dates (including `Temporal.PlainDate`) and Maps. Map insertion order does not affect equality. Other class instances, functions and symbols raise a comparison error. A patch with no defined fields contributes no occurrence data.
+
+### Deferring an installment
+
+"Skip this month, pay it at the end" is a cancel and one more payment. `deferOccurrence` does both, so a plan of twelve still has twelve to pay: a counted rule gets one more (`count`), an end by date moves to the next date the rule gives.
+
+```ts twoslash
+import { createEngine, type Series } from "payrule";
+const engine = createEngine();
+// ---cut---
+let plan: Series = { start: "2026-01-15", rule: { freq: "monthly", count: 12 } };
+plan = engine.deferOccurrence(plan, "2026-03-15");
+// => { rule: { freq: "monthly", count: 13 }, exceptions: [{ date: "2026-03-15", cancelled: true }] }
+const compiled = engine.compile(plan);
+compiled.ordinal("2027-01-15"); // => 13
+compiled.ordinal("2026-03-15"); // => 3
+```
+
+The added payment is the deferred one: its data (an amount of its own included) goes with it, so the plan still adds up to the same total. When some of that data describes the old date rather than the payment, name what goes with `carry: ["amount"]`. Pass entry data held outside the series in `defaults`, for example `{ defaults: { amount: 100 }, carry: ["amount"] }`. If a later change sets a carried field whose earlier value is unknown, PayRule asks for that value with an error. The series needs an end, and an occurrence already cancelled can't be deferred again. If an edit is stored for the date the plan grows onto (left there by an earlier schedule), it throws rather than hand that edit to the deferred payment: carry it over or drop it first.
+
 ## Changes: this and following
 
 A change applies from a date on:
@@ -162,7 +186,7 @@ A change applies from a date on:
 
 ### Changing the day
 
-"From April's payment on, on the 5th" takes some care. The 5th comes before the 15th, so a change that starts on 15 April would leave April without a payment. `rescheduleFrom` writes the change a person means: it starts on the new rule's day in that month, anchored on the occurrence it replaces. For a rule with a `count`, it also keeps what is left of the count, where a plain change with a `rule` starts counting again.
+"From April's payment on, on the 5th" takes some care. The 5th comes before the 15th, so a change that starts on 15 April would leave April without a payment. `rescheduleFrom` writes the change a person means: it starts on the new rule's day in that month, anchored on the occurrence it replaces. For a rule with a `count`, it also keeps what is left of the count, where a plain change with a `rule` starts counting again. The series end extends to the last installment kept, including those of a later rule whose start moved. If a later change sets only `start`, the remaining installments follow that new anchor and still count toward the same total. A replacement that ends before its first date leaves later schedules in place.
 
 ```ts twoslash
 import { createEngine, type Series } from "payrule";
@@ -174,7 +198,7 @@ series = engine.rescheduleFrom(series, "2026-04-15", {
 	freq: "monthly",
 	byMonthDay: [5],
 });
-// changes: [{ from: "2026-04-05", rule: { freq: "monthly", byMonthDay: [5] }, start: "2026-04-15" }]
+// => { changes: [{ from: "2026-04-05", rule: { freq: "monthly", byMonthDay: [5] }, start: "2026-04-15" }] }
 ```
 
 Pick the new day and see the change `rescheduleFrom` writes:
@@ -239,6 +263,52 @@ A pause is a change with `rule: null`; a later change with a rule resumes it. No
 ## All of them
 
 An edit to every occurrence isn't a change or an exception: it is an edit to the series itself (its `rule`, `start` or `payment`) or to your own record (the amount, the name). Patches that changes and exceptions already set still win over the record, so an app usually asks whether "all of them" should also clear those.
+
+## Two versions of one series
+
+Two devices edit the same series offline, or two people do. `merge` takes the version both started from and the two edited ones, and keeps what each side changed. Records are matched by their date, and patches key by key, so one side marking March paid and the other moving April's payment don't meet at all:
+
+```ts twoslash
+import { createEngine, type Series } from "payrule";
+const engine = createEngine();
+// ---cut---
+const base: Series = { start: "2026-01-01", rule: { freq: "monthly" } };
+const phone = engine.editOccurrence(base, "2026-03-01", { patch: { paid: true } });
+const laptop = engine.editOccurrence(base, "2026-04-01", { moveTo: "2026-04-03" });
+
+const { series, conflicts } = engine.merge(base, phone, laptop);
+// series.exceptions: March paid, April moved; conflicts: []
+```
+
+Where both sides changed one field in different ways (two amounts for the same payment, two ends), the result takes `mine`, or `theirs` with `prefer: "theirs"`, and `conflicts` lists the field with all three values: `{ path: "exceptions[2026-03-01].patch.amount", base, mine, theirs }`. Ask the user about those, or keep the default.
+
+Three things come back to look at before saving, besides the conflicts:
+
+- **An end both sides lengthened the same way**, listed in `conflicts` too. When each device deferred a different payment, both wrote `count: 13`: the merge keeps 13 with two payments cancelled, one short, and only the person knows whether they meant one deferral or two.
+- **`orphans`**: edits one side made to occurrences the other side's new schedule doesn't have (one marked June paid, the other moved the schedule to the 5th). Carry them over as in [the section below](#when-the-schedule-changes-under-existing-edits).
+- **`issues`**: two valid versions can merge into one that doesn't compile (one moved the start past a change the other added). Empty when it compiles.
+
+## Fewer records
+
+Edits pile up: several rows for one date, an exception that says nothing any more. `compact` gives the same series in fewer records, every occurrence as it was (a value a change repeats from the one before is kept, since it holds that value if the earlier change is edited later):
+
+```ts twoslash
+import { createEngine } from "payrule";
+const engine = createEngine();
+// ---cut---
+engine.compact({
+	start: "2026-01-01",
+	rule: { freq: "monthly" },
+	exceptions: [
+		{ date: "2026-03-01", patch: { paid: true } },
+		{ date: "2026-03-01", patch: { amount: 90 } },
+		{ date: "2026-04-01", cancelled: false },
+	],
+});
+// => { exceptions: [{ date: "2026-03-01", patch: { paid: true, amount: 90 } }] }
+```
+
+With `dropOrphansBefore`, it also drops the exceptions before that date that a schedule change left without a date (below). That is the one part that can change what a later edit does, so it is asked for.
 
 ## When the schedule changes under existing edits
 

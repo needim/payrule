@@ -1,9 +1,8 @@
 // A small router over the History API: the site is a few dozen static pages, prerendered to
 // HTML, then taken over by React. Same-origin links navigate without a reload, through a view
-// transition where the browser has them: it holds a picture of the page being left until the
-// next one has rendered, then crossfades, so a page settling (headings read, fonts, the
-// playground's chunk) never shows as a jump. The rail has a name of its own (site.css), so it
-// stays put while the content fades.
+// transition where supported. Load the destination while the old page is still interactive.
+// Only then capture the old page and crossfade to the new one. The rail has a name of its own
+// (site.css), so it stays put while the content fades.
 import {
 	startTransition,
 	createContext,
@@ -13,9 +12,13 @@ import {
 	useEffect,
 	useLayoutEffect,
 	useMemo,
-	useRef,
 	useState,
 } from "react";
+import {
+	clearSearchHighlight,
+	highlightSearch,
+	type SearchMatch,
+} from "./search-highlight";
 
 /** A path without its trailing slash ("/" stays "/"). */
 export const normalize = (path: string): string =>
@@ -23,71 +26,157 @@ export const normalize = (path: string): string =>
 
 interface Router {
 	path: string;
-	navigate: (href: string) => void;
+	navigate: (href: string, match?: SearchMatch) => void;
 }
 
 const RouterContext = createContext<Router>({ path: "/", navigate: () => {} });
 
 export const useRouter = (): Router => useContext(RouterContext);
 
+interface PageRequest {
+	path: string;
+	committed?: () => void;
+}
+
+type LoadRoute = (path: string) => Promise<unknown> | undefined;
+type Update = () => Promise<void>;
+
+function viewTransition(update: Update) {
+	if (
+		!document.startViewTransition ||
+		window.matchMedia("(prefers-reduced-motion: reduce)").matches
+	)
+		return update();
+	const transition = document.startViewTransition(update);
+	// A transition the browser skips (a second click mid-way) still updates.
+	transition.ready.catch(() => {});
+	transition.finished.catch(() => {});
+}
+
+/** A page can still be loading on the next click, or its view transition can start late. */
+export function createNavigation({
+	load,
+	show,
+	transition,
+	reload,
+}: {
+	load: LoadRoute;
+	show: (page: PageRequest) => void;
+	transition: (update: Update) => void | Promise<void>;
+	reload: () => void;
+}) {
+	let latest: PageRequest | undefined;
+	return async (path: string, after?: () => void) => {
+		// Release the previous view transition even if React never commits its page.
+		latest?.committed?.();
+		const page: PageRequest = { path };
+		latest = page;
+		try {
+			const pending = load(path);
+			if (pending) await pending;
+		} catch {
+			// A deploy can remove an old chunk. Fetch the new document at the
+			// requested URL, but only if the user hasn't moved on.
+			if (latest === page) reload();
+			return;
+		}
+		if (latest !== page) return;
+		return transition(async () => {
+			if (latest !== page) return;
+			await new Promise<void>((resolve) => {
+				page.committed = resolve;
+				// Even the current path must supersede a pending change to another path.
+				show(page);
+			});
+			if (latest === page) after?.();
+		});
+	};
+}
+
+function routeLink(event: Event) {
+	const anchor = (event.target as Element | null)?.closest?.("a[href]");
+	if (
+		!(anchor instanceof HTMLAnchorElement) ||
+		anchor.target ||
+		anchor.hasAttribute("download")
+	)
+		return;
+	const url = new URL(anchor.href, window.location.href);
+	// Files next to the pages (llms.txt) are not routes.
+	if (url.origin !== window.location.origin || /\.[\w-]+$/.test(url.pathname))
+		return;
+	// A link to a heading on the same page is the browser's job.
+	if (
+		url.hash &&
+		normalize(url.pathname) === normalize(window.location.pathname)
+	)
+		return;
+	return url;
+}
+
 export function RouterProvider({
 	initialPath,
+	load,
 	children,
 }: {
 	initialPath: string;
+	load: LoadRoute;
 	children: ReactNode;
 }) {
-	const [path, setPath] = useState(() => normalize(initialPath));
-	const current = useRef(path);
-	// Resolves the view transition's update once React has committed the new path.
-	const committed = useRef<(() => void) | null>(null);
+	const [page, setPage] = useState<PageRequest>(() => ({
+		path: normalize(initialPath),
+	}));
+	const { path } = page;
+	const [go] = useState(() =>
+		createNavigation({
+			load,
+			show: (request) => startTransition(() => setPage(request)),
+			transition: viewTransition,
+			reload: () => window.location.reload(),
+		}),
+	);
 	useLayoutEffect(() => {
-		current.current = path;
-		committed.current?.();
-		committed.current = null;
-	}, [path]);
-
-	/** Shows `next`, then runs `after` (scrolling), inside a view transition when there is one. */
-	const go = useCallback((next: string, after?: () => void) => {
-		// A transition: a page still loading (the playground's chunk) leaves the current one on
-		// screen instead of blanking the window for a Suspense fallback.
-		const update = () =>
-			new Promise<void>((resolve) => {
-				if (next === current.current) return resolve();
-				committed.current = resolve;
-				startTransition(() => setPath(next));
-			});
-		const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-		if (!document.startViewTransition || still) {
-			void update().then(() => after?.());
-			return;
-		}
-		const transition = document.startViewTransition(async () => {
-			await update();
-			after?.();
-		});
-		// A transition the browser skips (a second click mid-way) still updates; nothing to report.
-		transition.ready.catch(() => {});
-		transition.finished.catch(() => {});
-	}, []);
+		page.committed?.();
+	}, [page]);
 
 	const navigate = useCallback(
-		(href: string) => {
+		(href: string, match?: SearchMatch) => {
 			const url = new URL(href, window.location.href);
-			if (url.href === window.location.href) return;
-			window.history.pushState(null, "", url.href);
+			// Re-selecting the same result should reveal it again without adding
+			// another history entry. The search text stays out of the URL.
+			if (url.href !== window.location.href)
+				window.history.pushState(null, "", url.href);
+			else if (!match) return;
 			// A new page starts at its top, or at the heading the link names.
-			go(normalize(url.pathname), () => {
-				const target = url.hash && document.getElementById(url.hash.slice(1));
+			void go(normalize(url.pathname), () => {
+				clearSearchHighlight();
+				const target = url.hash
+					? document.getElementById(url.hash.slice(1))
+					: null;
 				if (target) target.scrollIntoView();
 				else window.scrollTo(0, 0);
+				if (match) highlightSearch(target, match);
 			});
 		},
 		[go],
 	);
 
 	useEffect(() => {
-		const onPop = () => go(normalize(window.location.pathname));
+		const onPop = () => {
+			clearSearchHighlight();
+			void go(normalize(window.location.pathname));
+		};
+		// Start just the indicated route. A speculative failure must never
+		// navigate or reload the page the reader is still on.
+		const warm = (event: Event) => {
+			const url = routeLink(event);
+			if (
+				!url ||
+				normalize(url.pathname) === normalize(window.location.pathname)
+			)
+				return;
+			void load(normalize(url.pathname))?.catch(() => {});
+		};
 		// Plain <a> elements anywhere (MDX output included) navigate in place.
 		const onClick = (event: MouseEvent) => {
 			if (
@@ -99,28 +188,22 @@ export function RouterProvider({
 				event.altKey
 			)
 				return;
-			const anchor = (event.target as Element | null)?.closest?.("a");
-			if (!anchor || anchor.target || anchor.hasAttribute("download")) return;
-			const url = new URL(anchor.href, window.location.href);
-			if (url.origin !== window.location.origin) return;
-			// Files the build writes next to the pages (llms.txt) are not routes.
-			if (/\.[\w-]+$/.test(url.pathname)) return;
-			// A link to a heading on the same page is the browser's job.
-			if (
-				normalize(url.pathname) === normalize(window.location.pathname) &&
-				url.hash
-			)
-				return;
+			const url = routeLink(event);
+			if (!url) return;
 			event.preventDefault();
 			navigate(url.href);
 		};
 		window.addEventListener("popstate", onPop);
+		document.addEventListener("pointerover", warm);
+		document.addEventListener("focusin", warm);
 		document.addEventListener("click", onClick);
 		return () => {
 			window.removeEventListener("popstate", onPop);
+			document.removeEventListener("pointerover", warm);
+			document.removeEventListener("focusin", warm);
 			document.removeEventListener("click", onClick);
 		};
-	}, [navigate, go]);
+	}, [navigate, go, load]);
 
 	const value = useMemo(() => ({ path, navigate }), [path, navigate]);
 	return (

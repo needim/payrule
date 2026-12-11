@@ -55,6 +55,11 @@ export interface Rule<D = string> {
 	 * `"omit"` skips it (RRULE's behavior). Defaults to `"backward"`.
 	 */
 	skip?: "omit" | "backward" | "forward" | null;
+	/**
+	 * The day weeks start on, for weekly rules: which days share a week, so with `interval`
+	 * or `bySetPos` it decides the dates. Defaults to `"MO"` (ISO 8601). RRULE's `WKST`.
+	 */
+	weekStart?: WeekdayCode | null;
 	/** Stop after this many occurrences. */
 	count?: number | null;
 	/** Last original date the rule gives (inclusive); a shift or a move can put that occurrence later. */
@@ -80,7 +85,7 @@ interface ParsedWeekday {
 	readonly n: number;
 }
 
-function parseWeekday(spec: string): ParsedWeekday | null {
+export function parseWeekday(spec: string): ParsedWeekday | null {
 	const match = WEEKDAY_SPEC.exec(spec);
 	if (!match) return null;
 	// The pattern guarantees group 2 is one of the weekday codes.
@@ -103,6 +108,7 @@ const RULE_FIELDS = new Set([
 	"bySetPos",
 	"byDayType",
 	"setPosScope",
+	"weekStart",
 	"skip",
 	"count",
 	"until",
@@ -113,6 +119,7 @@ const RRULE_NAMES: Record<string, string> = {
 	byday: "byWeekday",
 	bysetposition: "bySetPos",
 	frequency: "freq",
+	wkst: "weekStart",
 };
 
 /** Problems with a rule's structure; dates are checked when they are read. */
@@ -197,12 +204,26 @@ export function validateRule(rule: Rule<unknown>): string[] {
 	if (rule.setPosScope === "month" && freq !== "yearly") {
 		issues.push('setPosScope "month" only applies to yearly rules');
 	}
+	if (
+		rule.weekStart != null &&
+		(typeof rule.weekStart !== "string" ||
+			!Object.hasOwn(WEEKDAY_CODES, rule.weekStart))
+	) {
+		issues.push(
+			`weekStart must be a weekday code (MO … SU), got ${JSON.stringify(rule.weekStart)}`,
+		);
+	}
 	if (rule.count != null && !isInt(rule.count, 1, 1_000_000)) {
 		issues.push(`count must be a positive integer, got ${String(rule.count)}`);
 	}
 	if (rule.count != null && rule.until != null)
 		issues.push("count and until cannot both be set");
 	return issues;
+}
+
+/** The ISO weekday a (valid) rule's weeks start on. */
+export function weekStartOf(rule: Rule<unknown>): number {
+	return WEEKDAY_CODES[rule.weekStart ?? "MO"];
 }
 
 /** A rule ready to expand: periods are numbered from the anchor's period. */
@@ -229,7 +250,10 @@ export function compileRule(
 ): CompiledRule {
 	const step = rule.interval ?? 1;
 	const anchorDay = toEpochDay(anchor.year, anchor.month, anchor.day);
-	const anchorMonday = startOfWeek(anchorDay);
+	const weekStart = weekStartOf(rule);
+	const anchorWeek = startOfWeek(anchorDay, weekStart);
+	/** Days from the start of the week to ISO weekday `weekday`. */
+	const intoWeek = (weekday: number) => (weekday - weekStart + 7) % 7;
 	const skip = rule.skip ?? "backward";
 	const weekdays = rule.byWeekday?.length
 		? rule.byWeekday.map((s) => parseWeekday(s) as ParsedWeekday)
@@ -369,20 +393,27 @@ export function compileRule(
 				periodStart: (i) => anchorDay + i,
 				days(i, out) {
 					const day = anchorDay + i;
-					const { year, month, day: dayOfMonth } = fromEpochDay(day);
 					if (weekdays && !weekdays.some((w) => w.weekday === dayOfWeek(day)))
 						return 0;
-					// The month a day belongs to, as in a monthly rule: its own, or the month
-					// before for the 1st when `skip: "forward"` pushed a missing day onto it.
-					const inMonth = (y: number, m: number) =>
-						(!months || months.has(m)) &&
-						(!monthDays || monthDays.some((v) => monthDay(y, m, v) === day));
-					let matches = inMonth(year, month);
-					if (!matches && monthDays && skip === "forward" && dayOfMonth === 1) {
-						const before = addMonthsToYearMonth(year, month, -1);
-						matches = inMonth(before.year, before.month);
+					if (months || monthDays) {
+						const { year, month, day: dayOfMonth } = fromEpochDay(day);
+						// The month a day belongs to, as in a monthly rule: its own, or the month
+						// before for the 1st when `skip: "forward"` pushed a missing day onto it.
+						const inMonth = (y: number, m: number) =>
+							(!months || months.has(m)) &&
+							(!monthDays || monthDays.some((v) => monthDay(y, m, v) === day));
+						let matches = inMonth(year, month);
+						if (
+							!matches &&
+							monthDays &&
+							skip === "forward" &&
+							dayOfMonth === 1
+						) {
+							const before = addMonthsToYearMonth(year, month, -1);
+							matches = inMonth(before.year, before.month);
+						}
+						if (!matches) return 0;
 					}
-					if (!matches) return 0;
 					if (!keepDayType(day)) return 0;
 					out[0] = day;
 					return 1;
@@ -392,15 +423,16 @@ export function compileRule(
 		case "weekly":
 			return {
 				step,
-				periodOf: (day) => Math.floor((startOfWeek(day) - anchorMonday) / 7),
-				periodStart: (i) => anchorMonday + i * 7,
+				periodOf: (day) =>
+					Math.floor((startOfWeek(day, weekStart) - anchorWeek) / 7),
+				periodStart: (i) => anchorWeek + i * 7,
 				days(i, out) {
-					const monday = anchorMonday + i * 7;
+					const first = anchorWeek + i * 7;
 					const candidates = weekdays
-						? weekdays.map((w) => monday + w.weekday - 1)
+						? weekdays.map((w) => first + intoWeek(w.weekday))
 						: dayType
-							? [0, 1, 2, 3, 4, 5, 6].map((k) => monday + k)
-							: [monday + dayOfWeek(anchorDay) - 1];
+							? [0, 1, 2, 3, 4, 5, 6].map((k) => first + k)
+							: [first + intoWeek(dayOfWeek(anchorDay))];
 					const filtered = candidates
 						.filter(
 							(d) =>
@@ -434,6 +466,13 @@ export function compileRule(
 						i,
 					);
 					if (months && !months.has(month)) return 0;
+					// A single anchored payment needs no candidate list or sort.
+					if (!hasDaySelector && !setPos) {
+						const d = monthDay(year, month, anchor.day);
+						if (d === null) return 0;
+						out[0] = d;
+						return 1;
+					}
 					return write(pick(monthCandidates(year, month, null)), out);
 				},
 			};

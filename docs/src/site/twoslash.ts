@@ -35,6 +35,9 @@ function referenceOf(target: Element): string | undefined {
 
 const links = new WeakMap<Element, string | null>();
 function linkOf(target: Element): string | undefined {
+	// A pointer can arrive before React takes over a prerendered API page.
+	// Don't cache a missing link while its popup is still waiting to be filled.
+	if (target.hasAttribute("data-api-popup")) return;
 	let link = links.get(target);
 	if (link === undefined) {
 		link = referenceOf(target) ?? null;

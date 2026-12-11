@@ -92,12 +92,12 @@ const payments = engine.between(
 
 ## Features
 
-- **Rules from iCalendar.** A subset of RFC 5545 `RRULE` (`freq`, `interval`, `byWeekday`, `byMonthDay`, `byMonth`, `bySetPos`, `count`, `until`), plus `skip` from RFC 7529 for month ends and a business-day filter.
+- **Rules from iCalendar.** A subset of RFC 5545 `RRULE` (`freq`, `interval`, `byWeekday`, `byMonthDay`, `byMonth`, `bySetPos`, `weekStart`, `count`, `until`), plus `skip` from RFC 7529 for month ends and a business-day filter.
 - **Edits keyed by date.** Exceptions name the date the rule gave an occurrence, like iCalendar's `RECURRENCE-ID`, so they stay attached to the right occurrence whatever the range, and "this and following" is a new segment of the series.
-- **Business days.** Named calendars with weekend days and holidays, and the standard conventions: following, preceding, modified following, modified preceding, with grace periods in calendar or business days.
-- **Edits as functions.** `engine.editOccurrence`, `editFollowing`, `rescheduleFrom`, `endBefore` and `moveException` return a new series with "only this one", "this and following" or "cancel this and following" merged in; `orphans()` lists the edits a schedule change left without a date.
-- **For rows and for text.** `mergeException` and `mergeChange` edit one stored record for apps that keep a row per edit; `parseRRule` and `formatRRule` read and write iCalendar `RRULE` text; `engine.validate` lists every problem of a series without throwing; `engine.diff` previews what an edit changes; `describeRule` puts a rule in words, in English, Turkish or a language of your own.
-- **Fast range queries.** Queries jump straight to the range instead of walking from the first occurrence; `next`, `previous` and `isOriginal` answer reminders and validation.
+- **Business days.** Named calendars with weekend days and holidays (as dates, or by rule: fixed dates, weekdays of a month, days from Easter, observed off weekends), and the standard conventions: following, preceding, modified following, modified preceding, with grace periods in calendar or business days. `covers` says how far the holidays are known, and `provisional` which due dates may still move.
+- **Edits as functions.** `engine.editOccurrence`, `editFollowing`, `rescheduleFrom`, `endBefore`, `deferOccurrence` and `moveException` return a new series with "only this one", "this and following", "cancel this and following" or "pay this one at the end" merged in; `orphans()` lists the edits a schedule change left without a date. `engine.merge` merges two offline edits of one series, and `compact` stores the same series in fewer records.
+- **For rows and for text.** `mergeException` and `mergeChange` edit one stored record for apps that keep a row per edit; `parseRRule` and `formatRRule` read and write iCalendar `RRULE` text, `formatICS` writes calendar files; `engine.validate` lists every problem of a series without throwing; `engine.diff` previews what an edit changes; `describeRule` puts a rule in words, in English, Turkish or a language of your own.
+- **Fast range queries.** Queries jump straight to the range instead of walking from the first occurrence; `next`, `previous`, `upcoming` (for one series or many) and `isOriginal` answer reminders and validation, and `ordinal`/`size` number installments.
 - **Any date type, no dependencies.** ISO strings by default; adapters for Temporal, `Date`, or your own. The same input always gives the same output.
 
 ## Playground
@@ -217,7 +217,9 @@ interface Series<D, P> {
 
 - Exceptions are keyed by the **original date**, the date the rule gave the occurrence. An exception for a date the rule doesn't produce is ignored, and handling those is up to your app ([see below](#when-the-schedule-changes-under-existing-edits)). Occurrences moved into a range from outside it are found.
 - A change applies to original dates from `from` on, until the next change. Fields it leaves out (`rule`, `start`, `shift`, `payment`) carry over; `patch`es accumulate. A new `rule` is anchored at `start`, which defaults to `from`.
-- Patches are shallow; fields set to `undefined` are ignored. Merge them into your data with `mergePatch(data, occurrence.patch)`.
+- A patch contributes its defined fields. An empty patch contributes nothing. Merge the occurrence patch into your entry data with `mergePatch(data, occurrence.patch)`.
+- `rescheduleFrom` extends a finite series to include the last installment retained by a counted or displaced rule. An explicit end on the replacement rule limits which installments it can move.
+- `deferOccurrence(series, date, { defaults: { amount: 100 }, carry: ["amount"] })` keeps the original amount across a later price change. Supply `defaults` for carried values held in your entry outside the series. PayRule raises an error when it needs an earlier value the series cannot supply.
 
 ### When the schedule changes under existing edits
 
@@ -257,7 +259,9 @@ payment: { grace: 3, graceUnit: "businessDays", roll: "modifiedFollowing" }
 | `modifiedFollowing` | the next business day, unless that is in the next month: then the previous     |
 | `modifiedPreceding` | the previous business day, unless that is in the previous month: then the next |
 
-`grace` is added first, in calendar days (default) or business days.
+`grace` is added first, in calendar days (default) or business days. An exact `dueDate` bypasses both grace and roll, including in due-date range queries.
+
+Weekend holidays observed with `"next"` get distinct substitutes in actual-date order across rule years. Each substitute must be within 366 days. Dense calendars whose backlog cannot be resolved within the preceding year need explicit substitute dates. `provisional` includes possible displacement across the edge of `covers` and dates spilled by the rule. [Business calendar details](https://payrule.ned.im/business-days)
 
 ## Queries
 
@@ -271,6 +275,8 @@ series.previous(date);
 series.isOriginal(date); // does the rule produce this date?
 series.originals(from); // lazy iterator of original dates
 ```
+
+With Easter or a year-dependent holiday provider, an open-ended business-day search can run past a 400-year Gregorian cycle. After 366,000 quiet days beyond the known holiday horizon it throws. Set a series or rule end to search through a particular date.
 
 Invalid series throw a `PayruleError` from `compile`; `validateRule(rule)` lists a rule's problems without throwing, for forms.
 

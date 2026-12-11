@@ -35,6 +35,9 @@ const series = engine.compile(definition); // validate once, query many times
 | Every payment **due** in a range | `series.between(from, to, { by: "dueDate" })` |
 | The next payment, or the next one due | `series.next(date)`, `series.next(date, { by: "dueDate" })` |
 | The next few payments | `series.upcoming(date, 5)` |
+| The next few payments of many series | `engine.upcoming([{ key, series }, …], date, 5)` |
+| "Payment 5 of 12" | `series.ordinal(originalDate)`, `series.size()` |
+| Whether a due date may still move | `series.provisional(originalDate)` ([business days](/business-days#how-far-the-holidays-are-known)) |
 | One payment, by the date your edits use | `series.occurrence(originalDate)` |
 | Whether the rule gives a date | `series.isOriginal(date)` |
 | The range the series can touch, for a database | `series.bounds()` |
@@ -76,7 +79,7 @@ series.between("2026-01-01", "2026-04-30", { includeCancelled: true }); // with 
 />
 
 - **By date** (the default): occurrences whose `date` is in the range, sorted by date. One moved into the range from outside it is found.
-- **By due date**: those whose `dueDate` is in the range, sorted by due date. 15 February is a Sunday, so it is due on Monday the 16th.
+- **By due date**: those whose `dueDate` is in the range, sorted by due date. 15 February is a Sunday, so it is due on Monday the 16th. An exact due date is found even inside an extended closure.
 - **Cancelled** occurrences are left out unless you pass `includeCancelled`; then they come with `cancelled: true`, for a list that shows them struck through.
 
 ## One occurrence
@@ -105,8 +108,10 @@ series.occurrence("2026-03-15"); // by original date, cancelled or not
 
 - `next` and `previous` go by an occurrence's `date`, or by its `dueDate` with `by: "dueDate"`. Pass `inclusive: true` to count the date itself. They skip cancelled occurrences, which is why `previous("2026-04-10")` is February's and `upcoming` goes from February to April.
 - `upcoming` gives the next `count` occurrences on or after a date ("the next five payments"), by date or by due date, without guessing a range.
+- Exact due dates also take precedence in `next`, `previous`, `upcoming` and `bounds`. A long closure covering the payment's original date has no effect on its explicitly set due date.
 - `occurrence` looks one up by its **original date**, the key your exceptions use. It finds cancelled ones too, and gives `null` when the rule doesn't give that date.
-- `next`, `previous` and `occurrence` give `null` when there is nothing: past the end of the series, or more than 1,000 years on.
+- `next` and `previous` return `null` if they find no active payment within their 1,000-year search window. `upcoming` uses the same forward limit and may return fewer than requested.
+- `occurrence(originalDate)` checks that original date directly. It returns the occurrence even if cancelled, or `null` if the rule gives no occurrence on that date.
 
 <Callout>
 **For a reminder, ask twice.** `next(date, { by: "dueDate" })` gives one occurrence, but several can share a due date: Saturday's and Sunday's both roll to Monday. Ask for the due day first, then for everything due on it with `between(due, due, { by: "dueDate" })`.
@@ -157,9 +162,38 @@ series.bounds(); // the first and last day any date or due date can fall on
 
 No date or due date of the series falls outside `bounds()`; `to` is `null` for a series without an end. Kept in two columns, they let a database [select the entries that can have a payment in a month](/design#showing-one-month-of-a-user-s-entries) before you expand them.
 
+## Installments
+
+`ordinal` numbers the rule's dates from 1, cancelled and moved ones keeping their place, and `size` says how many there are (`null` without an end):
+
+```ts twoslash
+import { createEngine } from "payrule";
+const engine = createEngine();
+// ---cut---
+const loan = engine.compile({ start: "2026-01-15", rule: { freq: "monthly", count: 12 } });
+loan.ordinal("2026-05-15"); // => 5
+loan.size(); // => 12
+```
+
+A compiled series remembers what it has counted: keep it while the series doesn't change, and numbering a list of payments costs one walk from the start.
+
 ## Many series
 
-`engine.between` takes many series, each with your key, and merges their occurrences by date, for a ledger, a calendar or a cash flow. See [Getting started](/getting-started#many-entries-at-once).
+`engine.between` takes many series, each with your key, and merges their occurrences by date, for a ledger, a calendar or a cash flow. See [Getting started](/getting-started#many-entries-at-once). `engine.upcoming` does the same for "the next five payments", whoever they are for:
+
+```ts twoslash
+import { createEngine } from "payrule";
+const engine = createEngine();
+// ---cut---
+engine.upcoming(
+	[
+		{ key: "rent", series: { start: "2026-01-01", rule: { freq: "monthly" } } },
+		{ key: "gym", series: { start: "2026-01-10", rule: { freq: "monthly" } } },
+	],
+	"2026-03-05",
+	3,
+); // gym on 10 March, rent on 1 April, gym on 10 April
+```
 
 ## Calendar files
 

@@ -8,6 +8,7 @@
  *   node scripts/release/check.ts --facts facts.json --version 0.2.0 --notes notes.md
  */
 import { readFileSync } from "node:fs";
+import { parseVersion, compareVersions } from "./versions.ts";
 
 const arg = (name: string): string => {
 	const i = process.argv.indexOf(`--${name}`);
@@ -35,41 +36,20 @@ const problems: string[] = [];
 
 // --- The version. -----------------------------------------------------------------------------
 
-const SEMVER = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/;
-const parse = (v: string) => {
-	const m = SEMVER.exec(v);
-	return m
-		? {
-				core: [Number(m[1]), Number(m[2]), Number(m[3])] as const,
-				pre: m[4] ?? null,
-			}
-		: null;
-};
-/** Negative when a < b, by semver precedence. */
-function compare(a: string, b: string): number {
-	const x = parse(a);
-	const y = parse(b);
-	if (!x || !y) return Number.NaN;
-	for (let i = 0; i < 3; i++)
-		if (x.core[i] !== y.core[i]) return (x.core[i] ?? 0) - (y.core[i] ?? 0);
-	if (x.pre === y.pre) return 0;
-	if (x.pre === null) return 1;
-	if (y.pre === null) return -1;
-	return x.pre < y.pre ? -1 : 1;
-}
-
-const next = parse(version);
+const next = parseVersion(version);
 if (!next)
 	problems.push(
 		`"${version}" isn't a semver version like 1.2.3 or 1.3.0-beta.1.`,
 	);
 else if (facts.previous) {
-	const prev = parse(facts.previous.version);
-	if (compare(version, facts.previous.version) <= 0)
+	const prev = parseVersion(facts.previous.version);
+	if (!prev)
+		throw new Error(`Invalid previous version ${facts.previous.version}`);
+	if (compareVersions(next, prev) <= 0)
 		problems.push(
 			`${version} isn't above the previous release ${facts.previous.version}.`,
 		);
-	else if (prev) {
+	else {
 		const bump =
 			next.core[0] > prev.core[0]
 				? "major"
@@ -99,13 +79,21 @@ for (const { name } of [...facts.api.removed, ...facts.api.changed])
 			`\`${name}\` was removed or changed, and the notes don't mention it.`,
 		);
 
-if (
-	facts.behaviour.changed.length > 0 &&
-	!/^#+\s*Behaviou?r changes/im.test(notes)
-)
-	problems.push(
-		`Occurrences differ in ${facts.behaviour.changed.length} corpus series; the notes need a "Behaviour changes" section.`,
-	);
+if (facts.behaviour.changed.length > 0) {
+	let depth = 0;
+	const explained = notes.split(/\r?\n/).some((line) => {
+		const heading = /^(#{1,6})[ \t]+(.+)/.exec(line);
+		if (!heading) return depth > 0 && line.trim() !== "";
+		const level = heading[1]?.length ?? 0;
+		if (/^Behaviou?r changes$/i.test(heading[2]?.trim() ?? "")) depth = level;
+		else if (level <= depth) depth = 0;
+		return false;
+	});
+	if (!explained)
+		problems.push(
+			`Occurrences differ in ${facts.behaviour.changed.length} corpus series. Explain the differences in a "Behaviour changes" section.`,
+		);
+}
 
 // Code spans that look like names (`between`, `series.next()`, `PaymentPolicy`) must be names
 // one of the two builds declares.

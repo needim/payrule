@@ -39,6 +39,65 @@ createEngine({
 **Holidays are an input, not stored with the series.** Fix a holiday or add one announced late, and every due date it touches is computed again, past ones included. Keep the day a payment was actually made in your own payment record.
 </Callout>
 
+## Holidays by rule
+
+A list of dates runs out: a series without an end outlives it. Holidays that come back every year can be given as rules instead, and the calendar finds them for any year it is asked about:
+
+```ts twoslash
+import { createEngine } from "payrule";
+// ---cut---
+const engine = createEngine({
+	calendars: {
+		us: {
+			holidayRules: [
+				{ month: 1, day: 1, observed: "nearest" }, // New Year's Day
+				{ month: 5, weekday: "-1MO" }, // Memorial Day: the last Monday of May
+				{ month: 7, day: 4, observed: "nearest" },
+				{ month: 11, weekday: "4TH" }, // Thanksgiving
+				{ month: 12, day: 25, observed: "nearest" },
+			],
+		},
+		uk: {
+			holidayRules: [
+				{ easter: -2 }, // Good Friday
+				{ easter: 1 }, // Easter Monday
+				{ month: 12, day: 25, observed: "next" },
+				{ month: 12, day: 26, observed: "next" },
+			],
+		},
+	},
+});
+```
+
+- A rule is a fixed date (`{ month, day }`), a weekday of a month by its position (`{ month, weekday: "-1MO" }`), or days from Easter Sunday (`{ easter: -2 }`). `fromYear` and `toYear` limit it to the years it was kept.
+- `observed` keeps a holiday that falls on a weekend on another day: `"nearest"` the nearest weekday (Saturday to Friday, Sunday to Monday), `"next"` the next day that is neither a weekend day nor another holiday, so Christmas on a Saturday and Boxing Day on a Sunday give Monday and Tuesday. `"nearest"` takes that weekday even when it is a holiday already: two holidays side by side (25 and 26 December, the 26th on a Saturday) then give one day off, the Friday. Use `"next"` where each must get a day of its own. PayRule reserves actual dates and nearest weekdays first, then assigns substitutes in actual-date order across rule years. Each substitute must fall within 366 days. To establish the queue for a year, PayRule assumes every weekend holiday requesting a substitute in days 367–732 before 1 January is still waiting. That queue, including new requests, must drain at least once in the following 366 days. If either bound fails, supply dated holidays explicitly.
+- Holidays that follow another calendar (the Islamic or the Hebrew one) have no rule: list their dates in `holidays`, which also takes a function of the year, `(year) => dates`, for a table or a computation of your own. Rules and dates can be given together.
+
+## How far the holidays are known
+
+Some holidays are announced a year or so ahead. A due date that depends on a day past them may still move once they are, and `covers` says how far they go. `provisional` then tells which occurrences that is, so an app can say so:
+
+```ts twoslash
+import { createEngine } from "payrule";
+// ---cut---
+const engine = createEngine({
+	calendars: {
+		default: {
+			holidays: ["2026-03-20", "2026-05-27"], // and the rest of 2026's
+			covers: { from: "2026-01-01", to: "2026-12-31" },
+		},
+	},
+});
+const salary = engine.compile({
+	start: "2026-01-01",
+	rule: { freq: "monthly", byDayType: "businessDay", bySetPos: [-1] },
+});
+salary.provisional("2026-12-31"); // false
+salary.provisional("2027-01-29"); // true: 2027's holidays aren't known yet
+```
+
+The estimate is conservative. It includes the business-day selection period, days spilled into an adjacent period, earlier selections that affect a count, and days a substitute could move onto. An exact due date skips its payment policy. Its original date can still depend on holidays.
+
 ## Payment policies
 
 ```ts twoslash

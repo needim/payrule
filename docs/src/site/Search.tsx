@@ -1,6 +1,5 @@
 // ⌘K / Ctrl+K / "/" opens a command palette (cmdk, as on smashing.tools): the pages and the
-// API's names are matched in the browser as you type; Pagefind's index, written next to the
-// HTML at build time (scripts/prerender.ts), adds the sections whose text mentions the query.
+// API's names match immediately. Pagefind adds sections from the rendered pages.
 import {
 	Dialog,
 	DialogBackdrop,
@@ -18,6 +17,7 @@ import {
 	FileText,
 	FlaskConical,
 	Hash,
+	LoaderCircle,
 	SearchIcon,
 } from "lucide-react";
 import {
@@ -32,44 +32,44 @@ import names from "virtual:payrule-api-names";
 import { API_PATH, apiPage, pages, PLAYGROUND_PATH, REPO } from "./pages";
 import { Kbd, KbdGroup, ModKey } from "./Kbd";
 import { useRouter } from "./router";
+import { clearSearchHighlight } from "./search-highlight";
+import {
+	sectionResults,
+	visibleResponse,
+	type SearchPage,
+	type SearchResponse,
+} from "./search-results";
 
-interface PagefindHit {
-	url: string;
-	title: string;
-	excerpt: string;
-}
-interface PagefindData extends PagefindHit {
-	meta: { title?: string };
-	sub_results?: PagefindHit[];
-}
 interface Pagefind {
 	init(): Promise<void>;
+	destroy(): void;
 	debouncedSearch(
 		query: string,
 		options?: object,
 		ms?: number,
-	): Promise<{ results: { data(): Promise<PagefindData> }[] } | null>;
+	): Promise<{ results: { data(): Promise<SearchPage> }[] } | null>;
 }
 
-let loading: Promise<Pagefind | null> | null = null;
-/** The Pagefind runtime the build wrote to /pagefind/, or null in the dev server. */
-function loadPagefind(): Promise<Pagefind | null> {
-	loading ??= (async () => {
-		try {
-			const path = "/pagefind/pagefind.js";
-			const pagefind = (await import(/* @vite-ignore */ path)) as Pagefind;
+let loading: Promise<Pagefind> | undefined;
+function loadPagefind(): Promise<Pagefind> {
+	const path = "/pagefind/pagefind.js";
+	return (loading ??= import(/* @vite-ignore */ path)
+		.then(async (pagefind: Pagefind) => {
 			await pagefind.init();
 			return pagefind;
-		} catch {
-			return null;
-		}
-	})();
-	return loading;
+		})
+		.catch((error: unknown) => {
+			loading = undefined;
+			throw error;
+		}));
 }
 
-/** "/rules/index.html#calendars" → "/rules#calendars". */
-const route = (url: string) =>
-	url.replace(/\/index\.html|\.html/, "").replace(/\/(?=#|$)/, "") || "/";
+if (import.meta.hot) {
+	import.meta.hot.on("payrule:search-changed", () => {
+		void loading?.then((pagefind) => pagefind.destroy()).catch(() => {});
+		loading = undefined;
+	});
+}
 
 interface Entry {
 	href: string;
@@ -143,6 +143,15 @@ function symbolsFor(q: string): Entry[] {
 const matches = (e: Entry, q: string) =>
 	!q || `${e.title} ${e.hint ?? ""}`.toLowerCase().includes(q);
 
+function localResults(q: string) {
+	return {
+		q,
+		symbols: symbolsFor(q),
+		titles: PAGES.filter((e) => matches(e, q)),
+		links: LINKS.filter((e) => matches(e, q)),
+	};
+}
+
 export function Search({
 	shortcuts = true,
 }: {
@@ -155,10 +164,10 @@ export function Search({
 	useEffect(() => {
 		if (!shortcuts) return;
 		const onKey = (event: KeyboardEvent) => {
+			if (event.key === "Escape" && !open) clearSearchHighlight();
 			if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
 				event.preventDefault();
 				setOpen((o) => !o);
-				void loadPagefind();
 			} else if (event.key === "/" && !open) {
 				const t = event.target as HTMLElement;
 				if (
@@ -180,7 +189,6 @@ export function Search({
 				type="button"
 				className="search-button"
 				onClick={() => setOpen(true)}
-				onPointerEnter={() => void loadPagefind()}
 				aria-label="Search the docs"
 			>
 				<SearchIcon size={14} aria-hidden="true" />
@@ -206,85 +214,125 @@ export function Search({
 
 function Palette({ onClose }: { onClose: () => void }) {
 	const { navigate } = useRouter();
-	const [query, setQuery] = useState("");
-	const [hits, setHits] = useState<{ q: string; items: Entry[] }>({
-		q: "",
-		items: [],
-	});
-	const [available, setAvailable] = useState(true);
-	const q = query.trim().toLowerCase();
+	const [q, setQuery] = useState("");
+	const [selected, setSelected] = useState("");
+	const [hits, setHits] = useState<SearchResponse>({ q: "", pages: [] });
+	const pending = hits.q !== q;
+	const response = visibleResponse(q, hits);
 
-	// Sections whose text mentions the query, from Pagefind, for two letters or more.
+	function updateQuery(value: string) {
+		const term = value.trim().toLowerCase();
+		setQuery(term);
+		if (term.length < 2) setHits({ q: term, pages: [] });
+	}
+
 	useEffect(() => {
-		let stale = false;
+		void loadPagefind().catch(() => {});
+	}, []);
+
+	useEffect(() => {
 		if (q.length < 2) return;
-		void (async () => {
+		let stale = false;
+		async function searchText() {
 			const pagefind = await loadPagefind();
 			if (stale) return;
-			if (!pagefind) return setAvailable(false);
 			const search = await pagefind.debouncedSearch(q, {}, 120);
 			if (stale || !search) return;
-			const data = await Promise.all(
-				search.results.slice(0, 6).map((r) => r.data()),
-			);
-			if (stale) return;
-			const items = data.flatMap((page) => {
-				const title = page.meta.title ?? page.url;
-				const subs = page.sub_results?.length
-					? page.sub_results.slice(0, 2)
-					: [page];
-				return subs.map((sub) => ({
-					href: route(sub.url),
-					title: sub.title && sub.title !== title ? sub.title : title,
-					hint: sub.title && sub.title !== title ? title : undefined,
-					excerptHtml: sub.excerpt,
-					icon: <Hash />,
-				}));
-			});
-			setHits({ q, items: items.slice(0, 8) });
-		})();
+			const pages = await Promise.all(search.results.map((r) => r.data()));
+			if (!stale) setHits({ q, pages });
+		}
+		void searchText().catch(() => {
+			if (!stale) setHits({ q, pages: [], failed: true });
+		});
 		return () => {
 			stale = true;
 		};
 	}, [q]);
 
+	// Show new names immediately. If none match, keep the last batch intact
+	// while the full-text search catches up.
+	const settled = useMemo(() => localResults(hits.q), [hits.q]);
+	const local = useMemo(() => {
+		if (q === settled.q) return settled;
+		const next = localResults(q);
+		if (next.symbols.length || next.titles.length || next.links.length)
+			return next;
+		return response ? settled : next;
+	}, [q, response, settled]);
 	const groups = useMemo(() => {
-		const symbols = symbolsFor(q);
-		const shown = new Set(symbols.map((s) => s.href));
-		const text =
-			hits.q === q && q.length >= 2
-				? hits.items.filter((h) => !shown.has(h.href))
-				: [];
+		const { symbols, titles, links } = local;
+		const sections = response
+			? sectionResults(
+					response.pages,
+					response.q,
+					[...symbols, ...titles].map((entry) => entry.href),
+				)
+			: [];
+		const guides: Entry[] = [];
+		const reference: Entry[] = [];
+		for (const section of sections) {
+			const group =
+				section.href.split("#")[0] === API_PATH ? reference : guides;
+			group.push({ ...section, icon: <Hash /> });
+		}
+		// Keep a guide excerpt in view even when many symbols match.
+		const limit = guides.length ? 3 : symbols.length;
 		return [
-			{ heading: "API", items: symbols },
+			{ heading: "API", items: symbols.slice(0, limit) },
+			{ heading: local.q ? "Pages" : "Docs", items: titles },
+			{ heading: "In the docs", items: guides },
 			{
-				heading: q ? "Pages" : "Docs",
-				items: PAGES.filter((e) => matches(e, q)),
+				heading: symbols.length ? "More API results" : "API reference",
+				items: [...symbols.slice(limit), ...reference],
 			},
-			{ heading: "In the docs", items: text },
-			{ heading: "Links", items: LINKS.filter((e) => matches(e, q)) },
+			{ heading: "Links", items: links },
 		].filter((g) => g.items.length > 0);
-	}, [q, hits]);
+	}, [local, response]);
+
+	// An async update can remove the item cmdk selected on the last keypress.
+	const active = groups.some((g) => g.items.some((e) => e.href === selected))
+		? selected
+		: (groups[0]?.items[0]?.href ?? "");
 
 	const go = useCallback(
 		(entry: Entry) => {
+			if (local.q !== q || (pending && entry.excerptHtml !== undefined)) return;
 			onClose();
 			if (entry.external) window.open(entry.href, "_blank", "noopener");
-			else navigate(entry.href);
+			else
+				navigate(
+					entry.href,
+					q ? { query: q, excerptHtml: entry.excerptHtml } : undefined,
+				);
 		},
-		[navigate, onClose],
+		[local.q, q, pending, navigate, onClose],
 	);
 
 	return (
 		<DialogContent className="search-dialog">
 			<DialogTitle className="sr-only">Search the docs</DialogTitle>
-			<Command shouldFilter={false} loop label="Search the docs">
+			<Command
+				value={active}
+				onValueChange={setSelected}
+				shouldFilter={false}
+				loop
+				label="Search the docs"
+			>
 				<div className="search-field">
-					<SearchIcon size={16} aria-hidden="true" />
+					<span className="search-icon">
+						<SearchIcon size={16} aria-hidden="true" />
+						{pending && (
+							<Command.Loading
+								className="search-progress"
+								label="Searching the docs"
+							>
+								<LoaderCircle size={16} aria-hidden="true" />
+							</Command.Loading>
+						)}
+					</span>
 					<Command.Input
 						autoFocus
-						value={query}
-						onValueChange={setQuery}
+						onValueChange={updateQuery}
 						placeholder="Search pages, sections and the API…"
 						autoCapitalize="none"
 						autoCorrect="off"
@@ -294,10 +342,12 @@ function Palette({ onClose }: { onClose: () => void }) {
 						<Kbd>Esc</Kbd>
 					</KbdGroup>
 				</div>
-				<Command.List className="search-list">
-					<Command.Empty className="search-empty">
-						Nothing found for “{query.trim()}”.
-					</Command.Empty>
+				<Command.List className="search-list" aria-busy={pending}>
+					{response && !response.failed && !groups.length && (
+						<div className="search-empty" aria-live="polite">
+							Nothing found.
+						</div>
+					)}
 					{groups.map((group) => (
 						<Command.Group key={group.heading} heading={group.heading}>
 							{group.items.map((entry) => (
@@ -335,6 +385,11 @@ function Palette({ onClose }: { onClose: () => void }) {
 							))}
 						</Command.Group>
 					))}
+					{response?.failed && (
+						<div className="search-empty" aria-live="polite">
+							Full-text search is unavailable.
+						</div>
+					)}
 				</Command.List>
 				<footer className="search-foot">
 					<span>
@@ -356,11 +411,6 @@ function Palette({ onClose }: { onClose: () => void }) {
 						</KbdGroup>
 						to open
 					</span>
-					{!available && q.length >= 2 && (
-						<span className="search-foot-note">
-							Full-text search comes with the build (pnpm docs:build).
-						</span>
-					)}
 				</footer>
 			</Command>
 		</DialogContent>

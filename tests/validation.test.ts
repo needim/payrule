@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vite-plus/test";
-import { createEngine, PayruleError, type Rule, validateRule } from "../src";
+import {
+	createEngine,
+	PayruleError,
+	type Rule,
+	SERIES_VERSION,
+	validateRule,
+} from "../src";
 
 // Bad input fails loudly, with a message that names the field. A wrong date is a wrong number
 // in someone's budget, so nothing here is silently corrected.
@@ -20,6 +26,21 @@ describe("business calendars", () => {
 				calendars: { default: { weekendDays: [1, 2, 3, 4, 5, 6, 7] } },
 			}),
 		).toThrow(/cannot contain all seven days/);
+	});
+
+	it("checks the original day and 365 more days when rolling", () => {
+		const start = "2024-01-01";
+		const holidays = Array.from({ length: 366 }, (_, i) =>
+			new Date(Date.UTC(2024, 0, i + 1)).toISOString().slice(0, 10),
+		);
+		const read = (count: number) =>
+			createEngine({
+				calendars: { default: { holidays: holidays.slice(0, count) } },
+			})
+				.compile({ start, payment: { roll: "following" } })
+				.occurrence(start);
+		expect(read(365)?.dueDate).toBe("2024-12-31");
+		expect(() => read(366)).toThrow(/No business day within 366 days/);
 	});
 
 	it("give up rolling after a year of non-business days", () => {
@@ -202,5 +223,34 @@ describe("compiling", () => {
 			adapter: { toParts: () => bad(undefined), fromParts: () => "" },
 		});
 		expect(() => empty.compile({ start: "x" })).toThrow(/Invalid start/);
+	});
+});
+
+describe("version", () => {
+	it("is read when it is one this PayRule knows", () => {
+		const series = {
+			version: SERIES_VERSION,
+			start: "2026-01-01",
+			rule: { freq: "monthly" as const },
+		};
+		expect(engine.validate(series)).toEqual([]);
+		expect(
+			engine.compile({ ...series, version: null }).isOriginal("2026-02-01"),
+		).toBe(true);
+	});
+
+	it("is refused, not misread, when it is another", () => {
+		const series = bad({ version: 2, start: "2026-01-01" });
+		const message =
+			"Invalid version: unsupported version 2: this PayRule reads version 1";
+		expect(() => engine.compile(series)).toThrow(message);
+		expect(engine.validate(series)).toEqual([message]);
+		expect(engine.issues(series)).toEqual([
+			{
+				path: "version",
+				code: "version",
+				message: "unsupported version 2: this PayRule reads version 1",
+			},
+		]);
 	});
 });

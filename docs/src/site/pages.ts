@@ -1,5 +1,5 @@
 // The docs pages: every MDX file in docs/content, with the metadata each one exports.
-import type { ComponentType } from "react";
+import { type ComponentType, lazy } from "react";
 import type { MDXComponents } from "mdx/types";
 
 export interface PageMeta {
@@ -17,6 +17,7 @@ export interface Page extends PageMeta {
 	/** "/" for index.mdx, "/rules" for rules.mdx. */
 	path: string;
 	Content: ComponentType<{ components?: MDXComponents }>;
+	load: () => Promise<PageModule>;
 }
 
 interface PageModule {
@@ -24,20 +25,37 @@ interface PageModule {
 	meta: PageMeta;
 }
 
-const modules = import.meta.glob<PageModule>("../../content/*.mdx", {
+// Reuse the same promise for pointer/focus intent, navigation and React.lazy.
+// Even a cached import() can yield until a later frame. A failed hint is retryable.
+export function lazyRoute<M extends { default: ComponentType }>(
+	importModule: () => Promise<M>,
+) {
+	let request: Promise<M> | undefined;
+	const load = () =>
+		(request ??= importModule().catch((error: unknown) => {
+			request = undefined;
+			throw error;
+		}));
+	return { Content: lazy<M["default"]>(load), load };
+}
+
+const metadata = import.meta.glob<PageMeta>("../../content/*.mdx", {
 	eager: true,
+	query: "?meta",
+	import: "meta",
 });
+const modules = import.meta.glob<PageModule>("../../content/*.mdx");
 
 export const SECTIONS: PageMeta["section"][] = ["Start", "Guide", "Reference"];
 
 /** Pages in sidebar order. The API reference and the playground are routes of their own. */
 export const pages: Page[] = Object.entries(modules)
-	.map(([file, module]) => {
+	.map(([file, load]) => {
 		const slug = file.replace(/^.*\/(.+)\.mdx$/, "$1");
 		return {
-			...module.meta,
+			...metadata[file],
 			path: slug === "index" ? "/" : `/${slug}`,
-			Content: module.default,
+			...lazyRoute(load),
 		};
 	})
 	.sort(
