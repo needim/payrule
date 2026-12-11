@@ -1523,6 +1523,12 @@ button.code-copy {
 
 .search-list [cmdk-group-heading] {
 	padding: 10px 10px 6px;
+@media (any-pointer: coarse) {
+	.search-field input {
+		font-size: 16px;
+	}
+}
+
 	color: var(--fainter);
 	font: 400 11px / 1 var(--font-mono);
 	letter-spacing: 0.04em;

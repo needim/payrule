@@ -889,6 +889,18 @@ html.playground-page :is(input, textarea, select) {
 	font-variant-numeric: tabular-nums;
 }
 
+@media (any-pointer: coarse) {
+	html.playground-page
+		input:is(
+			[data-slot="input"],
+			[data-slot="number-input-control"],
+			[data-slot="date-picker-input"]
+		) {
+		/* iOS zooms when a smaller editable field takes focus. */
+		font-size: 16px;
+	}
+}
+
 [data-slot="number-input-control"] {
 	width: 3.5rem;
 	text-align: center;
