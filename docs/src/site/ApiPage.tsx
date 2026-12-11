@@ -2,21 +2,11 @@
 // (scripts/api-model.ts), grouped by the file that declares it.
 import entries, { popups } from "virtual:payrule-api";
 import { Fragment, type ReactNode } from "react";
+import { popupHandler } from "./CodeBlock";
 import { Layout } from "./Layout";
 import { apiPage } from "./pages";
 
-// Fill a hover before twoslash.ts reads it for positioning and links. A tap
-// or keyboard-generated click can be the first interaction with a name.
-function preparePopup({ target }: { target: EventTarget }) {
-	if (!(target instanceof Element)) return;
-	const name = target.closest<HTMLElement>("[data-api-popup]");
-	if (!name) return;
-	const html = popups[Number(name.dataset.apiPopup)];
-	if (html) {
-		name.insertAdjacentHTML("afterbegin", html);
-		delete name.dataset.apiPopup;
-	}
-}
+const preparePopup = popupHandler(popups);
 
 /** Code highlighted at build time by Shiki, from the library's own source. */
 function Code({ html }: { html: string }) {
@@ -105,7 +95,9 @@ export default function ApiPage() {
 							<article key={entry.name} className="api-entry">
 								<h3 id={entry.name}>
 									<code>{entry.name}</code>
-									<span className="api-kind">{entry.kind}</span>
+									<span className="api-kind" data-pagefind-ignore>
+										{entry.kind}
+									</span>
 								</h3>
 								<Code html={entry.html} />
 								<Doc text={entry.doc} />

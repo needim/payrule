@@ -3,7 +3,6 @@
 import type { MDXComponents } from "mdx/types";
 import {
 	type ComponentProps,
-	lazy,
 	type ReactNode,
 	Suspense,
 	useEffect,
@@ -17,17 +16,22 @@ import type { Mark } from "../marks";
 import { Layout } from "./Layout";
 import { Output } from "./Output";
 import { TryIt } from "./TryIt";
-import { API_PATH, pages, PLAYGROUND_PATH } from "./pages";
+import { API_PATH, lazyRoute, pages, PLAYGROUND_PATH } from "./pages";
 import { RouterProvider, useRouter } from "./router";
 
-const ApiPage = lazy(() => import("./ApiPage"));
+const api = lazyRoute(() => import("./ApiPage"));
 
 // The playground is its own chunk: docs pages load it once they've settled, in the
 // background, so opening it is instant rather than a wait on a blank window.
-const loadPlayground = () => import("../App");
-const Playground = lazy(async () => ({
-	default: (await loadPlayground()).App,
+const playground = lazyRoute(async () => ({
+	default: (await import("../App")).App,
 }));
+
+function loadRoute(path: string) {
+	if (path === API_PATH) return api.load();
+	if (path === PLAYGROUND_PATH) return playground.load();
+	return pages.find((page) => page.path === path)?.load();
+}
 
 /**
  * A word in the text in its mark's colour (src/marks.ts): `<Term mark="moved">late</Term>`. The
@@ -116,11 +120,11 @@ function Route() {
 		if (path === PLAYGROUND_PATH) return;
 		const idle =
 			window.requestIdleCallback ?? ((f: () => void) => setTimeout(f, 2000));
-		idle(() => void loadPlayground());
+		idle(() => void playground.load().catch(() => {}));
 	}, [path]);
 
-	if (path === PLAYGROUND_PATH) return <Playground />;
-	if (path === API_PATH) return <ApiPage />;
+	if (path === PLAYGROUND_PATH) return <playground.Content />;
+	if (path === API_PATH) return <api.Content />;
 	const page = pages.find((p) => p.path === path);
 	if (!page)
 		return (
@@ -149,7 +153,7 @@ function Route() {
 
 export function Root({ path }: { path: string }) {
 	return (
-		<RouterProvider initialPath={path}>
+		<RouterProvider initialPath={path} load={loadRoute}>
 			{/* One boundary around every route: navigations are transitions, and a transition
 			    keeps a boundary's shown content (the page you're leaving) on screen while the
 			    next one loads. A boundary of the playground's own would be new, and show its

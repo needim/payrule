@@ -4,7 +4,6 @@
  * every route as HTML, a 404 page, llms.txt and llms-full.txt for agents, and the Pagefind
  * search index. The result in dist/ is a static site: any host that serves files works.
  */
-import { execFileSync } from "node:child_process";
 import {
 	existsSync,
 	mkdirSync,
@@ -15,6 +14,7 @@ import {
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { readApi } from "./api-model.ts";
+import { searchFiles } from "./search-index.ts";
 
 const docs = resolve(import.meta.dirname, "..");
 const dist = join(docs, "dist");
@@ -68,11 +68,14 @@ const meta = (page: string, key: string, content: string) =>
 		`$1${escape(content)}$2`,
 	);
 
+const articles = new Map<string, string>();
+
 async function write(path: string, file: string) {
 	const { html, title, description } = await server.render(path);
 	if (path !== "/playground" && !html.includes("<h1"))
 		throw new Error(`Missing prerendered content for ${path}`);
 	const notFound = path === "/404";
+	if (html && !notFound) articles.set(path, html);
 	let page = template
 		.replace("</head>", `${routePreload(path)}\n\t</head>`)
 		.replace("<!--app-html-->", html)
@@ -288,15 +291,12 @@ writeFileSync(
 
 // --- Search. ------------------------------------------------------------------------------
 
-// Twoslash popups hold every hovered name's type and docs: indexed, they'd make the text of
-// every page with a code block match every API term.
-execFileSync(
-	join(docs, "node_modules/.bin/pagefind"),
-	["--site", dist, "--exclude-selectors", ".twoslash-popup-container"],
-	{
-		stdio: "inherit",
-	},
-);
+for (const [file, content] of await searchFiles(articles)) {
+	const target = join(dist, "pagefind", file);
+	mkdirSync(dirname(target), { recursive: true });
+	writeFileSync(target, content);
+}
+console.log(`Indexed ${articles.size} pages for search.`);
 console.log(
 	`Prerendered ${server.routes().length} pages, 404.html and llms.txt.`,
 );

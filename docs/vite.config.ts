@@ -10,7 +10,8 @@ import {
 	type ShikiTransformer,
 } from "shiki";
 import { defineConfig, type Plugin } from "vite-plus";
-import { apiHighlight } from "./scripts/api-highlight.ts";
+import { searchFiles } from "./scripts/search-index.ts";
+import { codeHighlight, docsHighlight } from "./scripts/highlight.ts";
 import { readApi, type HighlightedEntry } from "./scripts/api-model.ts";
 
 const repo = new URL("..", import.meta.url).pathname.replace(/\/$/, "");
@@ -246,7 +247,7 @@ function api(): Plugin {
 				langs: ["ts"],
 			});
 			const api = readApi(new URL("..", import.meta.url).pathname);
-			const { transformer, popups } = apiHighlight();
+			const { transformer, popups } = codeHighlight();
 			// Every export in scope, above the cut: names in a signature, a member or an
 			// example resolve to the library's own declarations, with their docs on hover.
 			const imports = `import { ${api.map((e) => e.name).join(", ")} } from "payrule";`;
@@ -321,6 +322,53 @@ function api(): Plugin {
 	};
 }
 
+// Serve Pagefind from the current sources, even before the first production build.
+function devSearch(): Plugin {
+	let files: ReturnType<typeof searchFiles> | undefined;
+	return {
+		name: "payrule-dev-search",
+		configureServer(server) {
+			async function build() {
+				const site = (await server.ssrLoadModule(
+					"/src/entry-server.tsx",
+				)) as typeof import("./src/entry-server.tsx");
+				const articles = new Map<string, string>();
+				for (const path of site.routes()) {
+					const { html } = await site.render(path);
+					if (html) articles.set(path, html);
+				}
+				return searchFiles(articles);
+			}
+			server.middlewares.use("/pagefind", async (req, res, next) => {
+				const file = req.url?.slice(1).split("?")[0] ?? "";
+				try {
+					const index = await (files ??= build());
+					const content = index.get(file);
+					if (!content) return next();
+					res.setHeader("Cache-Control", "no-store");
+					res.setHeader(
+						"Content-Type",
+						file.endsWith(".js")
+							? "text/javascript"
+							: file.endsWith(".json")
+								? "application/json"
+								: "application/octet-stream",
+					);
+					res.end(content);
+				} catch (error) {
+					files = undefined;
+					next(error);
+				}
+			});
+		},
+		handleHotUpdate({ file, server }) {
+			if (!files || !/\.(?:mdx|tsx?)$/.test(file)) return;
+			files = undefined;
+			server.ws.send({ type: "custom", event: "payrule:search-changed" });
+		},
+	};
+}
+
 /**
  * `vite preview` as Cloudflare serves the build: /rules gets dist/rules/index.html, an unknown path 404.html (Vite's
  * SPA fallback would answer with the home page, which then fails to hydrate as /rules).
@@ -347,7 +395,13 @@ export default defineConfig({
 	root: import.meta.dirname,
 	base: "/",
 	// The T3 Code "Docs" script previews this exact port.
-	server: { port: 5173, strictPort: true },
+	server: {
+		port: 5173,
+		strictPort: true,
+		// Compile Twoslash on the dev server ahead of the first navigation.
+		// The browser still only downloads the routes the reader opens.
+		warmup: { clientFiles: ["./content/*.mdx", "./src/site/ApiPage.tsx"] },
+	},
 	plugins: [
 		// The rail and search need every title. Keep the highlighted MDX bodies
 		// out of their imports, including in development.
@@ -378,6 +432,7 @@ export default defineConfig({
 								// compiles fails the build.
 								twoslash(true),
 								wrapLines,
+								docsHighlight,
 							],
 						},
 					],
@@ -385,6 +440,7 @@ export default defineConfig({
 			}),
 		},
 		api(),
+		devSearch(),
 		prerenderedPages(),
 	],
 	build: {

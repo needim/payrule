@@ -37,8 +37,8 @@ const markOf = (i: number) =>
  */
 export function RowsVsRule() {
 	return (
-		<figure className="rvr" data-pagefind-ignore>
-			<div className="rvr-axis" aria-hidden="true">
+		<figure className="rvr">
+			<div className="rvr-axis" aria-hidden="true" data-pagefind-ignore>
 				{MONTHS.map((m) => (
 					<span key={m} className="rvr-month">
 						{m}
@@ -54,7 +54,7 @@ export function RowsVsRule() {
 					Stored as rows
 					<span className="rvr-count">12 rows, more every month</span>
 				</p>
-				<ol className="rvr-track">
+				<ol className="rvr-track" data-pagefind-ignore>
 					{MONTHS.map((m, i) => (
 						<li
 							key={m}
@@ -82,7 +82,7 @@ export function RowsVsRule() {
 					Stored with PayRule
 					<span className="rvr-count">4 records, for any range</span>
 				</p>
-				<div className="rvr-track rvr-rule">
+				<div className="rvr-track rvr-rule" data-pagefind-ignore>
 					<span
 						className="rvr-segment is-rule"
 						style={{ gridColumn: "1 / 14" }}
@@ -111,7 +111,7 @@ export function RowsVsRule() {
 						<span>from Apr: 1,100</span>
 					</span>
 				</div>
-				<ol className="rvr-track rvr-computed">
+				<ol className="rvr-track rvr-computed" data-pagefind-ignore>
 					{MONTHS.map((m, i) => (
 						<li
 							key={m}
@@ -162,7 +162,7 @@ const written = (us: number) => (us >= 1000 ? `~${us / 1000} ms` : `~${us} µs`)
 export function Timings() {
 	const top = Math.log10(Math.max(...TIMINGS.map((t) => t.us)));
 	return (
-		<figure className="timings" data-pagefind-ignore>
+		<figure className="timings">
 			<ol>
 				{TIMINGS.map((t) => (
 					<li key={t.label}>
@@ -237,7 +237,7 @@ export function SyncChecklist() {
 		},
 	];
 	return (
-		<ul className="sync-checklist" data-pagefind-ignore>
+		<ul className="sync-checklist">
 			{items.map(({ icon: Icon, title, body, match }) => (
 				<li key={title} data-mark={match ? "moved" : "paid"}>
 					<span className="sync-icon" aria-hidden="true">
@@ -246,7 +246,7 @@ export function SyncChecklist() {
 					<div>
 						<p className="sync-title">
 							{title}
-							<span className="sync-status">
+							<span className="sync-status" data-pagefind-ignore>
 								{match ? "must match" : "can differ"}
 							</span>
 						</p>
@@ -267,8 +267,8 @@ export function SyncChecklist() {
 export function OrphanedEdit() {
 	const months = ["Mar", "Apr", "May", "Jun"];
 	return (
-		<figure className="orphan" data-pagefind-ignore>
-			<div className="orphan-grid">
+		<figure className="orphan">
+			<div className="orphan-grid" data-pagefind-ignore>
 				<span className="orphan-label">before · the 15th</span>
 				{months.map((m) => (
 					<span key={m} className="orphan-cell">

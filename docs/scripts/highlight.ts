@@ -15,7 +15,7 @@ const colors = new Map([
 	["color:var(--shiki-token-punctuation)", "sh-punctuation"],
 ]);
 
-export function apiHighlight() {
+export function codeHighlight() {
 	const popups = new Map<string, number>();
 	function compact(node: Element) {
 		node.children = node.children.flatMap((child) => {
@@ -53,8 +53,23 @@ export function apiHighlight() {
 		node.children.shift();
 	}
 	const transformer: ShikiTransformer = {
-		name: "payrule:api-highlight",
+		name: "payrule:highlight",
 		code: compact,
 	};
-	return { transformer, popups };
+	return { transformer, popups, compact };
 }
+
+// MDX normally turns every token, including all the hidden type annotations,
+// into a React element. Keep the highlighted code as static, escaped Shiki HTML.
+// Each block carries only its own popup table, consumed by CodeBlock.
+export const docsHighlight: ShikiTransformer = {
+	name: "payrule:docs-highlight",
+	pre(node) {
+		const { compact, popups } = codeHighlight();
+		compact(node);
+		node.properties["data-highlighted"] = hastToHtml(node.children);
+		if (popups.size)
+			node.properties["data-popups"] = JSON.stringify([...popups.keys()]);
+		node.children = [];
+	},
+};

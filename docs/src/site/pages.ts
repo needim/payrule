@@ -17,11 +17,26 @@ export interface Page extends PageMeta {
 	/** "/" for index.mdx, "/rules" for rules.mdx. */
 	path: string;
 	Content: ComponentType<{ components?: MDXComponents }>;
+	load: () => Promise<PageModule>;
 }
 
 interface PageModule {
 	default: Page["Content"];
 	meta: PageMeta;
+}
+
+// Reuse the same promise for pointer/focus intent, navigation and React.lazy.
+// Even a cached import() can yield until a later frame. A failed hint is retryable.
+export function lazyRoute<M extends { default: ComponentType }>(
+	importModule: () => Promise<M>,
+) {
+	let request: Promise<M> | undefined;
+	const load = () =>
+		(request ??= importModule().catch((error: unknown) => {
+			request = undefined;
+			throw error;
+		}));
+	return { Content: lazy<M["default"]>(load), load };
 }
 
 const metadata = import.meta.glob<PageMeta>("../../content/*.mdx", {
@@ -40,7 +55,7 @@ export const pages: Page[] = Object.entries(modules)
 		return {
 			...metadata[file],
 			path: slug === "index" ? "/" : `/${slug}`,
-			Content: lazy(load),
+			...lazyRoute(load),
 		};
 	})
 	.sort(

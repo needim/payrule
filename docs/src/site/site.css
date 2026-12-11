@@ -34,8 +34,10 @@
 
 /* --- Page transitions --------------------------------------------------------------------- */
 
-/* router.tsx moves between pages in a view transition: the content crossfades in 160ms while
-   the rail, named on its own, stays exactly where it is. Reduced motion skips it (router.tsx). */
+/* The content crossfades while the separately named rail stays put. Match the groups
+   to the fade or they keep running for 250ms. Reduced motion skips both (router.tsx). */
+::view-transition-group(root),
+::view-transition-group(site-rail),
 ::view-transition-old(root),
 ::view-transition-new(root) {
 	animation-duration: 160ms;
@@ -662,6 +664,30 @@ button.menu-button {
 	letter-spacing: -0.014em;
 	line-height: 1.69;
 	tab-size: 2;
+}
+
+/* Shiki colours shared by the signatures, examples and their hover popups. */
+.shiki .twoslash-popup-code,
+.shiki .twoslash-popup-example > .line {
+	color: var(--shiki-foreground);
+}
+.shiki .sh-constant {
+	color: var(--shiki-token-constant);
+}
+.shiki .sh-string {
+	color: var(--shiki-token-string-expression);
+}
+.shiki .sh-comment {
+	color: var(--shiki-token-comment);
+}
+.shiki .sh-keyword {
+	color: var(--shiki-token-keyword);
+}
+.shiki .sh-function {
+	color: var(--shiki-token-function);
+}
+.shiki .sh-punctuation {
+	color: var(--shiki-token-punctuation);
 }
 
 /* Each line a block (the wrapLines transformer): a long line wraps under its own indent. */
@@ -1337,30 +1363,6 @@ button.code-copy {
 
 /* --- API reference ------------------------------------------------------------------------ */
 
-/* Shiki colours shared by the signatures, examples and their hover popups. */
-.api-entry .twoslash-popup-code,
-.api-entry .twoslash-popup-example > .line {
-	color: var(--shiki-foreground);
-}
-.api-entry .sh-constant {
-	color: var(--shiki-token-constant);
-}
-.api-entry .sh-string {
-	color: var(--shiki-token-string-expression);
-}
-.api-entry .sh-comment {
-	color: var(--shiki-token-comment);
-}
-.api-entry .sh-keyword {
-	color: var(--shiki-token-keyword);
-}
-.api-entry .sh-function {
-	color: var(--shiki-token-function);
-}
-.api-entry .sh-punctuation {
-	color: var(--shiki-token-punctuation);
-}
-
 .api-entry {
 	margin-bottom: 36px;
 }
@@ -1502,8 +1504,12 @@ button.code-copy {
 
 /* --- Search (cmdk) ---------------------------------------------------------------------- */
 
-/* Up in the window, not centred: the list grows downward as results arrive. ui-sdk centres
-   the box with inset: 0 and margin: auto, so only the top moves. */
+::highlight(payrule-search) {
+	background-color: var(--primary);
+	color: var(--primary-foreground);
+}
+
+/* Keep the field and footer in place while local and full-text results arrive. */
 .search-dialog {
 	top: 14vh !important;
 	bottom: auto !important;
@@ -1534,6 +1540,43 @@ button.code-copy {
 	color: var(--faint);
 }
 
+.search-icon {
+	display: grid;
+	flex: none;
+}
+
+.search-icon > * {
+	grid-area: 1 / 1;
+}
+
+/* Keep the magnifier for searches that finish within Pagefind's debounce. */
+.search-progress {
+	background: var(--panel);
+	animation: search-wait 0s 200ms backwards;
+}
+
+@keyframes search-wait {
+	from {
+		opacity: 0;
+	}
+}
+
+.search-progress svg {
+	display: block;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+	.search-progress svg {
+		animation: search-spin 800ms linear infinite;
+	}
+}
+
+@keyframes search-spin {
+	to {
+		transform: rotate(1turn);
+	}
+}
+
 .search-field input {
 	flex: 1;
 	min-width: 0;
@@ -1558,7 +1601,8 @@ button.code-copy {
 }
 
 .search-list {
-	max-height: min(60vh, 440px);
+	height: min(60dvh, 440px);
+	scrollbar-gutter: stable;
 	padding: 6px;
 	overflow-y: auto;
 	overscroll-behavior: contain;
@@ -1691,10 +1735,6 @@ button.code-copy {
 	display: inline-flex;
 	align-items: center;
 	gap: 4px;
-}
-
-.search-foot-note {
-	margin-left: auto;
 }
 
 /* --- Footer ------------------------------------------------------------------------------ */

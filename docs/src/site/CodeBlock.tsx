@@ -1,17 +1,25 @@
 // A highlighted code block from MDX (`pre` in the components map), with a copy button. The
 // copied text is the code alone: Twoslash popups inside it are left out.
 import { Check, Copy } from "lucide-react";
-import {
-	type ComponentProps,
-	createContext,
-	useContext,
-	useRef,
-	useState,
-} from "react";
+import { type ComponentProps, useRef, useState } from "react";
 
-// A Twoslash popup with a multi-line type holds a <pre> of its own; MDX maps that one here
-// too, and it stays a plain <pre>.
-const Nested = createContext(false);
+// Fill a hover before twoslash.ts reads it for positioning and links. A tap
+// or keyboard-generated click can be the first interaction with a name.
+export function popupHandler(popups: readonly string[] | string) {
+	return ({ target }: { target: EventTarget }) => {
+		if (!(target instanceof Element)) return;
+		const name = target.closest<HTMLElement>("[data-api-popup]");
+		if (!name) return;
+		// MDX passes the block's table as a string. Leave it packed until
+		// someone actually looks up a type in this block.
+		if (typeof popups === "string") popups = JSON.parse(popups);
+		const html = popups[Number(name.dataset.apiPopup)];
+		if (html) {
+			name.insertAdjacentHTML("afterbegin", html);
+			delete name.dataset.apiPopup;
+		}
+	};
+}
 
 function codeText(pre: HTMLPreElement): string {
 	const copy = pre.cloneNode(true) as HTMLPreElement;
@@ -24,20 +32,30 @@ function codeText(pre: HTMLPreElement): string {
 		: (copy.textContent ?? "");
 }
 
-export function CodeBlock(props: ComponentProps<"pre">) {
-	const nested = useContext(Nested);
-	if (nested) return <pre {...props} />;
-	return <TopCodeBlock {...props} />;
+interface CodeProps extends ComponentProps<"pre"> {
+	"data-highlighted"?: string;
+	"data-popups"?: string;
 }
 
-function TopCodeBlock(props: ComponentProps<"pre">) {
+export function CodeBlock({
+	"data-highlighted": html,
+	"data-popups": popups,
+	...props
+}: CodeProps) {
+	const preparePopup = popups ? popupHandler(popups) : undefined;
 	const pre = useRef<HTMLPreElement>(null);
 	const [copied, setCopied] = useState(false);
 	return (
 		<div className="code">
-			<Nested.Provider value>
-				<pre ref={pre} {...props} />
-			</Nested.Provider>
+			<pre
+				ref={pre}
+				{...props}
+				onPointerOverCapture={preparePopup}
+				onClickCapture={preparePopup}
+				dangerouslySetInnerHTML={
+					html === undefined ? undefined : { __html: html }
+				}
+			/>
 			<button
 				type="button"
 				className="code-copy"

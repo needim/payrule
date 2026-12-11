@@ -45,6 +45,10 @@ The skill follows ui-sdk's latest release; the installed docs match the pinned v
 
 Keep each page’s `export const meta = { … };` block at the top of the MDX file with the closing `};` on its own line. The rail and search import that block via `?meta`. The page body and full API reference load by route. `docs/scripts/prerender.ts` waits for each route and adds its browser module from the Vite manifest. If a route changes, check the generated HTML, its module preload and links to headings, including a direct visit to `/api#Rule.freq`.
 
+The router shares each import between hover, keyboard focus, navigation and React. Load the route before starting the view transition so the current page stays interactive during the download. Check first visits and repeat visits separately. `docs/scripts/highlight.ts` renders highlighted code as static HTML and keeps popup text in a separate table. When changing code blocks, check copying and opening a type link on the first tap.
+
+Search uses the same Pagefind index in development and in the static build. `docs/scripts/search-index.ts` takes the rendered articles. Vite serves the index from memory on demand and invalidates it after edits. Keep explanatory text searchable and use `data-pagefind-ignore` on repeated rows or controls. Check a body-only phrase such as `fifth Friday`, an API name and a link to a home section from another page.
+
 ## Release corpus
 
 - Keep historical inputs and names in `scripts/release/corpus.json`. Add a named case for a new guarantee. The `story` field on a corpus case matches the playground scenario’s `id` and connects it to the replay in `docs/src/scenarios.test.ts`. When a story changes its dates intentionally, keep the former case and move the ID to a new one.
