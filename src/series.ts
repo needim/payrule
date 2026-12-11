@@ -103,7 +103,7 @@ export interface Occurrence<D = string, P = Record<string, unknown>> {
 	/** When it is due, after the payment policy. */
 	dueDate: D;
 	/**
-	 * Merged patches of the changes and the exception that apply, if any. Read it, don't write
+	 * Merged patches of the changes and the exception that apply. Empty patches contribute no fields. Read it, don't write
 	 * to it: it is frozen, and can be shared between occurrences.
 	 */
 	patch: P | undefined;
@@ -291,6 +291,19 @@ export function mergePatch<P>(
 	return result as P;
 }
 
+/** Only a patch with at least one defined field contributes data to an occurrence. */
+function compiledPatch<P>(
+	previous: P | undefined,
+	patch: P | null | undefined,
+): P | undefined {
+	if (
+		patch == null ||
+		!Object.values(patch).some((value) => value !== undefined)
+	)
+		return previous;
+	return Object.freeze(mergePatch(previous, frozenCopy(patch))) as P;
+}
+
 /**
  * An endless walk gives up on a rule after this long without a date, times its interval: 400
  * years, the cycle of the Gregorian calendar, in days. A rule's dates repeat within that many
@@ -462,8 +475,7 @@ export function compileSeries<D, P>(
 			policy = { ...change.payment };
 		}
 		checkPatch(change.patch, `${field}.patch`);
-		if (change.patch != null)
-			patch = Object.freeze(mergePatch(patch, frozenCopy(change.patch))) as P;
+		patch = compiledPatch(patch, change.patch);
 		push(from, `${field}.rule`);
 	}
 
@@ -593,12 +605,7 @@ export function compileSeries<D, P>(
 					exception.dueDate != null
 						? read(exception.dueDate, `${field}.dueDate`)
 						: (earlier?.dueDate ?? null),
-				patch:
-					exception.patch != null
-						? (Object.freeze(
-								mergePatch(earlier?.patch, frozenCopy(exception.patch)),
-							) as P)
-						: earlier?.patch,
+				patch: compiledPatch(earlier?.patch, exception.patch),
 			});
 		},
 	);

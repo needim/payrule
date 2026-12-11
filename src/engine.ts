@@ -265,6 +265,10 @@ export interface Engine<D> {
 	 * meet at all. Where both changed the same field differently, the result takes `mine` (or
 	 * `theirs`, with `prefer: "theirs"`) and the field is listed in `conflicts`.
 	 *
+	 * Patch comparisons support scalar data, arrays, plain records, Date, Temporal.PlainDate
+	 * and Maps of supported keys and values. Other class instances, symbols and functions
+	 * raise a PayruleError when compared. The same comparison is used by diff and deferral.
+	 *
 	 * A `null` and a missing field are the same here, except where `null` is a value (a
 	 * change's `rule` and `payment`). Several records stored for one date are read as one, as
 	 * `compile` reads them.
@@ -425,7 +429,7 @@ const DATE_FIELDS = new Set([
  * `100n`, `100`, `"100"` and `{ bigint: "100" }` are four values; a string is quoted, so no
  * string reads as anything else. A field set to `undefined` is no field, as in a patch.
  */
-function canonical(value: unknown): string {
+function canonical(value: unknown, ancestors = new Set<object>()): string {
 	if (value === undefined) return "u";
 	if (value === null) return "n";
 	switch (typeof value) {
@@ -435,17 +439,40 @@ function canonical(value: unknown): string {
 			return `i${value.toString()}`;
 		case "object":
 			break;
+		case "function":
+		case "symbol":
+			throw new PayruleError(`Cannot compare a ${typeof value} patch value`);
 		default:
 			// Numbers (with -0 and NaN as themselves) and booleans.
 			return `${typeof value}${Object.is(value, -0) ? "-0" : String(value as number | boolean)}`;
 	}
 	if (value instanceof Date) return `t${value.getTime()}`;
-	if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
-	const fields = Object.entries(value)
-		.filter(([, inner]) => inner !== undefined)
-		.sort(([a], [b]) => (a < b ? -1 : 1))
-		.map(([key, inner]) => `${JSON.stringify(key)}:${canonical(inner)}`);
-	return `{${fields.join(",")}}`;
+	const tag = Object.prototype.toString.call(value);
+	if (tag === "[object Temporal.PlainDate]")
+		return `p${(value as { toJSON(): string }).toJSON()}`;
+	if (ancestors.has(value))
+		throw new PayruleError("Cannot compare a cyclic patch value");
+	ancestors.add(value);
+	const inner = (v: unknown) => canonical(v, ancestors);
+	let result: string;
+	if (Array.isArray(value)) result = `[${Array.from(value, inner).join(",")}]`;
+	else if (value instanceof Map) {
+		const entries = Array.from(value, ([k, v]) =>
+			JSON.stringify([inner(k), inner(v)]),
+		);
+		result = `m[${entries.sort().join(",")}]`;
+	} else {
+		const proto: unknown = Object.getPrototypeOf(value);
+		if (proto !== null && proto !== Object.prototype)
+			throw new PayruleError(`Cannot compare a patch value of type ${tag}`);
+		const fields = Object.entries(value)
+			.filter(([, v]) => v !== undefined)
+			.sort(([a], [b]) => (a < b ? -1 : 1))
+			.map(([key, v]) => `${JSON.stringify(key)}:${inner(v)}`);
+		result = `{${fields.join(",")}}`;
+	}
+	ancestors.delete(value);
+	return result;
 }
 
 const isCompiled = <D, P>(

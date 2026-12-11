@@ -340,3 +340,5 @@ The usual choices:
 - **Ask the user.** Payment states like "paid" usually deserve the question.
 
 The [playground](/playground) lists such exceptions under the stored data, each with the date the rule now gives in its place.
+
+Patch comparisons in `diff`, `merge` and `deferOccurrence` use the contents of acyclic arrays, plain records, dates (including `Temporal.PlainDate`) and Maps. Map insertion order does not affect equality. Other class instances, functions and symbols raise a comparison error. A patch with no defined fields contributes no occurrence data.
