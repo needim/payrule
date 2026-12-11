@@ -75,7 +75,11 @@ jobs:
         run: |
           pnpm exec cf previews deploy ./dist --preview-name "pr-$NUMBER" | tee preview.json
           url=$(jq -r '[.preview_urls, .deployment_urls] | flatten | map(strings) | first // empty' preview.json)
-          test -n "$url"
+          # No address until the Worker's preview URLs are on: cloudflare.config.ts turns them
+          # on, and that setting is applied by a deploy from main, not by a Preview.
+          if [ -z "$url" ]; then
+            echo "::warning::The Preview was deployed but has no address: preview URLs are off for this Worker."
+          fi
           echo "url=$url" >> "$GITHUB_OUTPUT"
         env:
           NUMBER: ${{ github.event.pull_request.number }}
