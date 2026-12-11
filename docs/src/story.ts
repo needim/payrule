@@ -116,8 +116,8 @@ export function applyOp(
 		}
 		case "editOnly":
 			return editOnly(state, op.date, op.patch, op.moveTo);
-		case "editFollowing":
-			return addChange(state, {
+		case "editFollowing": {
+			const next = addChange(state, {
 				from: op.date,
 				patch: Object.keys(op.patch).length ? op.patch : undefined,
 				shift:
@@ -125,6 +125,23 @@ export function applyOp(
 						? undefined
 						: shiftAt(state.series, op.date) + op.days,
 			});
+			// The occurrence the edit starts from takes it too: what its own edit set for the
+			// same fields (an amount, a move) would hide the new values on it.
+			const keys = Object.keys(op.patch);
+			if (!next.series.exceptions?.some((e) => e.date === op.date)) return next;
+			return {
+				...next,
+				series: engine.editOccurrence(
+					next.series,
+					op.date,
+					{
+						...(keys.length ? { unset: keys as never } : {}),
+						...(op.days === undefined ? {} : { moveTo: null }),
+					},
+					{ allowOrphan: true },
+				),
+			};
+		}
 		case "editAll":
 			return editAll(state, op.patch, op.overwrite);
 		case "deleteOnly":

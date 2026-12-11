@@ -393,7 +393,9 @@ export function forecast(
 		today,
 	)) {
 		const month = row.occurrence.dueDate.slice(0, 7);
-		byMonth.set(month, [...(byMonth.get(month) ?? []), row]);
+		const rows = byMonth.get(month);
+		if (rows) rows.push(row);
+		else byMonth.set(month, [row]);
 	}
 	let running = 0;
 	return Array.from({ length: months }, (_, i) => {
@@ -588,8 +590,13 @@ export function updateEntry(
 		// The payment's own amount (one paid differently) stays unless the form changes it.
 		const changed = draft.amount !== amountOn(engine, entry, from);
 		if (exceptionOf(entry, from)) {
+			// A new date is the date: an earlier move of the payment doesn't follow it there.
 			if (draft.start !== from)
-				series = engine.moveException(series, from, draft.start);
+				series = engine.editOccurrence(
+					engine.moveException(series, from, draft.start),
+					draft.start,
+					{ moveTo: null },
+				);
 			if (changed)
 				series = engine.editOccurrence(series, draft.start, {
 					unset: ["amount"],

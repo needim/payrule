@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { createEngine } from "../../src";
 import { exportCode, exportICS, exportInput } from "./export";
 import { editFollowing, type PlaygroundState, removeEntry } from "./model";
+import { applyOp, type Op } from "./story";
 import { buildRows } from "./support";
 
 const engine = createEngine();
@@ -74,4 +75,62 @@ describe("playground ledger", () => {
 			]);
 		},
 	);
+});
+
+describe("third review", () => {
+	const apply = (state: PlaygroundState, ...ops: Op[]) =>
+		ops.reduce((s, op) => applyOp(s, op, engine), state);
+
+	it("applies 'this and following' to the occurrence it starts from", () => {
+		const state = apply(
+			entry,
+			{
+				type: "editOnly",
+				date: start,
+				patch: { amount: 150 },
+				moveTo: "2026-01-07",
+			},
+			{ type: "editFollowing", date: start, patch: { amount: 200 }, days: 8 },
+		);
+		const compiled = engine.compile(state.series);
+		expect(compiled.occurrence(start)).toMatchObject({
+			date: "2026-01-09",
+			patch: { amount: 200 },
+		});
+		expect(compiled.occurrence("2026-02-01")).toMatchObject({
+			date: "2026-02-09",
+			patch: { amount: 200 },
+		});
+	});
+
+	it("shows a cancelled payment where and as it was", () => {
+		const state = apply(
+			entry,
+			{
+				type: "editOnly",
+				date: start,
+				patch: { amount: 150 },
+				moveTo: "2026-01-07",
+			},
+			{ type: "deleteOnly", date: start },
+		);
+		const [row] = buildRows(state, engine.compile(state.series), 3).rows;
+		expect(row?.cancelled).toBe(true);
+		expect(row?.occurrence?.date).toBe("2026-01-07");
+		expect(row?.data.amount).toBe(150);
+	});
+
+	it("exports every holiday of the calendar, and a deleted entry without payments", () => {
+		const calendar = {
+			weekendDays: [6, 7],
+			holidays: ["2026-12-25", "2026-01-01"],
+		};
+		const code = exportCode(exportInput(engine, entry, "t", calendar, 1));
+		expect(code).toContain('"2026-12-25"');
+		const removed = exportInput(engine, removeEntry(entry), "t", calendar, 2);
+		expect(removed.occurrences).toEqual([]);
+		expect(engine.compile(removed.series).between(start, "2027-12-31")).toEqual(
+			[],
+		);
+	});
 });

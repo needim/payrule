@@ -67,21 +67,15 @@ const addDays = (iso: string, days: number) => {
 	return date.toISOString().slice(0, 10);
 };
 
-/** The range, and the holidays that can matter in it: up to the last due date, which can pass `to`. */
-const range = (input: ExportInput) => {
-	const lastDue = input.occurrences.reduce(
-		(max, o) => (o.dueDate > max ? o.dueDate : max),
-		input.to,
-	);
-	return {
-		from: input.from,
-		to: input.to,
-		// With a margin: a roll or a business-day rule looks at the days around the range.
-		holidays: [...new Set(input.holidays)].filter(
-			(h) => h >= addDays(input.from, -45) && h <= addDays(lastDue, 45),
-		),
-	};
-};
+/**
+ * The range, and the calendar's holidays: all of them, since a date can depend on a holiday far
+ * from it (the 245th business day counted from the end of the year depends on all of it).
+ */
+const range = (input: ExportInput) => ({
+	from: input.from,
+	to: input.to,
+	holidays: [...new Set(input.holidays)].sort(),
+});
 
 const engineCode = (input: ExportInput, holidays: string[], indent: string) =>
 	`createEngine({
@@ -141,7 +135,11 @@ export function exportInput(
 	calendar: { weekendDays: number[]; holidays: string[] },
 	limit: number,
 ): ExportInput {
-	const compiled = engine.compile(state.series);
+	// A deleted entry has no payments: its series ends before it starts.
+	const series = state.removed
+		? { ...state.series, until: addDays(state.series.start, -1) }
+		: state.series;
+	const compiled = engine.compile(series);
 	let last = state.series.start;
 	let k = 0;
 	for (const original of compiled.originals()) {
@@ -152,7 +150,7 @@ export function exportInput(
 	return {
 		name: state.data.name,
 		title,
-		series: state.series,
+		series,
 		...calendar,
 		from,
 		to: last,

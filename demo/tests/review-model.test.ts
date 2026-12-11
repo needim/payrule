@@ -79,3 +79,27 @@ describe("one-off payment history", () => {
 		);
 	});
 });
+
+describe("one-off payment date", () => {
+	it("saves the date the form shows, not an earlier move", () => {
+		const today = "2026-01-02";
+		const entry = moveOccurrence(
+			engine,
+			createEntry("repair", { ...expense, start: "2026-01-01" }),
+			"2026-01-01",
+			"2026-01-07",
+		);
+		const saved = updateEntry(
+			engine,
+			entry,
+			{ ...draftOf(engine, entry, today), start: "2026-01-10" },
+			today,
+		);
+		expect(rowOf(engine, saved, "2026-01-10", today)?.occurrence).toMatchObject(
+			{
+				date: "2026-01-10",
+				dueDate: "2026-01-10",
+			},
+		);
+	});
+});

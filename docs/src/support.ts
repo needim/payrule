@@ -144,9 +144,9 @@ export function buildRows(
 	const changes = state.series.changes ?? [];
 
 	const rows: Row[] = originals.map((original, k) => {
-		// Each by its own key, however far a shift or a move took it; a cancelled one has none.
-		const found = compiled.occurrence(original);
-		const occurrence = found && !found.cancelled ? found : undefined;
+		// Each by its own key, however far a shift or a move took it. A cancelled one keeps its
+		// date and data, which the row shows struck through; `cancelled` says it is.
+		const occurrence = compiled.occurrence(original) ?? undefined;
 		const data = {
 			...state.data,
 			...occurrence?.patch,
