@@ -261,6 +261,8 @@ export const trLocale: RuleLocale = (parts) => {
 		const per = `her ${UNITS[parts.pick.per]}`;
 		text += `, ${text.startsWith(capital(per)) && !days.startsWith("her ayın ") ? "" : `${per} `}bunlardan ${list(ordered(parts.pick.positions).map(which))}`;
 	}
+	if (parts.weekStart)
+		text += `, haftalar ${WEEKDAYS[parts.weekStart]} günü başlar`;
 	if (count !== null) text += `, ${count === 1 ? "bir" : count} kez`;
 	else if (until !== null) text += `, ${date(until)} tarihine kadar`;
 	return text;

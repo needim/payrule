@@ -544,3 +544,13 @@ describe("weekStart", () => {
 		]);
 	});
 });
+
+describe("weekStart from storage", () => {
+	it("refuses a name an object inherits", () => {
+		expect(
+			validateRule({ freq: "weekly", weekStart: "constructor" as never }),
+		).toEqual([
+			'weekStart must be a weekday code (MO … SU), got "constructor"',
+		]);
+	});
+});

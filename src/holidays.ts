@@ -128,63 +128,84 @@ export function easterSunday(year: number): EpochDay {
 function actualDay(rule: HolidayRule, year: number): EpochDay | null {
 	if (rule.fromYear != null && year < rule.fromYear) return null;
 	if (rule.toYear != null && year > rule.toYear) return null;
-	if ("easter" in rule) return easterSunday(year) + rule.easter;
-	if ("day" in rule)
-		return rule.day <= daysInMonth(year, rule.month)
-			? toEpochDay(year, rule.month, rule.day)
+	// The kind is the one field that is set, as `validateHolidayRule` reads it: a `null` in
+	// another (from JSON) doesn't count.
+	const { easter, day, weekday, month } = rule as {
+		easter?: number | null;
+		day?: number | null;
+		weekday?: WeekdaySpec | null;
+		month: number;
+	};
+	if (easter != null) return easterSunday(year) + easter;
+	if (day != null)
+		return day <= daysInMonth(year, month)
+			? toEpochDay(year, month, day)
 			: null;
-	const { weekday, n } = parseWeekday(rule.weekday) as {
+	const { weekday: iso, n } = parseWeekday(weekday as string) as {
 		weekday: number;
 		n: number;
 	};
-	const first = toEpochDay(year, rule.month, 1);
-	const last = first + daysInMonth(year, rule.month) - 1;
+	const first = toEpochDay(year, month, 1);
+	const last = first + daysInMonth(year, month) - 1;
 	if (n > 0) {
-		const day = first + ((weekday - dayOfWeek(first) + 7) % 7) + (n - 1) * 7;
-		return day <= last ? day : null;
+		const found = first + ((iso - dayOfWeek(first) + 7) % 7) + (n - 1) * 7;
+		return found <= last ? found : null;
 	}
-	const day = last - ((dayOfWeek(last) - weekday + 7) % 7) + (n + 1) * 7;
-	return day >= first ? day : null;
+	const found = last - ((dayOfWeek(last) - iso + 7) % 7) + (n + 1) * 7;
+	return found >= first ? found : null;
+}
+
+/** A holiday a rule gives, on its own day, and where it is kept when that is a weekend. */
+export interface RuleHoliday {
+	day: EpochDay;
+	observed: HolidayObserved;
+}
+
+/** The holidays the rules give in one year, on their own days. */
+export function ruleHolidays(
+	rules: readonly HolidayRule[],
+	year: number,
+): RuleHoliday[] {
+	const found: RuleHoliday[] = [];
+	for (const rule of rules) {
+		const day = actualDay(rule, year);
+		if (day !== null) found.push({ day, observed: rule.observed ?? "none" });
+	}
+	// In date order, so of two holidays on one weekend the earlier gets the first free day.
+	return found.sort((a, b) => a.day - b.day);
 }
 
 /**
- * The days off the rules give for one year: each holiday's own day and, for one on a weekend,
- * the day it is observed on. `taken` holds the holidays already known (a substitute day steps
- * over them), and gets the new ones too.
+ * The days the holidays of one year are observed on, for those on a weekend. A substitute day
+ * steps over the days `isTaken` says are holidays already, and over the ones placed before it.
+ * Nothing but the arguments is read, so a year's substitutes are the same whenever they are
+ * worked out.
  */
-export function holidayRuleDays(
-	rules: readonly HolidayRule[],
-	year: number,
+export function observedDays(
+	holidays: readonly RuleHoliday[],
 	isWeekend: (day: EpochDay) => boolean,
-	taken: Set<EpochDay>,
-): void {
-	const found: { day: EpochDay; observed: HolidayObserved }[] = [];
-	for (const rule of rules) {
-		const day = actualDay(rule, year);
-		if (day === null) continue;
-		taken.add(day);
-		found.push({ day, observed: rule.observed ?? "none" });
-	}
-	// In date order, so of two holidays on one weekend the earlier gets the first free day.
-	found.sort((a, b) => a.day - b.day);
-	for (const { day, observed } of found) {
+	isTaken: (day: EpochDay) => boolean,
+): EpochDay[] {
+	const placed: EpochDay[] = [];
+	for (const { day, observed } of holidays) {
 		if (observed === "none" || !isWeekend(day)) continue;
 		if (observed === "next") {
 			let next = day + 1;
-			while (isWeekend(next) || taken.has(next)) next++;
-			taken.add(next);
+			while (isWeekend(next) || isTaken(next) || placed.includes(next)) next++;
+			placed.push(next);
 			continue;
 		}
 		// The nearest weekday: the later one first at each distance.
 		for (let k = 1; ; k++) {
 			if (!isWeekend(day + k)) {
-				taken.add(day + k);
+				placed.push(day + k);
 				break;
 			}
 			if (!isWeekend(day - k)) {
-				taken.add(day - k);
+				placed.push(day - k);
 				break;
 			}
 		}
 	}
+	return placed;
 }

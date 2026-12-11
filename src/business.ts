@@ -1,7 +1,12 @@
 import { isoDateAdapter } from "./adapters";
 import { dayOfWeek, type EpochDay, fromEpochDay, toEpochDay } from "./calendar";
 import { PayruleError } from "./errors";
-import { type HolidayRule, holidayRuleDays } from "./holidays";
+import {
+	type HolidayRule,
+	observedDays,
+	type RuleHoliday,
+	ruleHolidays,
+} from "./holidays";
 
 /** Weekend days and holidays of one place. */
 export interface CalendarSpec<D> {
@@ -62,24 +67,54 @@ export function createBusinessCalendar(
 	const { rules, byYear } = yearly;
 	let isHoliday = (day: EpochDay) => holidaySet.has(day);
 	if (rules.length > 0 || byYear) {
-		// A year's holidays can land in the years on either side (1 January observed on
-		// 31 December), so a day is answered once its year and both neighbours are expanded.
-		const expanded = new Set<number>();
+		// Each year's days off are worked out from that year and the two beside it alone (a
+		// holiday can be observed across New Year), so they are the same whichever days were
+		// asked about first. A day is answered once its year and both neighbours are in.
+		const own = new Map<number, { days: EpochDay[]; ruled: RuleHoliday[] }>();
+		const ownOf = (year: number) => {
+			let found = own.get(year);
+			if (!found) {
+				const ruled = ruleHolidays(rules, year);
+				// A function's dates are kept near their year, the only place they are looked for.
+				const lo = toEpochDay(year - 1, 1, 1);
+				const hi = toEpochDay(year + 1, 12, 31);
+				const listed = byYear
+					? [...byYear(year)].filter((day) => day >= lo && day <= hi)
+					: [];
+				found = { days: [...listed, ...ruled.map((h) => h.day)], ruled };
+				own.set(year, found);
+			}
+			return found;
+		};
+		const extra = new Set<EpochDay>();
+		const added = new Set<number>();
+		const addYear = (year: number) => {
+			if (added.has(year)) return;
+			added.add(year);
+			const near = new Set(
+				[year - 1, year, year + 1].flatMap((y) => ownOf(y).days),
+			);
+			const { days, ruled } = ownOf(year);
+			for (const day of days) extra.add(day);
+			for (const day of observedDays(
+				ruled,
+				isWeekend,
+				(d) => holidaySet.has(d) || near.has(d),
+			))
+				extra.add(day);
+		};
 		let safeFrom = Number.POSITIVE_INFINITY;
 		let safeTo = Number.NEGATIVE_INFINITY;
 		isHoliday = (day) => {
 			if (day < safeFrom || day > safeTo) {
 				const { year } = fromEpochDay(day);
-				for (const y of [year - 1, year, year + 1]) {
-					if (expanded.has(y)) continue;
-					expanded.add(y);
-					if (byYear) for (const holiday of byYear(y)) holidaySet.add(holiday);
-					holidayRuleDays(rules, y, isWeekend, holidaySet);
-				}
+				addYear(year - 1);
+				addYear(year);
+				addYear(year + 1);
 				safeFrom = toEpochDay(year, 1, 1);
 				safeTo = toEpochDay(year, 12, 31);
 			}
-			return holidaySet.has(day);
+			return holidaySet.has(day) || extra.has(day);
 		};
 	}
 	return {

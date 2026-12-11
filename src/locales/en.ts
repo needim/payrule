@@ -227,6 +227,8 @@ export const enLocale: RuleLocale = (parts) => {
 	if (!conditional) text += note;
 	if (parts.pick)
 		text += `, the ${positions(parts.pick.positions)} of these each ${parts.pick.per}`;
+	if (parts.weekStart)
+		text += `, weeks starting on ${WEEKDAYS[parts.weekStart]}`;
 	if (count !== null) text += `, ${count === 1 ? "once" : `${count} times`}`;
 	else if (until !== null) text += `, until ${day(until)}`;
 	return text;

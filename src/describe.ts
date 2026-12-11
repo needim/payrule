@@ -101,6 +101,12 @@ export interface RuleParts {
 		positions: readonly number[];
 		per: "day" | "week" | "month" | "year";
 	} | null;
+	/**
+	 * The day weeks start on, for a weekly rule whose weeks don't start on Monday: with an
+	 * interval or positions it decides the dates, so a sentence that leaves it out could
+	 * describe two rules. `null` otherwise.
+	 */
+	weekStart: WeekdayCode | null;
 	/** The rule's `count`, when it has one. */
 	count: number | null;
 	/** The rule's `until` as written, when it has one. A rule has a `count`, an `until` or neither. */
@@ -312,6 +318,10 @@ export function describeRule(
 						positions,
 						per: rule.setPosScope === "month" ? "month" : UNITS[freq],
 					}
+				: null,
+		weekStart:
+			freq === "weekly" && rule.weekStart != null && rule.weekStart !== "MO"
+				? rule.weekStart
 				: null,
 		count: rule.count ?? null,
 		until: rule.until ?? null,

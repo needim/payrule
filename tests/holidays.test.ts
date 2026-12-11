@@ -361,3 +361,51 @@ describe("ordinal and size", () => {
 		expect(engine.compile({ start: "2026-03-01" }).size()).toBe(1);
 	});
 });
+
+describe("holidays, whatever is asked first", () => {
+	it("give a year the same substitute days whichever year was asked about first", () => {
+		const spec: CalendarSpec<string> = {
+			holidayRules: [
+				{ month: 12, day: 31, observed: "next" },
+				{ month: 1, day: 1 },
+			],
+			holidays: (year) => (year === 2025 ? ["2025-06-02", "2031-01-01"] : []),
+		};
+		const due = (warm: boolean) => {
+			const engine = createEngine({ calendars: { default: spec } });
+			if (warm) daysOffWith(engine, "2025-06-01", "2025-06-30");
+			return engine
+				.compile({
+					start: "2024-01-02",
+					payment: { roll: "following" },
+				})
+				.occurrence("2024-01-02")?.dueDate;
+		};
+		// 31 December 2023 is a Sunday: observed on Tuesday 2 January 2024, after New Year.
+		expect(due(false)).toBe("2024-01-03");
+		expect(due(true)).toBe("2024-01-03");
+	});
+
+	it("read a rule from JSON by the one field that is set", () => {
+		expect(
+			daysOff(
+				rules([
+					{ month: 1, day: 2, easter: null } as unknown as HolidayRule,
+					{ month: 5, day: null, weekday: "-1MO" } as unknown as HolidayRule,
+				]),
+				"2026-01-01",
+				"2026-05-31",
+			),
+		).toEqual(["2026-01-02", "2026-05-25"]);
+	});
+});
+
+function daysOffWith(
+	engine: ReturnType<typeof createEngine>,
+	from: string,
+	to: string,
+) {
+	return engine
+		.compile({ start: from, rule: { freq: "daily", byDayType: "businessDay" } })
+		.between(from, to);
+}

@@ -10,7 +10,7 @@ import { isValidCivil } from "./calendar";
 
 type Token =
 	| { t: "freq"; freq: Frequency; interval?: number }
-	| { t: "unit"; freq: Frequency }
+	| { t: "unit"; freq: Frequency; per?: boolean }
 	| { t: "every" }
 	| { t: "other" }
 	| { t: "per" }
@@ -24,6 +24,7 @@ type Token =
 	| { t: "day" }
 	| { t: "that" }
 	| { t: "times" }
+	| { t: "weekStart" }
 	| { t: "once" }
 	| { t: "until" }
 	| { t: "date"; iso: string }
@@ -105,6 +106,8 @@ const en: Language = {
 		["of each", { t: "per" }],
 		["of every", { t: "per" }],
 		["one time", { t: "once" }],
+		["weeks starting on", { t: "weekStart" }],
+		["weeks start on", { t: "weekStart" }],
 	],
 	word(word) {
 		const simple: Record<string, Token> = {
@@ -219,6 +222,8 @@ const tr: Language = {
 		["iş gününe", { t: "dayType", type: "businessDay" }],
 		["iş günü", { t: "dayType", type: "businessDay" }],
 		["denk gelirse", filler],
+		["haftalar", { t: "weekStart" }],
+		["başlar", filler],
 		["tarihine kadar", { t: "until" }],
 		["bir kez", { t: "once" }],
 		["bir defa", { t: "once" }],
@@ -231,18 +236,18 @@ const tr: Language = {
 			yıllık: { t: "freq", freq: "yearly" },
 			her: { t: "every" },
 			gün: { t: "unit", freq: "daily" },
-			günde: { t: "unit", freq: "daily" },
+			günde: { t: "unit", freq: "daily", per: true },
 			hafta: { t: "unit", freq: "weekly" },
-			haftada: { t: "unit", freq: "weekly" },
+			haftada: { t: "unit", freq: "weekly", per: true },
 			haftanın: { t: "unit", freq: "weekly" },
 			ay: { t: "unit", freq: "monthly" },
-			ayda: { t: "unit", freq: "monthly" },
+			ayda: { t: "unit", freq: "monthly", per: true },
 			ayın: { t: "unit", freq: "monthly" },
 			yıl: { t: "unit", freq: "yearly" },
-			yılda: { t: "unit", freq: "yearly" },
+			yılda: { t: "unit", freq: "yearly", per: true },
 			yılın: { t: "unit", freq: "yearly" },
 			sene: { t: "unit", freq: "yearly" },
-			senede: { t: "unit", freq: "yearly" },
+			senede: { t: "unit", freq: "yearly", per: true },
 			senenin: { t: "unit", freq: "yearly" },
 			günü: { t: "day" },
 			günleri: { t: "day" },
@@ -306,6 +311,8 @@ function tokens(text: string, language: Language): Token[] | null {
 		}
 		const iso = /^(\d{4})-(\d{2})-(\d{2})$/.exec(word);
 		if (iso) {
+			if (!isValidCivil(Number(iso[1]), Number(iso[2]), Number(iso[3])))
+				return null;
 			result.push({ t: "date", iso: word });
 			continue;
 		}
@@ -376,7 +383,28 @@ export function parseRuleText(
 	let count: number | null = null;
 	let until: string | null = null;
 	let skip: Rule["skip"] = null;
+	let weekStart: WeekdayCode | null = null;
 	let pending: number[] = [];
+	// Days given with their month ("1 January"), to tell "1 January and 15 July" from a list.
+	const dates: [number, number][] = [];
+	// A weekday said without a position or an "every" next to positioned ones ("the first
+	// Monday and Friday") could be every Friday or the first one.
+	let bareWeekday = false;
+	/** "Once a month", "3 times a week", "ayda bir kez": how often, not how many in all. */
+	const perPeriod = (first: number, last: number) => {
+		const before = list[first - 1];
+		const later =
+			list[last + 1]?.t === "filler" ? list[last + 2] : list[last + 1];
+		return (
+			(before?.t === "unit" && before.per === true) ||
+			["unit", "every", "per", "day", "freq"].includes(later?.t ?? "")
+		);
+	};
+	/** What the days count within: the frequency's own period, or a month of a yearly rule. */
+	const within = (unit: Frequency) => {
+		if (freq === null) return setFreq(unit);
+		return unit === freq || (freq === "yearly" && unit === "monthly");
+	};
 	const setFreq = (next: Frequency, n = 1) => {
 		if (freq !== null && (freq !== next || interval !== n)) return false;
 		freq = next;
@@ -415,22 +443,23 @@ export function parseRuleText(
 					if (!setFreq(next.freq, token.n)) return null;
 					i++;
 				} else if (next?.t === "times") {
+					if (perPeriod(i, i + 1)) return null;
 					count = token.n;
 					i++;
 				} else if (next?.t === "month") {
 					monthDays.push(token.n);
 					months.push(next.m);
+					dates.push([next.m, token.n]);
 					i++;
 				} else return null;
 				break;
 			case "unit":
 				// "of each month", "ayın": what the days count within. A frequency already said
 				// stays ("Yearly on the 10th of every month").
-				if (freq === null) setFreq(token.freq);
+				if (!within(token.freq)) return null;
 				break;
 			case "per":
-				if (next?.t !== "unit") return null;
-				if (freq === null) setFreq(next.freq);
+				if (next?.t !== "unit" || !within(next.freq)) return null;
 				i++;
 				break;
 			case "pos":
@@ -441,13 +470,21 @@ export function parseRuleText(
 				pending.push(-next.n);
 				i++;
 				break;
-			case "ord":
-				if (next?.t === "month") {
+			case "ord": {
+				// "the 2nd Friday", "1. ve 3. cuma": numbers that count weekdays or kinds of day
+				// are positions, not days of the month.
+				let k = i + 1;
+				while (list[k]?.t === "ord" || list[k]?.t === "filler") k++;
+				const counts = list[k]?.t === "weekday" || list[k]?.t === "dayType";
+				if (counts) pending.push(token.n);
+				else if (next?.t === "month") {
 					monthDays.push(token.n);
 					months.push(next.m);
+					dates.push([next.m, token.n]);
 					i++;
 				} else monthDays.push(token.n);
 				break;
+			}
 			case "weekday": {
 				// "cuma olan iş günü": a weekday that narrows a kind of day keeps the positions
 				// for it.
@@ -457,7 +494,10 @@ export function parseRuleText(
 				if (pending.length && !narrows) {
 					for (const n of pending) weekdays.push(`${n}${token.code}`);
 					pending = [];
-				} else weekdays.push(token.code);
+				} else {
+					weekdays.push(token.code);
+					if (!narrows && list[i - 1]?.t !== "every") bareWeekday = true;
+				}
 				break;
 			}
 			case "dayType":
@@ -474,10 +514,17 @@ export function parseRuleText(
 				months.push(token.m);
 				if (next?.t === "ord") {
 					monthDays.push(next.n);
+					dates.push([token.m, next.n]);
 					i++;
 				}
 				break;
+			case "weekStart":
+				if (next?.t !== "weekday") return null;
+				weekStart = next.code;
+				i++;
+				break;
 			case "once":
+				if (perPeriod(i, i)) return null;
 				count = 1;
 				break;
 			case "until":
@@ -502,8 +549,16 @@ export function parseRuleText(
 		}
 	}
 	if (pending.length) return null;
-
 	const positioned = weekdays.some((w) => /^-?\d/.test(w));
+	if (positioned && bareWeekday) return null;
+	// Several dates of different months and days: a rule would give every month with every day.
+	if (
+		dates.length > 1 &&
+		new Set(dates.map(([m]) => m)).size > 1 &&
+		new Set(dates.map(([, d]) => d)).size > 1
+	)
+		return null;
+
 	const resolved: Frequency | null =
 		freq ??
 		(months.length && (monthDays.length || positioned || setPos.length)
@@ -528,6 +583,7 @@ export function parseRuleText(
 	if (dayType) rule.byDayType = dayType;
 	if (setPos.length) rule.bySetPos = [...new Set(setPos)];
 	if (skip) rule.skip = skip;
+	if (weekStart && weekStart !== "MO") rule.weekStart = weekStart;
 	if (count !== null) rule.count = count;
 	if (until !== null) rule.until = until;
 	return validateRule(rule as Rule<unknown>).length ? null : rule;

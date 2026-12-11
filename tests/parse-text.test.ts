@@ -69,6 +69,15 @@ describe("parseRuleText", () => {
 			[{ freq: "yearly", byMonth: [9], byWeekday: ["1MO"] }, "2026-01-01"],
 			[{ freq: "yearly", byWeekday: ["1MO"] }, "2026-01-01"],
 			[{ freq: "weekly", byWeekday: ["MO", "FR"] }, "2026-01-01"],
+			[
+				{
+					freq: "weekly",
+					interval: 2,
+					byWeekday: ["TU", "SU"],
+					weekStart: "SU",
+				},
+				"1997-08-05",
+			],
 		];
 		for (const [rule, start] of rules) {
 			for (const locale of [undefined, trLocale]) {
@@ -153,6 +162,28 @@ describe("parseRuleText", () => {
 			["once", { freq: "daily", count: 1 }],
 			["one time", { freq: "daily", count: 1 }],
 			["MONTHLY ON THE 15TH", { freq: "monthly", byMonthDay: [15] }],
+			["the 2nd Friday of each month", { freq: "monthly", byWeekday: ["2FR"] }],
+			[
+				"the 1st and 3rd Monday",
+				{ freq: "monthly", byWeekday: ["1MO", "3MO"] },
+			],
+			[
+				"the 1st business day of each month",
+				{ freq: "monthly", byDayType: "businessDay", bySetPos: [1] },
+			],
+			[
+				"the second and fourth Tuesday and every Friday",
+				{ freq: "monthly", byWeekday: ["2TU", "4TU", "FR"] },
+			],
+			[
+				"January 1st and 15th",
+				{ freq: "yearly", byMonth: [1], byMonthDay: [1, 15] },
+			],
+			[
+				"March 1st and September 1st",
+				{ freq: "yearly", byMonth: [3, 9], byMonthDay: [1] },
+			],
+			["every week, 10 times", { freq: "weekly", count: 10 }],
 			[
 				"the 13th when it's a Friday",
 				{ freq: "monthly", byMonthDay: [13], byWeekday: ["FR"] },
@@ -190,9 +221,37 @@ describe("parseRuleText", () => {
 			],
 			["bir kez", { freq: "daily", count: 1 }],
 			["bir defa", { freq: "daily", count: 1 }],
+			["ayın 2. cuması", { freq: "monthly", byWeekday: ["2FR"] }],
+			[
+				"her ayın 1. iş günü",
+				{ freq: "monthly", byDayType: "businessDay", bySetPos: [1] },
+			],
+			["3 ayda bir, 10 kez", { freq: "monthly", interval: 3, count: 10 }],
 		];
 		for (const [text, rule] of tr)
 			expect(parseRuleText(text, { language: "tr" }), text).toEqual(rule);
+	});
+
+	it("says, and reads back, a week that doesn't start on Monday", () => {
+		const rule: Rule = {
+			freq: "weekly",
+			interval: 2,
+			byWeekday: ["TU", "SU"],
+			weekStart: "SU",
+		};
+		expect(describeRule(rule)).toBe(
+			"Every 2 weeks on Tuesday and Sunday, weeks starting on Sunday",
+		);
+		expect(describeRule(rule, { locale: trLocale })).toBe(
+			"2 haftada bir salı ve pazar günleri, haftalar pazar günü başlar",
+		);
+		// Monday is the default, said or not; other rules have no weeks to start.
+		expect(describeRule({ freq: "weekly", weekStart: "MO" })).toBe("Weekly");
+		expect(describeRule({ freq: "monthly", weekStart: "SU" })).toBe("Monthly");
+		expect(parseRuleText("weekly, weeks start on Monday")).toEqual({
+			freq: "weekly",
+		});
+		expect(parseRuleText("weekly, weeks start on")).toBeNull();
 	});
 
 	it("reads nothing rather than part of a text", () => {
@@ -227,6 +286,23 @@ describe("parseRuleText", () => {
 			"zeroth-to-last day",
 			"the 3rd-to-last-to-last day",
 			"monday-to-last",
+			// How often, not how many in all.
+			"once a month",
+			"once every month",
+			"once monthly",
+			"3 times a week",
+			"twice a year",
+			// Every month with every day: four dates a year, not two.
+			"January 1st and July 15th",
+			// Every Friday, or the first one?
+			"the first Monday and Friday",
+			// A period that contradicts the frequency.
+			"weekly on Friday of each month",
+			"weekly of each month",
+			"monthly on the first Monday of the year",
+			// No such date.
+			"daily until 2026-13-45",
+			"daily until 2026-02-30",
 		];
 		for (const text of unreadable) expect(parseRuleText(text), text).toBeNull();
 		expect(parseRuleText(3 as never)).toBeNull();
@@ -235,6 +311,10 @@ describe("parseRuleText", () => {
 			"sondan",
 			"15 kere",
 			"her ay 2 haftada bir",
+			"ayda bir kez",
+			"yılda 2 kez",
+			"haftada 3 kez",
+			"1 ocak ve 15 temmuz",
 		])
 			expect(parseRuleText(text, { language: "tr" }), text).toBeNull();
 	});

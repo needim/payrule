@@ -204,7 +204,7 @@ export function validateRule(rule: Rule<unknown>): string[] {
 	if (rule.setPosScope === "month" && freq !== "yearly") {
 		issues.push('setPosScope "month" only applies to yearly rules');
 	}
-	if (rule.weekStart != null && !(rule.weekStart in WEEKDAY_CODES)) {
+	if (rule.weekStart != null && !Object.hasOwn(WEEKDAY_CODES, rule.weekStart)) {
 		issues.push(
 			`weekStart must be a weekday code (MO … SU), got ${JSON.stringify(rule.weekStart)}`,
 		);
