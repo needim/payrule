@@ -28,6 +28,7 @@ export {
 	type OccurrenceEdit,
 } from "./edits";
 export { PayruleError } from "./errors";
+export type { HolidayObserved, HolidayRule } from "./holidays";
 export {
 	type Frequency,
 	type Rule,

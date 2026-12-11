@@ -1,23 +1,49 @@
 import { isoDateAdapter } from "./adapters";
-import { dayOfWeek, type EpochDay, fromEpochDay } from "./calendar";
+import { dayOfWeek, type EpochDay, fromEpochDay, toEpochDay } from "./calendar";
 import { PayruleError } from "./errors";
+import { type HolidayRule, holidayRuleDays } from "./holidays";
 
 /** Weekend days and holidays of one place. */
 export interface CalendarSpec<D> {
 	/** ISO weekdays (1 = Monday … 7 = Sunday). Defaults to `[6, 7]`. */
 	weekendDays?: readonly number[];
-	holidays?: Iterable<D>;
+	/**
+	 * Holidays as dates, or as a function that gives a year's holidays: called once for each
+	 * year the calendar is asked about (and the years on either side), so a table or a
+	 * computation can supply holidays without a fixed list. It must give the same dates every
+	 * time.
+	 */
+	holidays?: Iterable<D> | ((year: number) => Iterable<D>);
+	/** Holidays that come back every year, by rule: see `HolidayRule`. */
+	holidayRules?: readonly HolidayRule[];
+	/**
+	 * The days the holidays are known for. A date or due date that depends on a day outside
+	 * them may still change once the holidays of that year are announced: `provisional` says
+	 * which occurrences. Leave it out when the holidays are known for every year (rules alone).
+	 */
+	covers?: { from: D; to: D } | null;
 }
 
 export interface BusinessCalendar {
 	isWeekend(day: EpochDay): boolean;
 	isHoliday(day: EpochDay): boolean;
 	isBusinessDay(day: EpochDay): boolean;
+	/** The days the holidays are known for, or null for all of them. */
+	readonly covers: { readonly from: EpochDay; readonly to: EpochDay } | null;
+}
+
+/** Holidays that are found a year at a time, as the calendar is asked about days. */
+export interface YearlyHolidays {
+	rules: readonly HolidayRule[];
+	/** A year's holidays, as epoch days. */
+	byYear: ((year: number) => Iterable<EpochDay>) | null;
+	covers: { from: EpochDay; to: EpochDay } | null;
 }
 
 export function createBusinessCalendar(
 	weekendDays: readonly number[],
 	holidays: Iterable<EpochDay>,
+	yearly: YearlyHolidays,
 ): BusinessCalendar {
 	const weekend = Array.from({ length: 8 }, () => false);
 	for (const day of weekendDays) {
@@ -33,11 +59,34 @@ export function createBusinessCalendar(
 	}
 	const holidaySet = new Set(holidays);
 	const isWeekend = (day: EpochDay) => weekend[dayOfWeek(day)] === true;
-	const isHoliday = (day: EpochDay) => holidaySet.has(day);
+	const { rules, byYear } = yearly;
+	let isHoliday = (day: EpochDay) => holidaySet.has(day);
+	if (rules.length > 0 || byYear) {
+		// A year's holidays can land in the years on either side (1 January observed on
+		// 31 December), so a day is answered once its year and both neighbours are expanded.
+		const expanded = new Set<number>();
+		let safeFrom = Number.POSITIVE_INFINITY;
+		let safeTo = Number.NEGATIVE_INFINITY;
+		isHoliday = (day) => {
+			if (day < safeFrom || day > safeTo) {
+				const { year } = fromEpochDay(day);
+				for (const y of [year - 1, year, year + 1]) {
+					if (expanded.has(y)) continue;
+					expanded.add(y);
+					if (byYear) for (const holiday of byYear(y)) holidaySet.add(holiday);
+					holidayRuleDays(rules, y, isWeekend, holidaySet);
+				}
+				safeFrom = toEpochDay(year, 1, 1);
+				safeTo = toEpochDay(year, 12, 31);
+			}
+			return holidaySet.has(day);
+		};
+	}
 	return {
 		isWeekend,
 		isHoliday,
 		isBusinessDay: (day) => !isWeekend(day) && !isHoliday(day),
+		covers: yearly.covers,
 	};
 }
 

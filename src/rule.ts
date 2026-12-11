@@ -80,7 +80,7 @@ interface ParsedWeekday {
 	readonly n: number;
 }
 
-function parseWeekday(spec: string): ParsedWeekday | null {
+export function parseWeekday(spec: string): ParsedWeekday | null {
 	const match = WEEKDAY_SPEC.exec(spec);
 	if (!match) return null;
 	// The pattern guarantees group 2 is one of the weekday codes.

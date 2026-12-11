@@ -18,6 +18,7 @@ import {
 	type OccurrenceEdit,
 } from "./edits";
 import { PayruleError } from "./errors";
+import { validateHolidayRule } from "./holidays";
 import type { Rule } from "./rule";
 import { issueTexts, type SeriesIssue, seriesIssues } from "./validate";
 import {
@@ -295,12 +296,39 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 	const calendars = new Map<string, BusinessCalendar>();
 	const specs = { default: {}, ...options.calendars };
 	for (const [name, spec] of Object.entries<CalendarSpec<D>>(specs)) {
+		const field = `holiday in ${name}`;
 		const holidays: EpochDay[] = [];
-		for (const holiday of spec.holidays ?? [])
-			holidays.push(toDay(holiday, `holiday in ${name}`));
+		const given = spec.holidays ?? [];
+		const byYear =
+			typeof given === "function"
+				? (year: number) =>
+						Array.from(given(year), (holiday) => toDay(holiday, field))
+				: null;
+		if (typeof given !== "function")
+			for (const holiday of given) holidays.push(toDay(holiday, field));
+		(spec.holidayRules ?? []).forEach((rule, k) => {
+			const issues = validateHolidayRule(rule);
+			if (issues.length)
+				throw new PayruleError(
+					`Invalid holidayRules[${k}] in ${name}: ${issues.join("; ")}`,
+				);
+		});
+		let covers: { from: EpochDay; to: EpochDay } | null = null;
+		if (spec.covers != null) {
+			covers = {
+				from: toDay(spec.covers.from, `covers.from in ${name}`),
+				to: toDay(spec.covers.to, `covers.to in ${name}`),
+			};
+			if (covers.from > covers.to)
+				throw new PayruleError(`covers in ${name} ends before it starts`);
+		}
 		calendars.set(
 			name,
-			createBusinessCalendar(spec.weekendDays ?? [6, 7], holidays),
+			createBusinessCalendar(spec.weekendDays ?? [6, 7], holidays, {
+				rules: spec.holidayRules ?? [],
+				byYear,
+				covers,
+			}),
 		);
 	}
 

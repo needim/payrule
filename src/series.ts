@@ -165,6 +165,41 @@ export interface CompiledSeries<D = string, P = Record<string, unknown>> {
 	 * that date.
 	 */
 	occurrence(originalDate: D): Occurrence<D, P> | null;
+	/**
+	 * The place of an original date among the series' original dates, from 1: "payment 5 of
+	 * 12". Cancelled occurrences keep their place, and a moved one is counted where its
+	 * original date is. `null` when the rule doesn't give the date. With `size()`, the
+	 * numbers an installment plan shows.
+	 *
+	 * @example
+	 * ```ts
+	 * const plan = engine.compile({ start: "2026-01-15", rule: { freq: "monthly", count: 12 } });
+	 * plan.ordinal("2026-05-15"); // 5
+	 * plan.size(); // 12
+	 * ```
+	 */
+	ordinal(originalDate: D): number | null;
+	/** How many original dates the series has (cancelled ones included); `null` when it has no end. */
+	size(): number | null;
+	/**
+	 * Whether the occurrence of an original date may still change when holidays are announced:
+	 * its date or its due date was worked out from a day outside the calendar's `covers`. Always
+	 * `false` for a calendar without `covers`, and for a date the rule doesn't give.
+	 *
+	 * @example
+	 * ```ts
+	 * const engine = createEngine({
+	 *   calendars: { default: { holidays: ["2026-01-01"], covers: { from: "2026-01-01", to: "2026-12-31" } } },
+	 * });
+	 * const salary = engine.compile({
+	 *   start: "2026-01-01",
+	 *   rule: { freq: "monthly", byDayType: "businessDay", bySetPos: [-1] },
+	 * });
+	 * salary.provisional("2026-12-31"); // false
+	 * salary.provisional("2027-01-29"); // true: 2027's holidays aren't known yet
+	 * ```
+	 */
+	provisional(originalDate: D): boolean;
 	/** Whether the rule produces `date` as an original date (cancelled or not). */
 	isOriginal(date: D): boolean;
 	/** Original dates from `from` on (cancelled ones included), in order. Can be endless. */
@@ -185,6 +220,8 @@ interface Segment<P> {
 	/** Last original day (inclusive). */
 	to: EpochDay;
 	readonly rule: CompiledRule | null;
+	/** Whether the rule picks business days, so its dates depend on the holidays. */
+	readonly businessDays: boolean;
 	/** The single day of a series without a rule. */
 	readonly single: EpochDay | null;
 	readonly shift: number;
@@ -342,6 +379,7 @@ export function compileSeries<D, P>(
 			from,
 			to: Math.min(seriesUntil, ruleEnd(rule, field)),
 			rule: compiled,
+			businessDays: rule?.byDayType === "businessDay",
 			single,
 			shift,
 			policy,
@@ -690,6 +728,12 @@ export function compileSeries<D, P>(
 		return null;
 	};
 
+	// Original days in order, counted as far as `ordinal` and `size` have needed.
+	const counted: EpochDay[] = [];
+	const walk = (function* () {
+		for (const segment of segments) yield* segmentOriginals(segment, start);
+	})();
+
 	const compiled: InternalSeries<D, P> = {
 		[COLLECT]: collect,
 		between(from, to, options) {
@@ -785,6 +829,63 @@ export function compileSeries<D, P>(
 				read(date, "date") - (options?.inclusive ? 0 : 1),
 			);
 			return day === null ? null : write(day);
+		},
+
+		ordinal(originalDate) {
+			const day = read(originalDate, "originalDate");
+			if (!isOriginalDay(day)) return null;
+			// Every original before it is counted, so the walk reaches it.
+			while ((counted.at(-1) ?? Number.NEGATIVE_INFINITY) < day)
+				counted.push(walk.next().value as EpochDay);
+			let lo = 0;
+			for (let hi = counted.length - 1; lo < hi;) {
+				const mid = (lo + hi) >> 1;
+				if ((counted[mid] as EpochDay) < day) lo = mid + 1;
+				else hi = mid;
+			}
+			return lo + 1;
+		},
+
+		size() {
+			if (segments.some((s) => s.rule && s.to === Number.POSITIVE_INFINITY))
+				return null;
+			for (let next = walk.next(); !next.done; next = walk.next())
+				counted.push(next.value);
+			return counted.length;
+		},
+
+		provisional(originalDate) {
+			const original = read(originalDate, "originalDate");
+			const covers = calendar.covers;
+			const segment = segmentAt(original);
+			if (!covers || !segment || !isOriginalDay(original)) return false;
+			// The days the occurrence's date and due date were worked out from.
+			let lo = Number.POSITIVE_INFINITY;
+			let hi = Number.NEGATIVE_INFINITY;
+			const see = (day: EpochDay) => {
+				lo = Math.min(lo, day);
+				hi = Math.max(hi, day);
+			};
+			const rule = segment.rule;
+			if (rule && segment.businessDays) {
+				// Which day of its period is a business day depends on the whole period.
+				const i = rule.periodOf(original);
+				see(Math.min(rule.periodStart(i), original));
+				see(Math.max(rule.periodStart(i + 1) - 1, original));
+			}
+			const exception = exceptions.get(original);
+			if (exception?.dueDate == null) {
+				const isHoliday = (day: EpochDay) => {
+					see(day);
+					return calendar.isHoliday(day);
+				};
+				dueDay(exception?.moveTo ?? original + segment.shift, segment.policy, {
+					...calendar,
+					isHoliday,
+					isBusinessDay: (day) => !calendar.isWeekend(day) && !isHoliday(day),
+				});
+			}
+			return lo < covers.from || hi > covers.to;
 		},
 
 		orphans() {
