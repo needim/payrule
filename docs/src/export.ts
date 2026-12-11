@@ -1,5 +1,6 @@
 import { type Engine, formatICS } from "../../src";
 import type { PlaygroundSeries, PlaygroundState } from "./model";
+import type { Op } from "./story";
 import { formatMoney } from "./support";
 
 /**
@@ -41,26 +42,6 @@ function literal(value: unknown, indent: string): string {
 	return JSON.stringify(value);
 }
 
-const RESERVED = new Set(
-	"await break case catch class const continue debugger default delete do else enum export extends false finally for function if implements import in instanceof interface let new null package private protected public return static super switch this throw true try typeof var void while with yield engine".split(
-		" ",
-	),
-);
-
-/** Names the exported snippet declares itself. */
-const TAKEN = new Set(["createEngine", "engine"]);
-
-const variable = (name: string) => {
-	const words = name.toLowerCase().match(/[a-z0-9]+/g) ?? ["series"];
-	const id = words
-		.map((w, i) => (i === 0 ? w : w.charAt(0).toUpperCase() + w.slice(1)))
-		.join("");
-	if (!/^[a-z]/.test(id)) return `series${id}`;
-	// A name that is a JavaScript word ("class", "new") can't be a variable, and one the snippet
-	// already uses ("Create Engine", "Engine") would be declared twice.
-	return RESERVED.has(id) || TAKEN.has(id) ? `${id}Series` : id;
-};
-
 const addDays = (iso: string, days: number) => {
 	const date = new Date(`${iso}T00:00:00Z`);
 	date.setUTCDate(date.getUTCDate() + days);
@@ -90,14 +71,13 @@ ${indent}})`;
 /** A snippet that builds the same series with payrule and lists the same dates. */
 export function exportCode(input: ExportInput): string {
 	const { from, to, holidays } = range(input);
-	const name = variable(input.name);
 	return `import { createEngine } from "payrule";
 
 const engine = ${engineCode(input, holidays, "")};
 
-const ${name} = engine.compile(${literal(input.series, "")});
+const series = engine.compile(${literal(input.series, "")});
 
-${name}.between("${from}", "${to}");
+series.between("${from}", "${to}");
 `;
 }
 
@@ -125,7 +105,7 @@ ${rows}
 }
 
 /**
- * The input for an export: from the series' start to the last of its first `limit` original dates,
+ * The input for an export: the span of the first `limit` displayed dates and the series start,
  * with what `between` returns for that range on the same engine.
  */
 export function exportInput(
@@ -140,13 +120,15 @@ export function exportInput(
 		? { ...state.series, until: addDays(state.series.start, -1) }
 		: state.series;
 	const compiled = engine.compile(series);
-	let last = state.series.start;
+	let from = series.start;
+	let last = from;
 	let k = 0;
 	for (const original of compiled.originals()) {
-		last = original;
-		if (++k >= limit) break;
+		if (k++ >= limit) break;
+		const date = compiled.occurrence(original)!.date;
+		if (date < from) from = date;
+		if (date > last) last = date;
 	}
-	const from = state.series.start;
 	return {
 		name: state.data.name,
 		title,
@@ -176,14 +158,14 @@ const hash = (text: string): string => {
  * The entry's next twelve months from `today` as an iCalendar file: one event per occurrence on
  * its due date, cancelled ones included so a calendar that had them removes them.
  *
- * `created` is the story's first step (the entry as it was created): the key comes from it, so
+ * `created` is the story's first step (the entry as it was created): its ID supplies the key (older links keep their original hash), so
  * two entries get different UIDs while one entry keeps its UIDs through every later edit.
  */
 export function exportICS(
 	engine: Engine<string>,
 	state: PlaygroundState,
 	today: string,
-	created: unknown,
+	created: Op | undefined,
 ): string {
 	const end = new Date(`${today}T00:00:00Z`);
 	end.setUTCFullYear(end.getUTCFullYear() + 1);
@@ -191,7 +173,7 @@ export function exportICS(
 	const occurrences = engine.between(
 		[
 			{
-				key: `entry-${hash(JSON.stringify(created) ?? "")}`,
+				key: `entry-${created?.type === "create" && created.id ? created.id : hash(JSON.stringify(created) ?? "")}`,
 				series: state.series,
 			},
 		],

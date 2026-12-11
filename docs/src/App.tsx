@@ -76,6 +76,7 @@ import {
 } from "./model";
 import { describe, formatDate, WEEKDAYS } from "./schedule";
 import {
+	newStory,
 	numberOf,
 	type Op,
 	replay,
@@ -234,7 +235,6 @@ interface History {
 	future: { story: Story; label: string }[];
 }
 
-const START: Story = { steps: [firstStep], selected: 0 };
 const HISTORY_LIMIT = 200;
 
 export function App() {
@@ -242,11 +242,11 @@ export function App() {
 	const [opening] = useState(() => window.location.hash);
 	// A story link decodes asynchronously; until it has, nothing renders and nothing rewrites the URL.
 	const [ready, setReady] = useState(() => !isSharedLink(opening));
-	const [history, setHistory] = useState<History>({
-		now: START,
+	const [history, setHistory] = useState<History>(() => ({
+		now: newStory([firstStep]),
 		past: [],
 		future: [],
-	});
+	}));
 	const { steps, selected } = history.now;
 	/** Changes the story and records it, so undo can step back; a new change clears redo. */
 	const commit = useCallback(
@@ -432,10 +432,8 @@ export function App() {
 		const scenario = scenarioById(id);
 		if (!scenario) return;
 		const list = scenario.build(engine);
-		commit(`Play “${scenario.name}”`, () => ({
-			steps: list,
-			selected: list.length - 1,
-		}));
+		const story = newStory(list);
+		commit(`Play “${scenario.name}”`, () => story);
 		setLimit(18);
 	};
 
@@ -445,16 +443,17 @@ export function App() {
 		// The sample is where history starts, not a change to undo; setting it (rather than
 		// committing it) also stays correct when StrictMode runs this effect twice.
 		if (opening !== "#sample") return;
-		const list = SCENARIOS[0]?.build(engine) ?? START.steps;
+		const list = SCENARIOS[0]?.build(engine) ?? [firstStep];
 		setHistory({
-			now: { steps: list, selected: list.length - 1 },
+			now: newStory(list),
 			past: [],
 			future: [],
 		});
 	}, []);
 
 	const reset = () => {
-		commit("Start over", () => START);
+		const story = newStory([firstStep]);
+		commit("Start over", () => story);
 		setLimit(18);
 	};
 
@@ -488,7 +487,13 @@ export function App() {
 			const days =
 				date && date !== current ? dayDiff(current, date) : undefined;
 			run(
-				{ type: "editFollowing", date: row.original, patch, days },
+				{
+					type: "editFollowing",
+					date: row.original,
+					patch,
+					days,
+					moveTo: days === undefined ? undefined : date,
+				},
 				what,
 				"edit",
 				days
@@ -591,15 +596,9 @@ export function App() {
 			"paid",
 		);
 
-	// The URL carries the story, so a reload or a shared link opens the same state. The default
-	// state keeps a clean URL.
+	// Even a fresh story carries its entry ID so a reload keeps the same calendar events.
 	useEffect(() => {
 		if (!ready) return;
-		const fresh =
-			JSON.stringify(history.now) === JSON.stringify(START) &&
-			weekendDays.join() === "6,7" &&
-			useHolidays &&
-			today === REAL_TODAY;
 		let stale = false;
 		const write = (hash: string) => {
 			if (stale || window.location.hash === hash) return;
@@ -609,17 +608,15 @@ export function App() {
 				hash || `${window.location.pathname}${window.location.search}`,
 			);
 		};
-		if (fresh) write("");
-		else
-			encodeShared({
-				steps,
-				selected,
-				weekendDays,
-				useHolidays,
-				...(today !== REAL_TODAY && { today }),
-			}).then(write, () => {
-				// Couldn't encode: the URL keeps its last good link.
-			});
+		encodeShared({
+			steps,
+			selected,
+			weekendDays,
+			useHolidays,
+			...(today !== REAL_TODAY && { today }),
+		}).then(write, () => {
+			// Couldn't encode: the URL keeps its last good link.
+		});
 		// A newer change supersedes this one's slower encoding.
 		return () => {
 			stale = true;

@@ -1,9 +1,11 @@
 import { spawnSync } from "node:child_process";
 import { describe, expect, it } from "vite-plus/test";
 import { createEngine } from "../../src";
-import { exportCode, exportICS, exportInput } from "./export";
-import { editFollowing, type PlaygroundState, removeEntry } from "./model";
+import { exportCode, exportICS, exportTest, exportInput } from "./export";
+import { dayDiff, type PlaygroundState, removeEntry } from "./model";
 import { applyOp, type Op } from "./story";
+import { encodeShared, decodeShared } from "./share";
+import { newStory, type Step } from "./story";
 import { buildRows } from "./support";
 
 const engine = createEngine();
@@ -21,7 +23,7 @@ const entry: PlaygroundState = {
 
 describe("playground exports", () => {
 	it("exports no active calendar events after deleting an entry", () => {
-		const created = { type: "create", ...entry };
+		const created = { type: "create", entry } as const;
 		const activeEvents = (state: PlaygroundState) => {
 			const ics = exportICS(engine, state, start, created);
 			return [
@@ -32,7 +34,7 @@ describe("playground exports", () => {
 		expect(activeEvents(removeEntry(entry))).toBe(0);
 	});
 
-	it.each(["Rent", "Create Engine"])(
+	it.each(["Rent", "Create Engine", "Arguments"])(
 		"exports %s as a valid ES module",
 		(name) => {
 			const state = { ...entry, data: { ...entry.data, name } };
@@ -66,7 +68,17 @@ describe("playground ledger", () => {
 				...entry,
 				series: { start, rule: { freq: "monthly" as const, count: 1 } },
 			};
-			const shifted = editFollowing(single, start, start, {}, target);
+			const shifted = applyOp(
+				single,
+				{
+					type: "editFollowing",
+					date: start,
+					patch: {},
+					days: dayDiff(start, target),
+					moveTo: target,
+				},
+				engine,
+			);
 			const compiled = engine.compile(shifted.series);
 			expect(compiled.occurrence(start)?.date).toBe(target);
 			const { rows } = buildRows(shifted, compiled, 18);
@@ -133,4 +145,126 @@ describe("third review", () => {
 			[],
 		);
 	});
+});
+
+describe("the selected ledger date", () => {
+	it("moves a January exception to the selected day and shifts later payments by the form's delta", () => {
+		const moved = applyOp(
+			entry,
+			{ type: "editOnly", date: start, patch: {}, moveTo: "2026-01-07" },
+			engine,
+		);
+		const result = applyOp(
+			moved,
+			{
+				type: "editFollowing",
+				date: start,
+				patch: {},
+				days: 2,
+				moveTo: "2026-01-09",
+			},
+			engine,
+		);
+		expect(
+			engine
+				.compile(result.series)
+				.upcoming(start, 2)
+				.map((o) => o.date),
+		).toEqual(["2026-01-09", "2026-02-03"]);
+	});
+	it("moves only this shifted payment back to its original date", () => {
+		const shifted = applyOp(
+			entry,
+			{ type: "editFollowing", date: start, patch: {}, days: 5 },
+			engine,
+		);
+		const result = applyOp(
+			shifted,
+			{ type: "editOnly", date: start, patch: {}, moveTo: start },
+			engine,
+		);
+		expect(
+			engine
+				.compile(result.series)
+				.upcoming(start, 2)
+				.map((o) => o.date),
+		).toEqual([start, "2026-02-06"]);
+	});
+	it("uses January's calendar to edit the shifted first business day", () => {
+		const e = createEngine({ calendars: { default: { holidays: [start] } } });
+		const initial: PlaygroundState = {
+			...entry,
+			series: {
+				start: "2025-12-01",
+				rule: { freq: "monthly", byDayType: "businessDay", bySetPos: [1] },
+				changes: [{ from: "2025-12-01", shift: 1 }],
+			},
+		};
+		const res = applyOp(
+			initial,
+			{ type: "editFollowing", date: "2026-01-02", patch: { amount: 125 } },
+			e,
+		);
+		expect(e.compile(res.series).occurrence("2026-01-02")).toMatchObject({
+			date: "2026-01-03",
+			patch: { amount: 125 },
+		});
+	});
+	it("reads cancellation from the compiled occurrence when several records share a date", () => {
+		const state = {
+			...entry,
+			series: {
+				start,
+				exceptions: [
+					{ date: start, cancelled: true },
+					{ date: start, patch: { amount: 10 } },
+				],
+			},
+		};
+		expect(
+			buildRows(state, engine.compile(state.series), 1).rows[0],
+		).toMatchObject({ cancelled: true, data: { amount: 10 } });
+	});
+});
+
+it("exports a regression test covering the selected payment's moved date", () => {
+	const state = {
+		...entry,
+		series: { start, exceptions: [{ date: start, moveTo: "2026-01-07" }] },
+	};
+	const input = exportInput(
+		engine,
+		state,
+		"Moved",
+		{ weekendDays: [], holidays: [] },
+		1,
+	);
+	expect(input.occurrences.map((o) => o.date)).toEqual(["2026-01-07"]);
+	expect(exportTest(input)).toContain(
+		'["2026-01-01", "2026-01-07", "2026-01-07"]',
+	);
+});
+
+it("gives separate creations different event UIDs and keeps the UID through a shared-link round trip", async () => {
+	const seed: Step = {
+		op: { type: "create" },
+		text: "Created",
+		tone: "create",
+	};
+	const rent = newStory([seed]);
+	const salary = newStory([seed]);
+	const uid = (name: string, op: Op) =>
+		exportICS(
+			engine,
+			{ ...entry, data: { ...entry.data, name } },
+			start,
+			op,
+		).match(/^UID:(.*)$/m)?.[1];
+	const first = uid("Rent", rent.steps[0].op);
+	expect(first).toBeTruthy();
+	expect(uid("Salary", salary.steps[0].op)).not.toBe(first);
+	const restored = await decodeShared(
+		await encodeShared({ ...rent, weekendDays: [6, 7], useHolidays: false }),
+	);
+	expect(uid("Rent renamed", restored!.steps[0].op)).toBe(first);
 });

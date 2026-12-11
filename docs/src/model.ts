@@ -1,6 +1,5 @@
 import {
 	type Change,
-	createEngine,
 	type Engine,
 	type OccurrenceEdit,
 	type PaymentPolicy,
@@ -93,70 +92,82 @@ export const dayDiff = (from: string, to: string) =>
 // The edits themselves are PayRule's: `editOccurrence` and `editFollowing` merge into the
 // exception or change a date already has and keep the lists sorted. What is here is what the
 // playground decides around them: which fields an action sets.
-const engine = createEngine();
-
-/** "Only this one": an edit merged into the exception of one original date. */
 const editException = (
+	engine: Engine<string>,
 	state: PlaygroundState,
 	original: string,
 	edit: OccurrenceEdit<string, Patch>,
+	allowOrphan = false,
 ) =>
 	withSeries(
 		state,
-		// The playground's own engine here has no holidays, so it can't judge which dates
-		// are original; the rows it edits come from the real one.
-		engine.editOccurrence(state.series, original, edit, { allowOrphan: true }),
+		engine.editOccurrence(state.series, original, edit, { allowOrphan }),
 	);
 
-/** Adds a "this and following" change; merges into an existing change on the same date. */
-export function addChange(
+function addChange(
+	engine: Engine<string>,
 	state: PlaygroundState,
 	{ from, ...change }: Change<string, Patch>,
-): PlaygroundState {
+) {
 	return withSeries(state, engine.editFollowing(state.series, from, change));
 }
 
-export const editOnly = (
+/** The last stored shift in date order applies through every change that omits it. */
+function shiftAt(series: PlaygroundSeries, original: string) {
+	let from = "";
+	let shift = 0;
+	for (const c of series.changes ?? []) {
+		if (c.shift != null && c.from <= original && c.from >= from) {
+			from = c.from;
+			shift = c.shift;
+		}
+	}
+	return shift;
+}
+
+function moveAt(state: PlaygroundState, original: string, target: string) {
+	return target === addDays(original, shiftAt(state.series, original))
+		? null
+		: target;
+}
+
+export function editOnly(
+	engine: Engine<string>,
 	state: PlaygroundState,
 	original: string,
 	patch: Patch,
 	moveTo?: string,
-) =>
-	editException(state, original, {
-		...(Object.keys(patch).length ? { patch } : {}),
-		// A date given: the move, or none when it is the original date again.
-		...(moveTo ? { moveTo: moveTo !== original ? moveTo : null } : {}),
-	});
-
-/** "This and following": data goes into a change; a new date shifts every later occurrence. */
-export function editFollowing(
-	state: PlaygroundState,
-	original: string,
-	currentDate: string,
-	patch: Patch,
-	newDate?: string,
-): PlaygroundState {
-	const shift =
-		newDate && newDate !== currentDate
-			? dayDiff(currentDate, newDate)
-			: undefined;
-	const activeShift = shiftAt(state.series, original);
-	return addChange(state, {
-		from: original,
-		...(Object.keys(patch).length ? { patch } : {}),
-		...(shift === undefined ? {} : { shift: activeShift + shift }),
+) {
+	return editException(engine, state, original, {
+		...(Object.keys(patch).length && { patch }),
+		...(moveTo && { moveTo: moveAt(state, original, moveTo) }),
 	});
 }
 
-/** The shift in effect for an original date. */
-export function shiftAt(series: PlaygroundSeries, original: string): number {
-	let shift = 0;
-	for (const change of series.changes ?? []) {
-		if (change.from > original) break;
-		if (change.rule !== undefined) shift = 0;
-		if (change.shift != null) shift = change.shift;
-	}
-	return shift;
+export function editFollowing(
+	engine: Engine<string>,
+	state: PlaygroundState,
+	original: string,
+	patch: Patch,
+	days?: number,
+	target?: string,
+) {
+	const keys = Object.keys(patch) as (keyof Patch)[];
+	const next = addChange(engine, state, {
+		from: original,
+		...(keys.length && { patch }),
+		...(days !== undefined && {
+			shift: shiftAt(state.series, original) + days,
+		}),
+	});
+	const moveTo = target
+		? moveAt(next, original, target)
+		: days === undefined
+			? undefined
+			: null;
+	if (!moveTo && !next.series.exceptions?.some((e) => e.date === original))
+		return next;
+	return editException(engine, next, original, { unset: keys, moveTo });
 }
 
 /** "All occurrences": edits the entry's own data; optionally drops the same fields from every patch. */
@@ -202,11 +213,17 @@ export function patchesTouching(
 	);
 }
 
-export const deleteOnly = (state: PlaygroundState, original: string) =>
-	editException(state, original, { cancelled: true });
+export const deleteOnly = (
+	engine: Engine<string>,
+	state: PlaygroundState,
+	original: string,
+) => editException(engine, state, original, { cancelled: true });
 
-export const restore = (state: PlaygroundState, original: string) =>
-	editException(state, original, { cancelled: null });
+export const restore = (
+	engine: Engine<string>,
+	state: PlaygroundState,
+	original: string,
+) => editException(engine, state, original, { cancelled: null });
 
 /** Ends the series right before this original date. */
 export const deleteFollowing = (state: PlaygroundState, original: string) =>
@@ -221,11 +238,13 @@ export const removeEntry = (state: PlaygroundState): PlaygroundState => ({
 });
 
 export function setPaid(
+	engine: Engine<string>,
 	state: PlaygroundState,
 	original: string,
 	paid: boolean,
 ): PlaygroundState {
 	return editException(
+		engine,
 		state,
 		original,
 		paid ? { patch: { paid: true } } : { unset: ["paid"] },
@@ -233,13 +252,24 @@ export function setPaid(
 }
 
 /** Takes every edit off one occurrence. */
-export const undoOccurrence = (state: PlaygroundState, original: string) =>
-	editException(state, original, {
-		cancelled: null,
-		moveTo: null,
-		dueDate: null,
-		patch: null,
-	});
+export const undoOccurrence = (
+	engine: Engine<string>,
+	state: PlaygroundState,
+	original: string,
+	allowOrphan = false,
+) =>
+	editException(
+		engine,
+		state,
+		original,
+		{
+			cancelled: null,
+			moveTo: null,
+			dueDate: null,
+			patch: null,
+		},
+		allowOrphan,
+	);
 
 /** Changes the schedule of the whole series. */
 export function setSchedule(
@@ -276,7 +306,7 @@ export function scheduleFrom(
 		start !== original ||
 		!real.compile(state.series).isOriginal(original)
 	)
-		return addChange(state, {
+		return addChange(real, state, {
 			from: original,
 			rule,
 			...(start !== original ? { start } : {}),
@@ -288,6 +318,7 @@ export function scheduleFrom(
 	const series = real.rescheduleFrom(state.series, original, rule);
 	const written = (series.changes ?? []).find((c) => !before.includes(c));
 	return addChange(
+		real,
 		{ ...state, series },
 		{ from: written?.from ?? original, ...policy },
 	);

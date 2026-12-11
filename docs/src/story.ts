@@ -1,6 +1,6 @@
 import type { Engine, PaymentPolicy, Rule } from "../../src";
 import {
-	addChange,
+	editFollowing,
 	type PlaygroundState,
 	deleteFollowing,
 	deleteOnly,
@@ -14,7 +14,6 @@ import {
 	scheduleFrom,
 	setPaid,
 	setSchedule,
-	shiftAt,
 	undoOccurrence,
 } from "./model";
 
@@ -24,12 +23,18 @@ import {
  */
 export type Op =
 	/** Starts the story with an entry; without one, the default salary. */
-	| { type: "create"; entry?: PlaygroundState }
+	| { type: "create"; id?: string; entry?: PlaygroundState }
 	| { type: "paid"; date: string; paid: boolean }
 	| { type: "paidUpTo"; date: string }
 	| { type: "editOnly"; date: string; patch: Patch; moveTo?: string }
 	/** `days` shifts this and later occurrences, on top of any shift already in effect. */
-	| { type: "editFollowing"; date: string; patch: Patch; days?: number }
+	| {
+			type: "editFollowing";
+			date: string;
+			patch: Patch;
+			days?: number;
+			moveTo?: string;
+	  }
 	| { type: "editAll"; patch: Patch; overwrite: boolean }
 	| { type: "deleteOnly"; date: string }
 	| { type: "deleteFollowing"; date: string }
@@ -61,6 +66,20 @@ export interface Step {
 	text: string;
 	detail?: string;
 	tone: Tone;
+}
+
+/** Give a newly created entry an identity that follows its story through edits and sharing. */
+export function newStory(steps: Step[]) {
+	const [first, ...rest] = steps;
+	if (first?.op.type !== "create")
+		throw new Error("A new story starts with a create step");
+	return {
+		steps: [
+			{ ...first, op: { ...first.op, id: crypto.randomUUID() } },
+			...rest,
+		],
+		selected: steps.length - 1,
+	};
 }
 
 export interface Replayed {
@@ -100,58 +119,38 @@ export function applyOp(
 		case "create":
 			return op.entry ?? initialState;
 		case "paid":
-			return setPaid(state, op.date, op.paid);
+			return setPaid(engine, state, op.date, op.paid);
 		case "paidUpTo": {
 			let next = state;
-			const cancelled = new Set(
-				(state.series.exceptions ?? [])
-					.filter((e) => e.cancelled)
-					.map((e) => e.date),
-			);
-			for (const original of engine.compile(state.series).originals()) {
+			const compiled = engine.compile(state.series);
+			for (const original of compiled.originals()) {
 				if (original > op.date) break;
-				if (!cancelled.has(original)) next = setPaid(next, original, true);
+				if (!compiled.occurrence(original)?.cancelled)
+					next = setPaid(engine, next, original, true);
 			}
 			return next;
 		}
 		case "editOnly":
-			return editOnly(state, op.date, op.patch, op.moveTo);
-		case "editFollowing": {
-			const next = addChange(state, {
-				from: op.date,
-				patch: Object.keys(op.patch).length ? op.patch : undefined,
-				shift:
-					op.days === undefined
-						? undefined
-						: shiftAt(state.series, op.date) + op.days,
-			});
-			// The occurrence the edit starts from takes it too: what its own edit set for the
-			// same fields (an amount, a move) would hide the new values on it.
-			const keys = Object.keys(op.patch);
-			if (!next.series.exceptions?.some((e) => e.date === op.date)) return next;
-			return {
-				...next,
-				series: engine.editOccurrence(
-					next.series,
-					op.date,
-					{
-						...(keys.length ? { unset: keys as never } : {}),
-						...(op.days === undefined ? {} : { moveTo: null }),
-					},
-					{ allowOrphan: true },
-				),
-			};
-		}
+			return editOnly(engine, state, op.date, op.patch, op.moveTo);
+		case "editFollowing":
+			return editFollowing(
+				engine,
+				state,
+				op.date,
+				op.patch,
+				op.days,
+				op.moveTo,
+			);
 		case "editAll":
 			return editAll(state, op.patch, op.overwrite);
 		case "deleteOnly":
-			return deleteOnly(state, op.date);
+			return deleteOnly(engine, state, op.date);
 		case "deleteFollowing":
 			return deleteFollowing(state, op.date);
 		case "restore":
-			return restore(state, op.date);
+			return restore(engine, state, op.date);
 		case "undo":
-			return undoOccurrence(state, op.date);
+			return undoOccurrence(engine, state, op.date);
 		case "removeEntry":
 			return removeEntry(state);
 		case "restoreEntry":
@@ -175,7 +174,7 @@ export function applyOp(
 			const compiled = engine.compile(state.series);
 			return (state.series.exceptions ?? [])
 				.filter((e) => !compiled.isOriginal(e.date))
-				.reduce((s, e) => undoOccurrence(s, e.date), state);
+				.reduce((s, e) => undoOccurrence(engine, s, e.date, true), state);
 		}
 	}
 }

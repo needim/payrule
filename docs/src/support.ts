@@ -138,9 +138,6 @@ export function buildRows(
 	const hasMore = originals.length > limit;
 	originals.length = Math.min(originals.length, limit);
 
-	const exceptions = new Map(
-		(state.series.exceptions ?? []).map((e) => [e.date, e]),
-	);
 	const changes = state.series.changes ?? [];
 
 	const rows: Row[] = originals.map((original, k) => {
@@ -173,7 +170,7 @@ export function buildRows(
 			n: k + 1,
 			original,
 			occurrence,
-			cancelled: !!exceptions.get(original)?.cancelled,
+			cancelled: occurrence?.cancelled ?? false,
 			data,
 			changed,
 			changeStarts,
