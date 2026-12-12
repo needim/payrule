@@ -7,6 +7,7 @@ import {
 	Suspense,
 	useEffect,
 } from "react";
+import { ReleaseVersion } from "./Chrome";
 import { CodeBlock } from "./CodeBlock";
 import { OrphanedEdit, RowsVsRule, SyncChecklist, Timings } from "./Design";
 import { Example, HoverOrTap, Household } from "./Example";
@@ -80,6 +81,7 @@ const components: MDXComponents = {
 	HoverOrTap,
 	Household,
 	Callout,
+	ReleaseVersion,
 	Term,
 	Person,
 	RowsVsRule,

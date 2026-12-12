@@ -162,6 +162,23 @@ describe("yearly", () => {
 		).toEqual(["2024-12-30", "2025-12-29"]);
 	});
 
+	it.each([
+		["53MO", "2024-12-30"],
+		["-53MO", "2024-01-01"],
+	] as const)(
+		"matches %s only in years with 53 Mondays",
+		(weekday, expected) => {
+			// 2024 starts on Monday. 2025 has only 52 Mondays.
+			expect(
+				dates(
+					"2024-01-01",
+					{ freq: "yearly", byWeekday: [weekday] },
+					"2025-12-31",
+				),
+			).toEqual([expected]);
+		},
+	);
+
 	it("applies bySetPos to the whole year or to each month", () => {
 		const rule: Rule = {
 			freq: "yearly",

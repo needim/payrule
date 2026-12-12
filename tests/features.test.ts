@@ -469,6 +469,8 @@ describe("RRULE", () => {
 				"RRULE frequency HOURLY is not supported: daily is the smallest",
 			],
 			["FREQ=WEEKLY;BYYEARDAY=1", "RRULE part BYYEARDAY is not supported"],
+			["FREQ=MONTHLY;X=1", "RRULE part X is not supported"],
+			["FREQ=MONTHLY;=1", "Invalid RRULE part: =1"],
 			[
 				"FREQ=WEEKLY;WKST=XX",
 				'Invalid RRULE: weekStart must be a weekday code (MO … SU), got "XX"',

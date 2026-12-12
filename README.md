@@ -22,6 +22,10 @@
 
 ---
 
+> **I recommend waiting for v1 before using PayRule.** The API and the format of saved schedules may still change.
+>
+> I'm developing PayRule for [Wageso](https://wageso.com). The app doesn't use PayRule yet. [Mini Wageso](https://payrule.ned.im/demo/) is a separate demo.
+
 PayRule turns **"rent on the 1st"**, **"salary on the last business day, paid the next business day"** or **"gym every other Monday and Thursday"** into dated occurrences, with due dates and every edit a person makes along the way: one occurrence ("this month it was 1,250"), this and following ("from now on it's 1,100", "from now on on the 5th"), cancelled and moved payments, ending a series.
 
 It works like a repeating event in your calendar: one iCalendar-style rule and its edits are stored, **never the occurrences**. That's what makes entries with no end, and the edits people make to them, easy.

@@ -1,3 +1,4 @@
+import { requireCount, checkChanges, checkInstallments } from "./invariants";
 import { type DateAdapter, isoDateAdapter } from "./adapters";
 import {
 	type BusinessCalendar,
@@ -346,7 +347,9 @@ export interface Engine<D> {
 	 *   change, the new rule gets the remaining seven (unless it sets `count` or `until`).
 	 *   A later change of rule that would cut them off starts after the last of them, and
 	 *   keeps as many occurrences as it had. The series end extends to the last installment
-	 *   kept. A replacement that gives no date before its explicit end moves nothing.
+	 *   kept. If a replacement cannot supply the inherited number of installments,
+	 *   the edit throws a PayruleError. Set an explicit count or end to choose a new
+	 *   length. A replacement that gives no date before its explicit end moves nothing.
 	 * - A rule with an end keeps its end (unless the new rule sets `count` or `until`).
 	 * - Fields on a rule travel with it. Pass `edit` to set terms on the new rule.
 	 *   These replace matching fields on the selected day and the new boundary.
@@ -637,14 +640,13 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 			const deferred = compiled.occurrence(originalDate);
 			if (deferred?.cancelled)
 				throw new PayruleError(`${iso(originalDate)} is already cancelled`);
-			if (compiled.size() === null)
+			const tail = compiled[DAYS].tail();
+			if (tail?.last == null)
 				throw new PayruleError(
 					"The series has no end to defer to; cancel the occurrence instead",
 				);
-			let last: D | null = null;
-			for (const original of compiled.originals()) last = original;
-			// The series has an end, and the rule gives `originalDate`: there is a last one.
-			const lastDay = toDay(last as D, "date");
+			const { size, last: lastDay } = tail;
+			const last = dateOf(lastDay);
 			// The rule in effect on the last date: set by the latest change up to it (of several
 			// on one day, the last stored, as compile reads them), or the series' own.
 			const changes = [...(series.changes ?? [])];
@@ -675,10 +677,10 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 				...withRule(rule && { ...rule, count: null, until: null }),
 				until: null,
 			});
-			const next = open.nextOriginal(last as D);
+			const next = open.nextOriginal(last);
 			if (next === null)
 				throw new PayruleError(
-					`The rule gives no date after ${iso(last as D)} to defer to`,
+					`The rule gives no date after ${iso(last)} to defer to`,
 				);
 			const nextDay = toDay(next, "date");
 			// An edit stored for that date would land on the added payment.
@@ -705,9 +707,11 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 				...deferOptions?.defaults,
 				...deferred?.patch,
 			};
+			const extendedPlan = compile(lengthened);
+			requireCount("deferOccurrence", size + 1, extendedPlan.size());
 			const there: Record<string, unknown> = {
 				...deferOptions?.defaults,
-				...compile(lengthened).occurrence(next)?.patch,
+				...extendedPlan.occurrence(next)?.patch,
 			};
 			const keys = deferOptions?.carry ?? Object.keys({ ...data, ...there });
 			const carried = Object.fromEntries(
@@ -997,6 +1001,8 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 					// Both replaced the rule, one at the original boundary. Resolve
 					// the two complete replacements here, before field merging.
 					b.delete(prior);
+					// Either complete replacement may win at this original boundary.
+					moved.delete(prior);
 				}
 				conflicts.push({
 					path: `changes[${iso(dateOf(anchor))}].schedule`,
@@ -1026,6 +1032,7 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 				],
 				(c) => c.from,
 			);
+			checkChanges(changes, toDay, moved);
 			const exceptions = list(
 				"exceptions",
 				"date",
@@ -1080,6 +1087,7 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 			const changes = groupByDay(series.changes, (c) => c.from).flatMap(
 				([day, records]) => changesOn(day, records),
 			);
+			checkChanges(changes, toDay);
 			const result: Series<D, never> = { ...(series as Series<D, never>) };
 			delete result.changes;
 			delete result.exceptions;
@@ -1337,10 +1345,11 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 				return count;
 			};
 			// A counted rule keeps its count: what is left of it from this occurrence on.
-			let next = rule;
-			if (current?.count != null && rule.count == null && rule.until == null) {
-				next = { ...rule, count: countBefore(day, nextRule) };
-			}
+			const inherited =
+				current?.count != null && rule.count == null && rule.until == null
+					? countBefore(day, nextRule)
+					: null;
+			let next = inherited === null ? rule : { ...rule, count: inherited };
 			// And a rule with an end keeps its end.
 			const keptUntil =
 				rule.count == null && rule.until == null
@@ -1368,7 +1377,7 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 			// A start-only change stays on its date and resets the inherited rule's phase.
 			// The probes must see those same anchors when finding the last installment.
 			const anchors = changes.filter(
-				(c) =>
+				(c): c is typeof c & { start: D } =>
 					c.rule === undefined &&
 					c.start != null &&
 					toDay(c.from, "from") > day,
@@ -1416,31 +1425,50 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 			// The new rule's stretch holds its occurrences: the first, or all of a count. A later
 			// change of rule (or a pause) that would cut them off starts the day after the last,
 			// and holds as many occurrences as it did, so it can push the next one in turn.
-			let reach =
-				firstDay !== null && next.count != null
-					? kth(probe[DAYS].originals(firstDay), next.count, day)
-					: (firstDay ?? day);
 			const later = changes.filter(
 				(change) =>
 					change.rule !== undefined && toDay(change.from, "from") > day,
 			);
-			const pushed = new Map<object, EpochDay>();
+			// Only a later boundary or the series end can need pushing.
+			let reach =
+				firstDay !== null &&
+				next.count != null &&
+				(later.length > 0 || series.until != null)
+					? kth(probe[DAYS].originals(firstDay), next.count, day)
+					: (firstDay ?? day);
+			const pushed = new Map<object, { from: EpochDay; anchor: D }>();
+			const retained = new Map<EpochDay, number>();
+			if (inherited !== null) retained.set(fromDay, inherited);
 			// A pushed rule that ends by date ends on the last of the occurrences it holds, so
 			// that moving it doesn't end it before it starts.
 			const untils = new Map<object, EpochDay>();
 			for (const [i, change] of later.entries()) {
 				if (toDay(change.from, "from") > reach) break;
 				const start = reach + 1;
-				pushed.set(change, start);
 				const after = later[i + 1];
+				const end = after === undefined ? Infinity : toDay(after.from, "from");
+				// Preserve the last anchor already in effect in this phase. A
+				// start-only edit passed during the push stays on its date, but
+				// must still govern this rule when the rule starts again.
+				const original = toDay(change.from, "from");
+				let anchor = change.start ?? change.from;
+				for (const c of anchors) {
+					const at = toDay(c.from, "from");
+					if (at >= start || at >= end) break;
+					if (at >= original) anchor = c.start;
+				}
+				pushed.set(change, { from: start, anchor });
 				if (change.rule == null) continue;
 				const ends = change.rule.until != null;
-				if (after === undefined && !ends && series.until == null) continue;
-				const end =
-					after === undefined
-						? Number.POSITIVE_INFINITY
-						: toDay(after.from, "from");
-				const held = countBefore(toDay(change.from, "from"), end);
+				if (
+					after === undefined &&
+					!ends &&
+					series.until == null &&
+					change.rule.count == null
+				)
+					continue;
+				const held = countBefore(original, end);
+				if (held && change.rule.count != null) retained.set(start, held);
 				const date = adapter.fromParts(fromEpochDay(start));
 				const moved = compile({
 					start: date,
@@ -1449,7 +1477,7 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 						{
 							from: date,
 							rule: { ...change.rule, count: null, until: null },
-							start: change.start ?? change.from,
+							start: anchor,
 						},
 						...anchors.filter((c) => toDay(c.from, "from") >= start),
 					],
@@ -1460,9 +1488,9 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 			}
 			const stepped = changes.flatMap((change) => {
 				const at = toDay(change.from, "from");
-				const start = pushed.get(change);
+				const move = pushed.get(change);
 				const until = untils.get(change);
-				if (start !== undefined)
+				if (move !== undefined)
 					return {
 						...change,
 						...(until === undefined
@@ -1473,11 +1501,8 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 										until: adapter.fromParts(fromEpochDay(until)),
 									},
 								}),
-						from: adapter.fromParts(fromEpochDay(start)),
-						// Anchored where it was, so its phase holds.
-						...(change.rule === null
-							? {}
-							: { start: change.start ?? copy(change.from) }),
+						from: adapter.fromParts(fromEpochDay(move.from)),
+						...(change.rule === null ? {} : { start: copy(move.anchor) }),
 					};
 				if (at <= fromDay || at > day) return change;
 				if (change.rule === undefined)
@@ -1500,11 +1525,24 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 					: null;
 			const ended =
 				seriesEnd === null ? series : { ...series, until: seriesEnd };
-			return writeChange({ ...ended, changes: stepped }, from, {
+			// A pause or an empty phase and its successor may be pushed to the
+			// same day. Fold the schedules in order, keeping independent terms apart.
+			const normalized = pushed.size
+				? groupByDay(stepped, (c) => c.from).flatMap(([at, records]) =>
+						changesOn(at, records),
+					)
+				: stepped;
+			const saved = writeChange({ ...ended, changes: normalized }, from, {
 				...edit,
 				rule: next,
 				...(from === originalDate ? {} : { start: copy(originalDate) }),
 			});
+			if (retained.size) {
+				const consumed = new Map<EpochDay, number>();
+				compileSeries(saved, adapter, calendars, writeDate, consumed);
+				checkInstallments(retained, consumed);
+			}
+			return saved;
 		},
 	};
 	return engine;

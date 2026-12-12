@@ -1,6 +1,8 @@
 import { describe, it, expect } from "vite-plus/test";
 import fc from "fast-check";
 import { createEngine, type Exception, type Rule, type Series } from "../src";
+import { referencePlan } from "./reference-engine";
+import { addDays } from "./monthly";
 import { referenceDueDate } from "./corpus-reference";
 import { isoDateAdapter } from "../src/adapters";
 import { fromEpochDay, toEpochDay } from "../src/calendar";
@@ -447,3 +449,129 @@ it("holiday ranges match walking originals on fresh and previously queried calen
 		{ numRuns: 400 },
 	);
 }, 30_000);
+
+// The oracle calculates targets from the initial input, then maintains its own
+// edit history. Feeding the engine's saved data back to it could hide a lost edit.
+it(
+	"agrees with independent civil dates before and after edits and compaction",
+	{ timeout: 30000 },
+	() => {
+		fc.assert(
+			fc.property(
+				series,
+				rule,
+				fc.integer({ min: -45, max: 45 }),
+				fc.nat(),
+				(s, replacement, shift, index) => {
+					const until = addDays(s.start, 399);
+					const calendar = {
+						holidays,
+						weekendDays: [5, 6],
+						covers: { from: addDays(s.start, 16), to: addDays(until, -10) },
+						holidayRules: [
+							{ month: 1, day: 1, observed: "next" as const },
+							{ month: 12, day: 25, observed: "nearest" as const },
+						],
+					};
+					const make = () => createEngine({ calendars: { default: calendar } });
+					const writer = make();
+					const input: Series = {
+						...s,
+						until,
+						rule: { ...s.rule, count: s.rule.count ?? 24 },
+					};
+					const baseline = referencePlan(input, calendar, until);
+					const first = baseline.rows[0];
+					const target = baseline.rows[index % baseline.rows.length];
+					const compare = (
+						saved: Series,
+						expected: typeof baseline,
+						from: string,
+					) => {
+						const to = addDays(from, 52);
+						const reused = make().compile(saved);
+						reused.previous(until, { by: "dueDate" });
+						expect([...reused.originals()]).toEqual(
+							expected.rows.map((r) => r.originalDate),
+						);
+						expect(reused.size()).toBe(expected.rows.length);
+						expect(reused.orphans()).toEqual(expected.orphans);
+						for (const [i, r] of expected.rows.entries()) {
+							expect(reused.ordinal(r.originalDate)).toBe(i + 1);
+							expect(reused.occurrence(r.originalDate)).toEqual(r);
+							expect(reused.provisional(r.originalDate), r.originalDate).toBe(
+								expected.provisional.has(r.originalDate),
+							);
+						}
+						for (const by of ["date", "dueDate"] as const) {
+							for (const compiled of [make().compile(saved), reused]) {
+								for (const includeCancelled of [false, true])
+									expect(
+										compiled.between(from, to, { by, includeCancelled }),
+									).toEqual(expected.between(from, to, by, includeCancelled));
+								expect(compiled.next(from, { by, inclusive: true })).toEqual(
+									expected.next(from, by),
+								);
+								expect(compiled.previous(to, { by, inclusive: true })).toEqual(
+									expected.previous(to, by),
+								);
+								expect(compiled.upcoming(from, 4, { by })).toEqual(
+									expected.upcoming(from, 4, by),
+								);
+							}
+						}
+					};
+					compare(input, baseline, target?.originalDate ?? s.start);
+					fc.pre(first !== undefined && target !== undefined);
+					const from = target.originalDate;
+					const moved = { moveTo: addDays(from, shift), patch: { paid: true } };
+					const terms = {
+						shift,
+						patch: { amount: 125 },
+						payment: { grace: 2, roll: "following" as const },
+					};
+					const change = {
+						rule: { ...replacement, count: replacement.count ?? 18 },
+					};
+					const exceptions: Exception[] = [
+						{ date: first.originalDate, ...moved },
+					];
+					const last = baseline.rows.at(-1);
+					let saved = writer.editOccurrence(input, first.originalDate, moved);
+					if (last && last !== first) {
+						saved = writer.editOccurrence(saved, last.originalDate, {
+							cancelled: true,
+						});
+						exceptions.push({ date: last.originalDate, cancelled: true });
+					}
+					saved = writer.editFollowing(saved, from, terms);
+					compare(
+						saved,
+						referencePlan(
+							{ ...input, exceptions, changes: [{ from, ...terms }] },
+							calendar,
+							until,
+						),
+						from,
+					);
+					saved = writer.editFollowing(saved, from, change);
+					const expected = referencePlan(
+						{
+							...input,
+							exceptions,
+							changes: [
+								{ from, ...terms },
+								{ from, ...change },
+							],
+						},
+						calendar,
+						until,
+					);
+					compare(saved, expected, from);
+					compare(writer.compact(saved), expected, from);
+				},
+			),
+			{ numRuns: 180 },
+		);
+	},
+);

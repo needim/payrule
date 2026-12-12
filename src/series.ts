@@ -1,3 +1,4 @@
+import { uniqueOriginals } from "./invariants";
 import type { DateAdapter } from "./adapters";
 import {
 	type BusinessCalendar,
@@ -363,6 +364,7 @@ export interface InternalSeries<D, P> extends CompiledSeries<D, P> {
 		at(original: EpochDay): Found<P> | null;
 		continues(segment: Segment<unknown>, past: EpochDay): boolean;
 		originals(from?: EpochDay, to?: EpochDay): Generator<EpochDay>;
+		tail(): { size: number; last: EpochDay | undefined } | null;
 	};
 }
 
@@ -371,6 +373,7 @@ export function compileSeries<D, P>(
 	adapter: DateAdapter<D>,
 	calendars: ReadonlyMap<string, BusinessCalendar>,
 	writeDate?: (day: EpochDay) => D,
+	consumed?: Map<EpochDay, number>,
 ): InternalSeries<D, P> {
 	const fail = (message: string): never => {
 		throw new PayruleError(message);
@@ -580,6 +583,9 @@ export function compileSeries<D, P>(
 		}
 	}
 
+	// When all active segments are counted this pass also gives size().
+	let knownSize: number | null = 0;
+	let lastCounted: EpochDay | undefined;
 	// Apply `count`: a rule ends on its count-th original date. The count runs on through
 	// changes that keep the rule (data, a new `start`, a shift, a payment policy), each segment
 	// counted with its own anchor, and starts again where a change sets `rule`.
@@ -594,7 +600,10 @@ export function compileSeries<D, P>(
 				countFrom = Number.POSITIVE_INFINITY;
 				remaining = count ?? 0;
 			}
-			if (count == null || !segment.rule) return;
+			if (count == null || !segment.rule) {
+				if (segment.to >= segment.from) knownSize = null;
+				return;
+			}
 			if (remaining <= 0) {
 				segment.to = segment.from - 1;
 				return;
@@ -605,16 +614,20 @@ export function compileSeries<D, P>(
 				countFrom = Math.min(countFrom, r.periodStart(i));
 			}
 			segment.countFrom = countFrom;
+			const before = remaining;
 			let last = segment.from - 1;
 			for (const day of segmentOriginals(segment, segment.from)) {
-				if (--remaining === 0) {
-					segment.to = Math.min(segment.to, day);
-					return;
-				}
 				last = day;
+				if (--remaining === 0) break;
 			}
-			// Only dates actually visited belong to an exhausted count.
+			// Record actual originals, including across data-only and anchor
+			// changes. An end or a filter may have exhausted the rule early.
 			segment.to = last;
+			if (knownSize !== null) {
+				knownSize += before - remaining;
+				if (before > remaining) lastCounted = last;
+			}
+			consumed?.set(segment.ruleFrom, count - remaining);
 		});
 	}
 
@@ -824,7 +837,8 @@ export function compileSeries<D, P>(
 			}
 		}
 		// One ordinary stream is already in date order and limited.
-		if (!byDue && segments.length === 1 && !placing.length) return found;
+		if (!byDue && segments.length === 1 && !placing.length)
+			return uniqueOriginals(found);
 		// Occurrences an exception places (a move, or a due date set exactly when matching by
 		// due date) are found by their exception: they can be any distance from their original.
 		// The index is sorted by match day, so only those in the range are visited.
@@ -844,7 +858,7 @@ export function compileSeries<D, P>(
 		// By the match day: the date, or the due date when selecting by it.
 		found.sort((a, b) => a.day - b.day || a.original - b.original);
 		if (found.length > limit) found.length = limit;
-		return found;
+		return uniqueOriginals(found);
 	};
 
 	// Only an ordinary payment near a segment's edge can put a due date beyond that edge.
@@ -994,6 +1008,14 @@ export function compileSeries<D, P>(
 			collect,
 			build,
 			originals: originalDays,
+			// size() visits a finite plan only when the count pass could not.
+			// Either path already found its last date, including cancellations.
+			tail() {
+				const size = compiled.size();
+				return size === null
+					? null
+					: { size, last: knownSize === null ? counted.at(-1) : lastCounted };
+			},
 			continues(segment, past) {
 				// A data-only change can split a long interval. Count may also
 				// leave later segments empty once the last payment is reached.
@@ -1144,6 +1166,7 @@ export function compileSeries<D, P>(
 		},
 
 		size() {
+			if (knownSize !== null) return knownSize;
 			if (segments.some((s) => s.rule && s.to === Number.POSITIVE_INFINITY))
 				return null;
 			// Every segment that gives dates ends, so this is the series' last day.

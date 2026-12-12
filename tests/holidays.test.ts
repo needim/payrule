@@ -200,7 +200,8 @@ describe("holiday rules", () => {
 					calendars: { tr: { holidayRules: [rule as HolidayRule] } },
 				}),
 			).toThrow(message);
-		fails(null, /holidayRules\[0\] in tr: must be an object/);
+		for (const invalid of [null, 123, "holiday", []])
+			fails(invalid, /holidayRules\[0\] in tr: must be an object/);
 		fails({ month: 1 }, /exactly one of day, weekday or easter/);
 		fails({ month: 1, day: 1, easter: 0 }, /exactly one of/);
 		fails({ easter: 0.5 }, /easter must be a whole number of days/);

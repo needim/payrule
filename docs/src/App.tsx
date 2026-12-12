@@ -63,6 +63,14 @@ import {
 	scenarioById,
 	scenarioFromHash,
 } from "./scenarios";
+import {
+	appendStep,
+	recordStory,
+	undoStory,
+	redoStory,
+	type History,
+	type Story,
+} from "./history";
 import { decodeShared, encodeShared, isSharedLink } from "./share";
 import {
 	CashFlow,
@@ -229,21 +237,6 @@ const VIEWS: Option<View>[] = [
 	{ value: "flow", label: "Cash flow" },
 ];
 
-/** The story at one moment: its steps and the one being viewed. */
-interface Story {
-	steps: Step[];
-	selected: number;
-}
-
-/** Undo/redo over the story. Each entry keeps the story before (or after) a change and its name. */
-interface History {
-	now: Story;
-	past: { story: Story; label: string }[];
-	future: { story: Story; label: string }[];
-}
-
-const HISTORY_LIMIT = 200;
-
 export function App() {
 	// The hash this page opened with, read once: the URL is rewritten as the story changes.
 	const [opening] = useState(() => window.location.hash);
@@ -258,38 +251,11 @@ export function App() {
 	/** Changes the story and records it, so undo can step back; a new change clears redo. */
 	const commit = useCallback(
 		(label: string, next: (now: Story) => Story) =>
-			setHistory((h) => {
-				const story = next(h.now);
-				// A change that changes nothing (Start over at the start, the sample over itself) isn't kept.
-				if (JSON.stringify(story) === JSON.stringify(h.now)) return h;
-				return {
-					now: story,
-					past: [...h.past, { story: h.now, label }].slice(-HISTORY_LIMIT),
-					future: [],
-				};
-			}),
+			setHistory((h) => recordStory(h, label, next(h.now))),
 		[],
 	);
-	const undo = () =>
-		setHistory((h) => {
-			const last = h.past.at(-1);
-			if (!last) return h;
-			return {
-				now: last.story,
-				past: h.past.slice(0, -1),
-				future: [{ story: h.now, label: last.label }, ...h.future],
-			};
-		});
-	const redo = () =>
-		setHistory((h) => {
-			const [next, ...rest] = h.future;
-			if (!next) return h;
-			return {
-				now: next.story,
-				past: [...h.past, { story: h.now, label: next.label }],
-				future: rest,
-			};
-		});
+	const undo = () => setHistory(undoStory);
+	const redo = () => setHistory(redoStory);
 	/** Selecting a step only looks at the story; it isn't a change to undo. */
 	const setSelected = (index: number) =>
 		setHistory((h) => ({ ...h, now: { ...h.now, selected: index } }));
@@ -384,13 +350,9 @@ export function App() {
 
 	const run = useCallback(
 		(op: Op, text: string, tone: Tone, detail?: string) => {
-			commit(`Add “${text}”`, (now) => ({
-				steps: [
-					...now.steps.slice(0, now.selected + 1),
-					{ op, text, tone, detail },
-				],
-				selected: now.selected + 1,
-			}));
+			commit(`Add “${text}”`, (now) =>
+				appendStep(now, { op, text, tone, detail }),
+			);
 			setModal(null);
 		},
 		[commit],

@@ -182,25 +182,21 @@ function memberLine(name: string, optional: boolean, type: string): string {
  * doesn't compile. `explicitTrigger`: only blocks marked ```ts twoslash (the pages); the API
  * reference checks everything it highlights.
  */
-const twoslashInstances = new Map<boolean, ShikiTransformer>();
 function twoslash(explicitTrigger: boolean): ShikiTransformer {
-	let transformer = twoslashInstances.get(explicitTrigger);
-	if (!transformer) {
-		transformer = transformerTwoslash({
-			explicitTrigger,
-			renderer: twoslashRenderer,
-			twoslashOptions: {
-				compilerOptions: {
-					strict: true,
-					moduleResolution: 100, // bundler
-					paths: { payrule: [`${repo}/src/index.ts`] },
-				},
+	return transformerTwoslash({
+		explicitTrigger,
+		renderer: twoslashRenderer,
+		twoslashOptions: {
+			compilerOptions: {
+				strict: true,
+				moduleResolution: 100, // bundler
+				paths: { payrule: [`${repo}/src/index.ts`] },
 			},
-		});
-		twoslashInstances.set(explicitTrigger, transformer);
-	}
-	return transformer;
+		},
+	});
 }
+
+const pageTransformers = [twoslash(true), wrapLines, docsHighlight];
 
 /** Examples import Temporal from temporal-polyfill; the docs don't install it, so its types
  * come from this file, hidden above the cut. */
@@ -225,14 +221,34 @@ declare module "temporal-polyfill" {
 function api(): Plugin {
 	const id = "virtual:payrule-api";
 	const namesId = "virtual:payrule-api-names";
+	const sourceDir = `${repo}/src`;
 	return {
 		name: "payrule-api",
+		buildStart() {
+			this.addWatchFile(sourceDir);
+		},
+		hotUpdate({ file, modules }) {
+			if (!file.startsWith(`${sourceDir}/`) || !file.endsWith(".ts")) return;
+			// Twoslash caches both file contents and types. Rehype holds this array
+			// across edits, so give it a fresh checker when the library changes.
+			if (this.environment.name === "client")
+				pageTransformers[0] = twoslash(true);
+			// Source read by TypeScript isn't an import in Vite's client or SSR graph.
+			const affected = [...modules];
+			for (const mod of this.environment.moduleGraph.idToModuleMap.values()) {
+				if (
+					mod.id?.endsWith(".mdx") ||
+					mod.id === `\0${id}` ||
+					mod.id === `\0${namesId}`
+				)
+					affected.push(mod);
+			}
+			return affected;
+		},
 		resolveId: (source) =>
 			source === id || source === namesId ? `\0${source}` : undefined,
 		async load(resolved) {
 			if (resolved !== `\0${id}` && resolved !== `\0${namesId}`) return;
-			// Rebuild when the library changes.
-			this.addWatchFile(new URL("../src", import.meta.url).pathname);
 			if (resolved === `\0${namesId}`) {
 				const names = Object.fromEntries(
 					readApi(new URL("..", import.meta.url).pathname).map((e) => [
@@ -259,13 +275,14 @@ function api(): Plugin {
 					transformers: [wrapLines, transformer],
 				});
 			// Checked like the pages' examples: code that no longer compiles fails the build.
+			const apiTwoslash = twoslash(false);
 			const checked = (code: string) => {
 				try {
 					return highlighter.codeToHtml(code, {
 						lang: "ts",
 						theme: "payrule",
 						mergeSameStyleTokens: true,
-						transformers: [twoslash(false), wrapLines, transformer],
+						transformers: [apiTwoslash, wrapLines, transformer],
 					});
 				} catch (error) {
 					const shown = code.split("// ---cut---\n").pop() ?? code;
@@ -422,20 +439,7 @@ export default defineConfig({
 				rehypePlugins: [
 					rehypeSlug,
 					rehypeInlineCode,
-					[
-						rehypeShiki,
-						{
-							theme,
-							transformers: [
-								// ```ts twoslash blocks are type-checked against the library's
-								// source, with the types shown on hover: an example that no longer
-								// compiles fails the build.
-								twoslash(true),
-								wrapLines,
-								docsHighlight,
-							],
-						},
-					],
+					[rehypeShiki, { theme, transformers: pageTransformers }],
 				],
 			}),
 		},
