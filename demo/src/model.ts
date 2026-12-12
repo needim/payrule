@@ -2,7 +2,6 @@
 // `Series`, stored with the `version` of PayRule's stored shape. Lists use `engine.between`,
 // reminders `engine.remindersBetween`. A schedule change carries payment history in a batch
 // with `mergeException` so each new date keeps the same fields as a single `moveException`.
-// Two tabs editing the same ledger meet in `mergeEntries`, a three-way `engine.merge`.
 import {
 	type Calendar,
 	type CompiledSeries,
@@ -952,88 +951,4 @@ export function scheduleOf({ series, plan }: Entry, original: string) {
 	if (rule?.count != null && plan.count != null)
 		rule = { ...rule, count: plan.count };
 	return { rule, start };
-}
-
-// ————— two tabs —————
-
-const same = (a: unknown, b: unknown) =>
-	JSON.stringify(a) === JSON.stringify(b);
-
-/** A field both sides may have changed: one side's change wins over no change. */
-function pick<T>(base: T, mine: T, theirs: T, conflict: () => void): T {
-	if (same(mine, base) || same(mine, theirs)) return theirs;
-	if (!same(theirs, base)) conflict();
-	return same(theirs, base) ? mine : theirs;
-}
-
-export interface EntriesMerge {
-	entries: Entry[];
-	/** Fields both sides changed differently, and entries one side deleted while the other edited. */
-	conflicts: number;
-}
-
-/**
- * The ledger after another tab saved over this one's: `base` is what this tab last read or
- * wrote, `mine` what it has now, `theirs` what the other tab wrote. Each entry's fields are
- * merged one by one and its series with `engine.merge`; where both changed the same thing,
- * the other tab's (the later edit) is kept and counted as a conflict. An entry one side
- * deleted goes, unless the other side edited it.
- */
-export function mergeEntries(
-	engine: Engine<string>,
-	base: readonly Entry[],
-	mine: readonly Entry[],
-	theirs: readonly Entry[],
-): EntriesMerge {
-	const byId = (list: readonly Entry[]) =>
-		new Map(list.map((entry) => [entry.id, entry]));
-	const was = byId(base);
-	const ours = byId(mine);
-	const theirsById = byId(theirs);
-	let conflicts = 0;
-	const conflict = () => {
-		conflicts++;
-	};
-	const entries: Entry[] = [];
-	for (const entry of theirs) {
-		const old = was.get(entry.id);
-		const own = ours.get(entry.id);
-		if (!old) {
-			entries.push(entry);
-			continue;
-		}
-		if (!own) {
-			// Deleted here: it stays deleted unless the other tab changed it since.
-			if (!same(entry, old)) {
-				conflict();
-				entries.push(entry);
-			}
-			continue;
-		}
-		const merged = engine.merge(old.series, own.series, entry.series, {
-			prefer: "theirs",
-		});
-		conflicts += merged.conflicts.length;
-		if (merged.issues.length > 0) conflict();
-		entries.push({
-			id: entry.id,
-			name: pick(old.name, own.name, entry.name, conflict),
-			kind: pick(old.kind, own.kind, entry.kind, conflict),
-			amount: pick(old.amount, own.amount, entry.amount, conflict),
-			person: pick(old.person, own.person, entry.person, conflict),
-			plan: pick(old.plan, own.plan, entry.plan, conflict),
-			series: merged.issues.length > 0 ? entry.series : merged.series,
-		});
-	}
-	for (const entry of mine) {
-		if (theirsById.has(entry.id)) continue;
-		const old = was.get(entry.id);
-		// Added here, or deleted there after this tab changed it.
-		if (!old) entries.push(entry);
-		else if (!same(entry, old)) {
-			conflict();
-			entries.push(entry);
-		}
-	}
-	return { entries, conflicts };
 }

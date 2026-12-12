@@ -1,6 +1,5 @@
 // The app's state: the entries, three settings, and the versions before each edit for Undo.
-// A reducer over plain data; the browser's storage is read once and written after a change,
-// and read again when another tab writes it (`sync`, merged in `App.tsx`).
+// A reducer over plain data; the browser's storage is read once and written after a change.
 import { SERIES_VERSION } from "payrule";
 import type { Lang } from "./i18n.ts";
 import {
@@ -32,9 +31,7 @@ export type Action =
 	| { type: "undo" }
 	| { type: "lang"; lang: Lang }
 	| { type: "holidays"; on: boolean }
-	| { type: "reminder"; reminder: ReminderSetting | null }
-	/** Another tab's ledger merged into this one's. Undo can't reach behind it. */
-	| { type: "sync"; ledger: Ledger };
+	| { type: "reminder"; reminder: ReminderSetting | null };
 
 const HISTORY = 30;
 
@@ -76,15 +73,10 @@ export function reduce(state: State, action: Action): State {
 			return { ...state, holidays: action.on };
 		case "reminder":
 			return { ...state, reminder: action.reminder };
-		case "sync":
-			return {
-				...action.ledger,
-				past: [],
-			};
 	}
 }
 
-export const KEY = "mini-wageso:v1";
+const KEY = "mini-wageso:v1";
 
 /** What is stored: the state without its history. */
 export interface Ledger {

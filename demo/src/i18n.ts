@@ -165,8 +165,6 @@ const en = {
 	deferred: "Moved to the end",
 	newer:
 		"The data saved in this browser is from a newer Mini Wageso, so this is the sample household. Your first edit here replaces that data.",
-	synced: "Updated from another tab",
-	conflictsKept: "conflicting edits, the other tab's kept",
 };
 
 type Strings = typeof en;
@@ -329,8 +327,6 @@ const tr: Strings = {
 	deferred: "Sona ertelendi",
 	newer:
 		"Bu tarayıcıda kayıtlı veri daha yeni bir Mini Wageso'dan, bu yüzden örnek hane gösteriliyor. Burada yapacağın ilk düzenleme o verinin yerine geçer.",
-	synced: "Başka bir sekmeden güncellendi",
-	conflictsKept: "çakışan düzenleme, diğer sekmeninki kaldı",
 };
 
 export const STRINGS: Record<Lang, Strings> = { en, tr };

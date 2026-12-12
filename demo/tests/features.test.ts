@@ -1,5 +1,5 @@
 // The 0.9 features as the app uses them: series stored with their version, reminders, putting
-// a payment off to the end, and two tabs merging their ledgers.
+// a payment off to the end.
 import { SERIES_VERSION } from "payrule";
 import { describe, expect, test, vi } from "vite-plus/test";
 import {
@@ -13,7 +13,6 @@ import {
 	installment,
 	makeEngine,
 	markPaid,
-	mergeEntries,
 	nextDue,
 	previewDefer,
 	remindersDue,
@@ -236,96 +235,4 @@ describe("paying at the end", () => {
 		});
 		expect(reduce(deferred, { type: "undo" }).entries).toEqual([loan]);
 	});
-});
-
-describe("two tabs", () => {
-	test("each side's edits to one entry are kept", () => {
-		const mine = markPaid(engine, rent, "2026-10-20", true);
-		const theirs = changeAmount(engine, rent, "2026-12-20", 1100, "one");
-		const { entries, conflicts } = mergeEntries(
-			engine,
-			[rent],
-			[mine],
-			[theirs],
-		);
-		expect(conflicts).toBe(0);
-		const [merged] = entries;
-		if (!merged) throw new Error("no entry");
-		expect(row(merged, "2026-10-20").status).toBe("paid");
-		expect(row(merged, "2026-12-20").amount).toBe(1100);
-	});
-
-	test("the same field changed on both sides keeps the other tab's", () => {
-		const mine = changeAmount(engine, rent, "2026-12-20", 900, "one");
-		const theirs = changeAmount(engine, rent, "2026-12-20", 1100, "one");
-		const { entries, conflicts } = mergeEntries(
-			engine,
-			[rent],
-			[{ ...mine, name: "Flat" }],
-			[{ ...theirs, name: "Home" }],
-		);
-		expect(conflicts).toBe(2);
-		const [merged] = entries;
-		if (!merged) throw new Error("no entry");
-		expect(merged.name).toBe("Home");
-		expect(row(merged, "2026-12-20").amount).toBe(1100);
-	});
-
-	test("entries added on either side stay; a deletion wins over no change", () => {
-		const added = createEntry("new", draft({ name: "Gym" }));
-		const theirsAdded = createEntry("other", draft({ name: "Phone" }));
-		expect(
-			mergeEntries(
-				engine,
-				[rent, internet],
-				[rent, internet, added],
-				[internet, theirsAdded],
-			),
-		).toEqual({ entries: [internet, theirsAdded, added], conflicts: 0 });
-	});
-
-	test("a deletion against an edit keeps the edited entry", () => {
-		const mine = markPaid(engine, rent, "2026-10-20", true);
-		expect(mergeEntries(engine, [rent], [mine], [])).toEqual({
-			entries: [mine],
-			conflicts: 1,
-		});
-		expect(mergeEntries(engine, [rent], [], [mine])).toEqual({
-			entries: [mine],
-			conflicts: 1,
-		});
-		expect(mergeEntries(engine, [rent], [], [rent])).toEqual({
-			entries: [],
-			conflicts: 0,
-		});
-	});
-
-	test("a sync replaces the ledger and clears undo", () => {
-		const state = reduce(
-			initialState(JSON.stringify({ entries: [] }), today, "en"),
-			{ type: "put", entry: rent },
-		);
-		const synced = reduce(state, {
-			type: "sync",
-			ledger: {
-				entries: [internet],
-				lang: "tr",
-				holidays: false,
-				reminder: null,
-			},
-		});
-		expect(synced).toEqual({
-			entries: [internet],
-			lang: "tr",
-			holidays: false,
-			reminder: null,
-			past: [],
-		});
-	});
-
-	const row = (entry: Entry, date: string) => {
-		const found = rowOf(engine, entry, date, today);
-		if (!found) throw new Error(`no row on ${date}`);
-		return found;
-	};
 });
