@@ -17,6 +17,7 @@ import {
 	previewDefer,
 	remindersDue,
 	rowOf,
+	scheduleOf,
 } from "../src/model.ts";
 import { initialState, readLedger, reduce, save } from "../src/store.ts";
 
@@ -214,6 +215,9 @@ describe("paying at the end", () => {
 			number: 4,
 			total: 4,
 		});
+		// The caption counts the same dates: three became four.
+		expect(loan.plan.count).toBe(3);
+		expect(scheduleOf(deferred, "2027-01-05").rule?.count).toBe(4);
 		expect(canDefer(engine, row(deferred, "2026-10-05"))).toBe(false);
 	});
 

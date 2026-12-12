@@ -273,6 +273,27 @@
 			"story": "loan"
 		},
 		{
+			"name": "Installments with one put off to the end after a raise",
+			"series": {
+				"start": "2026-03-15",
+				"rule": { "freq": "monthly", "byMonthDay": [15], "count": 7 },
+				"payment": { "roll": "following" },
+				"exceptions": [
+					{ "date": "2026-03-15", "patch": { "paid": true } },
+					{ "date": "2026-04-15", "patch": { "paid": true } },
+					{ "date": "2026-05-15", "cancelled": true },
+					{ "date": "2026-09-15", "patch": { "amount": 4500 } }
+				],
+				"changes": [{ "from": "2026-07-15", "patch": { "amount": 5000 } }]
+			},
+			"query": {
+				"from": "2026-03-15",
+				"to": "2029-12-31",
+				"includeCancelled": true
+			},
+			"story": "phone-installments"
+		},
+		{
 			"name": "Every other Friday",
 			"series": {
 				"start": "2026-01-09",

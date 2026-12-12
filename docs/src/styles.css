@@ -2249,17 +2249,37 @@ tr.divider .from {
 	gap: 8px;
 }
 
-@media (max-width: 560px) {
-	.grid2,
-	.action-grid {
-		grid-template-columns: minmax(0, 1fr);
-	}
-	/* The ledger drops Due on a phone (the details dialog has it), so the amount and status fit.
-	   The column gets no width and its cells no content: they stay in place, so the other
-	   columns keep theirs. (Safari ignores `visibility: collapse` on a column.) */
+/* The ledger follows its pane, not the window: the pane is narrower than the window by the
+   settings and the story beside it. Below 640px the columns tighten; below 560px (a phone) Due
+   goes, as below. */
+.table-wrap {
+	container: ledger / inline-size;
+}
+
+@container ledger (max-width: 639px) {
 	:where(table.ledger-table) {
 		min-width: 0;
 	}
+	.col-n {
+		width: 56px;
+	}
+	.col-amount {
+		width: 112px;
+	}
+	:where(table.ledger-table) td,
+	:where(table.ledger-table) th {
+		padding-inline: 8px;
+	}
+	:where(table.ledger-table) td:first-child,
+	:where(table.ledger-table) th:first-child {
+		padding-left: 12px;
+	}
+}
+
+@container ledger (max-width: 559px) {
+	/* The ledger drops Due on a phone (the details dialog has it), so the amount and status fit.
+	   The column gets no width and its cells no content: they stay in place, so the other
+	   columns keep theirs. (Safari ignores `visibility: collapse` on a column.) */
 	.col-due {
 		width: 0;
 	}
@@ -2289,7 +2309,7 @@ tr.divider .from {
 		width: 104px;
 	}
 	.col-status {
-		width: 92px;
+		width: 100px; /* "Cancelled" */
 	}
 	:where(table.ledger-table) td:first-child,
 	:where(table.ledger-table) th:first-child {
@@ -2302,6 +2322,20 @@ tr.divider .from {
 	/* Only the paid state fits; the note and "moved" are in the row's details. */
 	.badges > :not(:first-child) {
 		display: none;
+	}
+	/* No room for the pencil beside the paid state; the row still opens on a tap or a click. */
+	.row-edit {
+		display: none;
+	}
+	:where(table.ledger-table) td:last-child .badges {
+		padding-right: 0;
+	}
+}
+
+@media (max-width: 560px) {
+	.grid2,
+	.action-grid {
+		grid-template-columns: minmax(0, 1fr);
 	}
 	.wordmark span {
 		display: none;

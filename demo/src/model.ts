@@ -660,14 +660,20 @@ export const deferPayment = (
 	engine: Engine<string>,
 	entry: Entry,
 	date: string,
-): Entry =>
-	withSeries(
+): Entry => ({
+	...withSeries(
 		entry,
 		engine.deferOccurrence(entry.series, date, {
 			defaults: { amount: entry.amount },
 			carry: ["amount"],
 		}),
-	);
+	),
+	// A loan of ten that put one off has eleven dates, one of them cancelled: the caption counts
+	// them as the installment numbers do (5/11).
+	...(entry.plan.count != null && {
+		plan: { ...entry.plan, count: entry.plan.count + 1 },
+	}),
+});
 
 /** The payment a deferral adds at the end, as `diff` finds it: for the sheet to say where it goes. */
 export function previewDefer(

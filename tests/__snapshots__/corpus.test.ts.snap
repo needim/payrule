@@ -1422,6 +1422,16 @@ exports[`corpus > Future installments brought into a closed billing window 1`] =
 2026-02-10 → 2026-01-29 due 2026-01-29"
 `;
 
+exports[`corpus > Installments with one put off to the end after a raise 1`] = `
+"2026-03-15 → 2026-03-15 due 2026-03-16 {"paid":true}
+2026-04-15 → 2026-04-15 due 2026-04-15 {"paid":true}
+2026-05-15 → 2026-05-15 due 2026-05-15 cancelled
+2026-06-15 → 2026-06-15 due 2026-06-15
+2026-07-15 → 2026-07-15 due 2026-07-16 {"amount":5000}
+2026-08-15 → 2026-08-15 due 2026-08-17 {"amount":5000}
+2026-09-15 → 2026-09-15 due 2026-09-15 {"amount":4500}"
+`;
+
 exports[`corpus > Insurance on 29 February 1`] = `
 "2024-02-29 → 2024-02-29 due 2024-02-29 {"paid":true}
 2025-02-28 → 2025-02-28 due 2025-02-28 {"paid":true}
