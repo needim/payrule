@@ -16,6 +16,7 @@ import {
 	ArrowUpRight,
 	Ban,
 	CalendarClock,
+	CalendarPlus,
 	Download,
 	PencilLine,
 	RotateCcw,
@@ -34,9 +35,12 @@ import {
 import {
 	around,
 	calendarFile,
+	canDefer,
 	cancelOccurrence,
 	changeAmount,
 	createEntry,
+	daysUntil,
+	deferPayment,
 	type Draft,
 	draftOf,
 	type Entry,
@@ -50,7 +54,9 @@ import {
 	PEOPLE,
 	planRule,
 	previewDates,
+	previewDefer,
 	previewUpdate,
+	type ReminderSetting,
 	REPEATS,
 	type Repeat,
 	resetOccurrence,
@@ -85,6 +91,18 @@ const avatar = (person: string) =>
 	`${import.meta.env.BASE_URL}avatars/${person.toLowerCase()}.svg`;
 
 const sign = (kind: Kind) => (kind === "income" ? "+" : "−");
+
+type Strings = ReturnType<typeof useApp>["f"]["t"];
+
+/** "day", "days", "business days": what a count of the unit is called. */
+const unitWord = (t: Strings, unit: ReminderSetting["unit"], n: number) =>
+	unit === "businessDays"
+		? n === 1
+			? t.businessDay
+			: t.businessDays
+		: n === 1
+			? t.day
+			: t.days;
 
 /** A row that only states something: its label and the value. */
 function Fact({ label, children }: { label: string; children: ReactNode }) {
@@ -235,7 +253,7 @@ export function OccurrenceSheet({
 	);
 }
 
-type Step = "amount" | "move" | "cancel";
+type Step = "amount" | "move" | "defer" | "cancel";
 
 /** One thing done to a payment, in a sheet over the payment's own. */
 function StepSheet({
@@ -255,6 +273,7 @@ function StepSheet({
 	const titles: Record<Step, string> = {
 		amount: f.t.changeAmount,
 		move: f.t.moveDate,
+		defer: f.t.defer,
 		cancel: f.t.cancel,
 	};
 	return (
@@ -286,7 +305,7 @@ function StepBody({
 	step: Step;
 	onDone: () => void;
 }) {
-	const { engine, f, apply } = useApp();
+	const { engine, today, f, apply } = useApp();
 	const { t } = f;
 	const { entry, occurrence } = row;
 	const date = occurrence.originalDate;
@@ -347,6 +366,37 @@ function StepBody({
 			</>
 		);
 
+	if (step === "defer") {
+		const added = previewDefer(engine, entry, date, today);
+		return (
+			<>
+				<Group>
+					<Fact label={t.amount}>
+						{sign(entry.kind)}
+						{f.money(row.amount)}
+					</Fact>
+					<Fact label={t.dueDate}>{f.fullDay(occurrence.dueDate)}</Fact>
+					{added && (
+						<Fact label={t.deferAdded}>
+							{f.fullDay(added.occurrence.dueDate)}
+						</Fact>
+					)}
+				</Group>
+				<p className="mw-sheet-note">{t.deferText}</p>
+				<Button
+					className="mw-primary"
+					data-variant="solid"
+					onClick={() => {
+						apply(deferPayment(engine, entry, date), t.deferred);
+						onDone();
+					}}
+				>
+					{t.confirmDefer}
+				</Button>
+			</>
+		);
+	}
+
 	return (
 		<>
 			<Group>
@@ -389,11 +439,17 @@ function OccurrenceView({
 	const figure = useRef<HTMLParagraphElement>(null);
 	const away = useScrolledPast(figure, ".mw-sheet-body");
 	useEffect(() => onAway(away), [away, onAway]);
-	const { engine, f, apply } = useApp();
+	const { engine, today, f, state, apply } = useApp();
 	const { t } = f;
 	const { entry, occurrence } = row;
 	const date = occurrence.originalDate;
 	const schedule = scheduleOf(entry, date);
+	// Counted the way reminders count, so the two agree.
+	const unit = state.reminder?.unit ?? "businessDays";
+	const left =
+		row.status === "upcoming"
+			? daysUntil(engine, today, occurrence.dueDate, unit)
+			: null;
 	const recurring = entry.plan.repeat !== "once";
 	const cancelled = row.status === "cancelled";
 	const paid = row.status === "paid";
@@ -442,6 +498,11 @@ function OccurrenceView({
 				}
 			>
 				<Fact label={t.dueDate}>{f.fullDay(occurrence.dueDate)}</Fact>
+				{left !== null && (
+					<Fact label={t.dueIn}>
+						<span className="mw-mono">{left}</span> {unitWord(t, unit, left)}
+					</Fact>
+				)}
 				{occurrence.date !== occurrence.dueDate && (
 					<Fact label={t.date}>{f.fullDay(occurrence.date)}</Fact>
 				)}
@@ -482,6 +543,11 @@ function OccurrenceView({
 				>
 					{t.moveDate}
 				</ActionRow>
+				{canDefer(engine, row) && (
+					<ActionRow icon={CalendarPlus} onPress={() => onStep("defer")}>
+						{t.defer}
+					</ActionRow>
+				)}
 				<ActionRow icon={SlidersHorizontal} onPress={onEdit}>
 					{t.editEntry}
 				</ActionRow>
@@ -835,6 +901,9 @@ function EntryForm({
 	);
 }
 
+/** The reminder choices, in days (or business days) before the due date. */
+const REMIND_BEFORE = [0, 1, 2, 3, 5, 7] as const;
+
 function download(name: string, text: string) {
 	const url = URL.createObjectURL(new Blob([text], { type: "text/calendar" }));
 	const link = Object.assign(document.createElement("a"), {
@@ -856,6 +925,20 @@ export function SettingsSheet({
 }) {
 	const { engine, today, f, state, dispatch, notify } = useApp();
 	const { t } = f;
+	const reminder = state.reminder;
+	const unit = reminder?.unit ?? "businessDays";
+	const beforeLabel = (n: number) =>
+		n === 0
+			? t.remindOnDay
+			: `${n} ${
+					unit === "businessDays"
+						? n === 1
+							? t.businessDayBefore
+							: t.businessDaysBefore
+						: n === 1
+							? t.dayBefore
+							: t.daysBefore
+				}`;
 
 	const exportIcs = () =>
 		download(
@@ -894,6 +977,46 @@ export function SettingsSheet({
 						<SwitchThumb />
 					</Switch>
 				</Line>
+			</Group>
+
+			<Group title={t.reminders} note={t.remindersHint}>
+				<Line label={t.remindMe}>
+					<Choice
+						value={reminder ? String(reminder.before) : "off"}
+						onChange={(value) =>
+							dispatch({
+								type: "reminder",
+								reminder:
+									value === "off" ? null : { before: Number(value), unit },
+							})
+						}
+						options={[
+							{ value: "off", label: t.remindOff },
+							...REMIND_BEFORE.map((n) => ({
+								value: String(n),
+								label: beforeLabel(n),
+							})),
+						]}
+					/>
+				</Line>
+				{reminder && reminder.before > 0 && (
+					<Line label={t.countIn}>
+						<Segmented<ReminderSetting["unit"]>
+							label={t.countIn}
+							value={reminder.unit}
+							onChange={(next) =>
+								dispatch({
+									type: "reminder",
+									reminder: { ...reminder, unit: next },
+								})
+							}
+							options={[
+								{ value: "businessDays", label: t.unitBusinessDays },
+								{ value: "days", label: t.unitDays },
+							]}
+						/>
+					</Line>
+				)}
 			</Group>
 
 			<Group note={t.exportHint}>

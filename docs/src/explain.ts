@@ -1,7 +1,20 @@
-import type { Engine, PaymentPolicy, Rule } from "../../src";
+import type { Calendar, Engine, PaymentPolicy, Rule } from "../../src";
 import type { PlaygroundState } from "./model";
 import { describe, formatDate, WEEKDAYS } from "./schedule";
-import { holidayName, type Row } from "./support";
+import { HOLIDAYS_KNOWN, holidayName, type Row } from "./support";
+
+/** Whether the occurrence depends on a day outside the calendar's `covers`. */
+const isProvisional = (
+	engine: Engine<string>,
+	series: PlaygroundState["series"],
+	original: string,
+) => {
+	try {
+		return engine.compile(series).provisional(original);
+	} catch {
+		return false;
+	}
+};
 
 /** One step from the rule's date to the due date. */
 export interface Derivation {
@@ -22,16 +35,16 @@ const ROLL_WORDS: Record<string, string> = {
 const weekdayOf = (iso: string) =>
 	WEEKDAYS[(new Date(`${iso}T00:00:00Z`).getUTCDay() + 6) % 7];
 
-/** Why a date isn't a business day: a public holiday by name, or a weekend day. */
+/** Why a date isn't a business day, as the engine's calendar sees it: a holiday by name, or a weekend day. */
 const closedBecause = (
 	iso: string,
-	weekendDays: number[],
-	useHolidays: boolean,
+	calendar: Calendar<string>,
 ): string | undefined => {
-	const holiday = useHolidays ? holidayName(iso) : undefined;
-	if (holiday) return `a holiday (${holiday})`;
-	const isoDay = ((new Date(`${iso}T00:00:00Z`).getUTCDay() + 6) % 7) + 1;
-	return weekendDays.includes(isoDay)
+	if (calendar.isHoliday(iso)) {
+		const name = holidayName(iso);
+		return name ? `a holiday (${name})` : "a holiday";
+	}
+	return calendar.isWeekend(iso)
 		? `a weekend day (${weekdayOf(iso)?.long})`
 		: undefined;
 };
@@ -51,7 +64,6 @@ export function derive(
 	row: Pick<Row, "original" | "occurrence">,
 	state: PlaygroundState,
 	engine: Engine<string>,
-	calendar: { weekendDays: number[]; useHolidays: boolean },
 ): Derivation[] {
 	const occurrence = row.occurrence;
 	const { series } = state;
@@ -130,11 +142,7 @@ export function derive(
 		});
 	}
 	if (occurrence.dueDate !== beforeRoll) {
-		const reason = closedBecause(
-			beforeRoll,
-			calendar.weekendDays,
-			calendar.useHolidays,
-		);
+		const reason = closedBecause(beforeRoll, engine.calendar());
 		steps.push({
 			label: "Rolled",
 			date: occurrence.dueDate,
@@ -145,9 +153,12 @@ export function derive(
 		label: "Due",
 		date: occurrence.dueDate,
 		why:
-			occurrence.dueDate === occurrence.date
+			(occurrence.dueDate === occurrence.date
 				? "On the date itself"
-				: "After the payment policy",
+				: "After the payment policy") +
+			(isProvisional(engine, series, row.original)
+				? `; provisional: it depends on days outside ${formatDate(HOLIDAYS_KNOWN.from)}–${formatDate(HOLIDAYS_KNOWN.to)}, when the holidays are known, so it may still move`
+				: ""),
 	});
 	return steps;
 }

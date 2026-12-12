@@ -231,6 +231,22 @@ export const restore = (
 	original: string,
 ) => editException(engine, state, original, { cancelled: null });
 
+/**
+ * "Pay it at the end": PayRule's `deferOccurrence` cancels this occurrence and lengthens the
+ * series by one, and the added payment takes its data. Whether it was paid stays with the date.
+ */
+export const deferOccurrence = (
+	engine: Engine<string>,
+	state: PlaygroundState,
+	original: string,
+) =>
+	withSeries(
+		state,
+		engine.deferOccurrence(state.series, original, {
+			carry: ["name", "type", "amount", "tag", "group", "note"],
+		}),
+	);
+
 /** Ends the series right before this original date. */
 export const deleteFollowing = (state: PlaygroundState, original: string) =>
 	withSeries(state, { ...state.series, until: addDays(original, -1) });

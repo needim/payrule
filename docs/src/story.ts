@@ -1,6 +1,7 @@
 import type { Engine, PaymentPolicy, Rule } from "../../src";
 import {
 	dayDiff,
+	deferOccurrence,
 	editFollowing,
 	type PlaygroundState,
 	deleteFollowing,
@@ -37,6 +38,8 @@ export type Op =
 			moveTo?: string;
 	  }
 	| { type: "editAll"; patch: Patch; overwrite: boolean }
+	/** Cancels this one and adds one at the end of the series (`deferOccurrence`). */
+	| { type: "defer"; date: string }
 	| { type: "deleteOnly"; date: string }
 	| { type: "deleteFollowing"; date: string }
 	| { type: "restore"; date: string }
@@ -189,6 +192,8 @@ export function applyOp(
 			);
 		case "editAll":
 			return editAll(state, op.patch, op.overwrite);
+		case "defer":
+			return deferOccurrence(engine, state, op.date);
 		case "deleteOnly":
 			return deleteOnly(engine, state, op.date);
 		case "deleteFollowing":

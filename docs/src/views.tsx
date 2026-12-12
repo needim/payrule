@@ -4,22 +4,22 @@ import {
 	HoverCardTrigger,
 } from "@ui-sdk/react/hover-card";
 import { Fragment, type ReactElement, useState } from "react";
-import type { Engine } from "../../src";
+import type { Engine, Occurrence, Reminder } from "../../src";
 import type { Derivation } from "./explain";
-import type { PlaygroundState } from "./model";
+import type { Patch, PlaygroundState } from "./model";
 import { formatDate, MONTHS, WEEKDAYS } from "./schedule";
 import {
 	formatIndex,
 	formatMoney,
+	HOLIDAY_NAMES as NAMES,
 	holidayName,
 	indexWidth,
 	type Row,
-	TR_HOLIDAYS,
 } from "./support";
 
 /** Every holiday name, longest first, as one pattern: "Democracy and National Unity Day", …. */
 const HOLIDAY_NAMES = new RegExp(
-	`(${[...new Set(TR_HOLIDAYS.map((h) => h.name))]
+	`(${[...NAMES]
 		.sort((a, b) => b.length - a.length)
 		.map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
 		.join("|")})`,
@@ -511,6 +511,9 @@ export interface Companion {
 
 const monthKey = (date: string) => date.slice(0, 7);
 
+/** The cash flow's reminders: three business days before each due date. */
+const REMINDERS = { before: [3], unit: "businessDays" } as const;
+
 /** One entry's share of a month. */
 interface Share {
 	key: string;
@@ -585,6 +588,43 @@ export function CashFlow({
 	}
 	if (error) return <p className="error">{error}</p>;
 
+	// What comes next, across every entry: `engine.upcoming` merges the series by due date, and
+	// `engine.remindersBetween` gives a reminder three business days before each due date. Paid
+	// payments need neither.
+	const items = live.map((e) => ({ key: e.key, series: e.state.series }));
+	const unpaid = <T extends { key: string; patch: unknown }>(o: T) => {
+		const entry = live.find((e) => e.key === o.key);
+		return (
+			!!entry &&
+			!{ ...entry.state.data, ...(o.patch as Partial<typeof entry.state.data>) }
+				.paid
+		);
+	};
+	const amountOf = (o: { key: string; patch: unknown }) => {
+		const entry = live.find((e) => e.key === o.key);
+		if (!entry) return 0;
+		const data = {
+			...entry.state.data,
+			...(o.patch as Partial<typeof entry.state.data>),
+		};
+		return data.type === "expense" ? -data.amount : data.amount;
+	};
+	const nameOf = (key: string) => live.find((e) => e.key === key)?.name ?? key;
+	let next: (Occurrence<string, Patch> & { key: string })[] = [];
+	let reminders: (Reminder<string, Patch> & { key: string })[] = [];
+	try {
+		next = engine
+			.upcoming(items, today, 12, { by: "dueDate" })
+			.filter(unpaid)
+			.slice(0, 4);
+		reminders = engine
+			.remindersBetween(items, today, addDays(today, 13), REMINDERS)
+			.filter(unpaid)
+			.slice(0, 4);
+	} catch {
+		// the table above already shows a series that doesn't compile
+	}
+
 	let running = 0;
 	const rows = months.map((month) => {
 		const shares = [...(byMonth.get(month)?.values() ?? [])];
@@ -604,6 +644,50 @@ export function CashFlow({
 
 	return (
 		<div className="cashflow">
+			<div className="flow-next">
+				<section aria-label="Next due">
+					<p className="label">Next due</p>
+					{next.length === 0 ? (
+						<p className="muted small">Nothing left to pay.</p>
+					) : (
+						<ul className="flow-shares">
+							{next.map((o) => (
+								<li key={`${o.key}-${o.originalDate}`}>
+									<span>{nameOf(o.key)}</span>
+									<span className="muted">{formatDate(o.dueDate)}</span>
+									<span className={tone(amountOf(o))}>
+										{signed(amountOf(o))}
+									</span>
+								</li>
+							))}
+						</ul>
+					)}
+				</section>
+				<section aria-label="Reminders">
+					<p className="label">Reminders · 3 business days before</p>
+					{reminders.length === 0 ? (
+						<p className="muted small">None in the next two weeks.</p>
+					) : (
+						<ul className="flow-shares">
+							{reminders.map((r) => (
+								<li key={`${r.key}-${r.originalDate}-${r.before}`}>
+									<span>
+										{nameOf(r.key)}
+										<span className="muted small">
+											{" "}
+											· due {formatDate(r.dueDate)}
+										</span>
+									</span>
+									<span className="muted">{formatDate(r.reminderDate)}</span>
+									<span className={tone(amountOf(r))}>
+										{signed(amountOf(r))}
+									</span>
+								</li>
+							))}
+						</ul>
+					)}
+				</section>
+			</div>
 			<dl className="flow-totals">
 				<div>
 					<dt className="label">In · 12 months</dt>

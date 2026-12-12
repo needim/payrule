@@ -93,6 +93,7 @@ function validOp(op: Op, engine: Engine<string>): boolean {
 		case "paid":
 			return isDate(op.date) && typeof op.paid === "boolean";
 		case "paidUpTo":
+		case "defer":
 		case "deleteOnly":
 		case "deleteFollowing":
 		case "restore":

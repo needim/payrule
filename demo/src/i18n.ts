@@ -137,6 +137,36 @@ const en = {
 	fullApp: "The full app",
 	required: "Give it a name.",
 	positive: "The amount must be above zero.",
+	reminders: "Reminders",
+	remindersHint:
+		"A payment shows up under Coming up from its reminder until it is paid. Business days skip weekends and, when they are on, holidays.",
+	remindMe: "Remind me",
+	remindOff: "Off",
+	remindOnDay: "On the due date",
+	dayBefore: "day before",
+	daysBefore: "days before",
+	businessDayBefore: "business day before",
+	businessDaysBefore: "business days before",
+	countIn: "Count in",
+	unitDays: "Days",
+	unitBusinessDays: "Business days",
+	comingUp: "Coming up",
+	nextPayment: "Next payment",
+	dueIn: "Due in",
+	day: "day",
+	days: "days",
+	businessDay: "business day",
+	businessDays: "business days",
+	defer: "Pay it at the end",
+	deferText:
+		"This payment is skipped and the plan gets one more after its last, for the same amount, so as many are still left to pay.",
+	deferAdded: "Added payment",
+	confirmDefer: "Move it to the end",
+	deferred: "Moved to the end",
+	newer:
+		"The data saved in this browser is from a newer Mini Wageso, so this is the sample household. Your first edit here replaces that data.",
+	synced: "Updated from another tab",
+	conflictsKept: "conflicting edits, the other tab's kept",
 };
 
 type Strings = typeof en;
@@ -271,6 +301,36 @@ const tr: Strings = {
 	fullApp: "Uygulamanın tamamı",
 	required: "Bir ad ver.",
 	positive: "Tutar sıfırdan büyük olmalı.",
+	reminders: "Hatırlatmalar",
+	remindersHint:
+		"Bir ödeme hatırlatma gününden ödenene kadar Yaklaşanlar'da görünür. İş günleri hafta sonlarını ve açıksa tatilleri atlar.",
+	remindMe: "Hatırlat",
+	remindOff: "Kapalı",
+	remindOnDay: "Vade günü",
+	dayBefore: "gün önce",
+	daysBefore: "gün önce",
+	businessDayBefore: "iş günü önce",
+	businessDaysBefore: "iş günü önce",
+	countIn: "Sayım",
+	unitDays: "Gün",
+	unitBusinessDays: "İş günü",
+	comingUp: "Yaklaşanlar",
+	nextPayment: "Sıradaki ödeme",
+	dueIn: "Vadeye kalan",
+	day: "gün",
+	days: "gün",
+	businessDay: "iş günü",
+	businessDays: "iş günü",
+	defer: "Sona ertele",
+	deferText:
+		"Bu ödeme atlanır ve planın sonuna aynı tutarda bir ödeme eklenir; ödenecek ödeme sayısı değişmez.",
+	deferAdded: "Eklenen ödeme",
+	confirmDefer: "Sona ertele",
+	deferred: "Sona ertelendi",
+	newer:
+		"Bu tarayıcıda kayıtlı veri daha yeni bir Mini Wageso'dan, bu yüzden örnek hane gösteriliyor. Burada yapacağın ilk düzenleme o verinin yerine geçer.",
+	synced: "Başka bir sekmeden güncellendi",
+	conflictsKept: "çakışan düzenleme, diğer sekmeninki kaldı",
 };
 
 export const STRINGS: Record<Lang, Strings> = { en, tr };

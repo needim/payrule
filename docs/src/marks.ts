@@ -41,6 +41,9 @@ export function stepMark(op: Op): { mark: Mark; label: string } {
 				: { mark: "edited", label: "edited" };
 		case "editAll":
 			return { mark: "edited", label: "edited" };
+		case "defer":
+			// The payment leaves its date for the end of the series: a date that isn't the rule's.
+			return { mark: "moved", label: "postponed" };
 		case "deleteOnly":
 		case "deleteFollowing":
 			return { mark: "cancelled", label: "cancelled" };
@@ -65,6 +68,7 @@ export const ACTION_MARK: Record<string, Mark> = {
 	amount: "edited",
 	note: "edited",
 	move: "moved",
+	defer: "moved",
 	paid: "edited",
 	paidUpTo: "edited",
 	unpaid: "edited",

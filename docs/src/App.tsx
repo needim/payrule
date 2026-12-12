@@ -106,7 +106,8 @@ import {
 	holidayName,
 	indexWidth,
 	type Row,
-	TR_HOLIDAYS,
+	HOLIDAYS_KNOWN,
+	calendarSpec,
 } from "./support";
 import { ACTION_MARK, MARK_LABEL, rowMarks, stepMark } from "./marks";
 import {
@@ -295,12 +296,7 @@ export function App() {
 	const engine = useMemo(
 		() =>
 			createEngine({
-				calendars: {
-					default: {
-						weekendDays,
-						holidays: useHolidays ? TR_HOLIDAYS.map((h) => h.date) : [],
-					},
-				},
+				calendars: { default: calendarSpec(weekendDays, useHolidays) },
 			}),
 		[weekendDays, useHolidays],
 	);
@@ -513,6 +509,14 @@ export function App() {
 					action.scope === "all" ? "following" : action.scope,
 				);
 				break;
+			case "defer":
+				run(
+					{ type: "defer", date },
+					"postponed to the end",
+					"edit",
+					"Cancelled here, one more payment after the last",
+				);
+				break;
 			case "delete":
 				deleteWith(row, action.scope);
 				break;
@@ -553,8 +557,7 @@ export function App() {
 	};
 
 	/** How a row's date and due date came about, for its hover card and details. */
-	const explainRow = (row: Row) =>
-		derive(row, state, engine, { weekendDays, useHolidays });
+	const explainRow = (row: Row) => derive(row, state, engine);
 
 	const togglePaid = (row: Row) =>
 		run(
@@ -636,10 +639,7 @@ export function App() {
 				engine,
 				state,
 				titleOf(selected),
-				{
-					weekendDays,
-					holidays: useHolidays ? TR_HOLIDAYS.map((h) => h.date) : [],
-				},
+				calendarSpec(weekendDays, useHolidays),
 				limit,
 			);
 		if (action === "link") return copy(window.location.href, "Link");
@@ -802,8 +802,12 @@ export function App() {
 											<SwitchThumb />
 										</Switch>
 										<span className="check-text">
-											Turkish public holidays, 2025–2027
-											<span className="count">{TR_HOLIDAYS.length} days</span>
+											Turkish public holidays
+											<span className="count">
+												fixed every year, feasts{" "}
+												{HOLIDAYS_KNOWN.from.slice(0, 4)}–
+												{HOLIDAYS_KNOWN.to.slice(0, 4)}
+											</span>
 										</span>
 									</label>
 								</FieldRow>
@@ -1044,6 +1048,7 @@ export function App() {
 									<StoryComposer
 										rows={rows}
 										disabled={!!state.removed}
+										ends={compiled.series?.size() != null}
 										replaces={viewingPast ? steps.length - 1 - selected : 0}
 										onAdd={(action) => {
 											applyComposer(action);
@@ -1152,6 +1157,17 @@ export function App() {
 					onEdit={() => setModal({ kind: "edit", row: modal.row })}
 					onDelete={() => setModal({ kind: "delete", row: modal.row })}
 					onSchedule={() => setModal({ kind: "schedule", row: modal.row })}
+					onDefer={
+						compiled.series?.size() != null
+							? () =>
+									run(
+										{ type: "defer", date: modal.row.original },
+										"postponed to the end",
+										"edit",
+										"Cancelled here, one more payment after the last",
+									)
+							: undefined
+					}
 					onPaid={() => togglePaid(modal.row)}
 					onPaidUpTo={() =>
 						run(
@@ -1695,6 +1711,24 @@ function OccurrenceTable({
 											{occurrence?.moved && (
 												<span className="badge moved">Moved</span>
 											)}
+											{row.provisional && (
+												<Tooltip>
+													<TooltipTrigger
+														render={<span />}
+														className="badge provisional"
+														data-mark="holiday"
+													>
+														Provisional
+													</TooltipTrigger>
+													<TooltipContent className="tooltip tooltip-wide">
+														The due date depends on days whose holidays aren’t
+														known yet (the feasts are listed for{" "}
+														{HOLIDAYS_KNOWN.from.slice(0, 4)}–
+														{HOLIDAYS_KNOWN.to.slice(0, 4)}), so it may still
+														move.
+													</TooltipContent>
+												</Tooltip>
+											)}
 											{row.changed
 												.filter((k) => k !== "amount" && k !== "note")
 												.map((k) => (
@@ -1979,6 +2013,7 @@ function DetailsDialog({
 	onEdit,
 	onDelete,
 	onSchedule,
+	onDefer,
 	onPaid,
 	onPaidUpTo,
 	onUndo,
@@ -1998,6 +2033,8 @@ function DetailsDialog({
 	onEdit: () => void;
 	onDelete: () => void;
 	onSchedule: () => void;
+	/** Postpones it to the end of the series; absent when the series has no end. */
+	onDefer: (() => void) | undefined;
 	onPaid: () => void;
 	onPaidUpTo: () => void;
 	onUndo: () => void;
@@ -2114,6 +2151,7 @@ function DetailsDialog({
 					)}
 					<Button onClick={onEdit}>Edit…</Button>
 					<Button onClick={onSchedule}>Change schedule from here…</Button>
+					{onDefer && <Button onClick={onDefer}>Postpone to the end</Button>}
 					<Button disabled={!exception} onClick={onUndo}>
 						Undo changes to {formatIndex(row.n, width)}
 					</Button>
@@ -2246,6 +2284,7 @@ type ComposerKind =
 	| "amount"
 	| "note"
 	| "move"
+	| "defer"
 	| "delete"
 	| "schedule"
 	| "restore"
@@ -2270,6 +2309,7 @@ const KINDS: { value: ComposerKind; label: string; scopes?: Scope[] }[] = [
 	{ value: "unpaid", label: "Mark as unpaid" },
 	{ value: "paidUpTo", label: "Mark paid up to here" },
 	{ value: "move", label: "Move date", scopes: ["only", "following"] },
+	{ value: "defer", label: "Postpone to the end" },
 	{ value: "note", label: "Set note", scopes: ["only", "following", "all"] },
 	{ value: "schedule", label: "Change schedule…" },
 	{ value: "delete", label: "Cancel", scopes: ["only", "following", "all"] },
@@ -2285,11 +2325,14 @@ const SCOPE_LABEL: Record<Scope, string> = {
 function StoryComposer({
 	rows,
 	disabled,
+	ends,
 	replaces,
 	onAdd,
 }: {
 	rows: Row[];
 	disabled: boolean;
+	/** Whether the series has an end, which postponing to the end needs. */
+	ends: boolean;
 	/** Steps after the selected one, which a new step replaces. */
 	replaces: number;
 	onAdd: (action: ComposerAction) => void;
@@ -2417,6 +2460,19 @@ function StoryComposer({
 				};
 			case "schedule":
 				return { text: `Opens the schedule form, changing it from ${at} on` };
+			case "defer":
+				return ends
+					? {
+							text: (
+								<>
+									{at} <b>cancelled</b>, paid after the last instead
+								</>
+							),
+						}
+					: {
+							text: "Only a series with an end (a count or an end date) can postpone to its end",
+							noop: true,
+						};
 			case "delete":
 				return {
 					text:
