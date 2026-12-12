@@ -133,6 +133,31 @@ describe("postponing to the end", () => {
 		expect(stepMark(defer.op)).toEqual({ mark: "moved", label: "postponed" });
 	});
 
+	it("keeps the entry's amount on a payment before a raise", () => {
+		const raised = applyOp(
+			plan,
+			{ type: "editFollowing", date: "2026-02-15", patch: { amount: 400 } },
+			without,
+		);
+		const state = applyOp(
+			raised,
+			{ type: "defer", date: "2026-01-15" },
+			without,
+		);
+		const { rows } = buildRows(state, without.compile(state.series), 5);
+		const amounts = rows.map((r) => [
+			r.original,
+			r.cancelled,
+			r.occurrence.patch?.amount,
+		]);
+		expect(amounts).toEqual([
+			["2026-01-15", true, undefined],
+			["2026-02-15", false, 400],
+			["2026-03-15", false, 400],
+			["2026-04-15", false, 300],
+		]);
+	});
+
 	it("is skipped on a series without an end, and survives a shared link", async () => {
 		const endless: Step = {
 			...created,

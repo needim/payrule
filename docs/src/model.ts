@@ -239,13 +239,21 @@ export const deferOccurrence = (
 	engine: Engine<string>,
 	state: PlaygroundState,
 	original: string,
-) =>
-	withSeries(
+) => {
+	// The entry's own values stand in where the payment inherits them, so a later "this and
+	// following" edit (a raise) doesn't leave the added payment without its amount.
+	const { paid: _, ...data } = state.data;
+	const defaults: Patch = Object.fromEntries(
+		Object.entries(data).filter(([, value]) => value !== undefined),
+	);
+	return withSeries(
 		state,
 		engine.deferOccurrence(state.series, original, {
-			carry: ["name", "type", "amount", "tag", "group", "note"],
+			defaults,
+			carry: Object.keys(defaults) as (keyof Patch)[],
 		}),
 	);
+};
 
 /** Ends the series right before this original date. */
 export const deleteFollowing = (state: PlaygroundState, original: string) =>
