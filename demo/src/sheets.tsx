@@ -23,10 +23,8 @@ import {
 	Sparkles,
 	Trash2,
 } from "lucide-react";
-import { formatICS } from "payrule";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { useApp } from "./App.tsx";
-import { addDays } from "./dates.ts";
 import {
 	type Lang,
 	REPEAT_LABELS,
@@ -35,6 +33,7 @@ import {
 } from "./i18n.ts";
 import {
 	around,
+	calendarFile,
 	cancelOccurrence,
 	changeAmount,
 	createEntry,
@@ -60,7 +59,7 @@ import {
 	rollApplies,
 	type Row,
 	rowOf,
-	ruleOf,
+	scheduleOf,
 	type Scope,
 	untouched,
 	updateEntry,
@@ -394,6 +393,7 @@ function OccurrenceView({
 	const { t } = f;
 	const { entry, occurrence } = row;
 	const date = occurrence.originalDate;
+	const schedule = scheduleOf(entry, date);
 	const recurring = entry.plan.repeat !== "once";
 	const cancelled = row.status === "cancelled";
 	const paid = row.status === "paid";
@@ -416,7 +416,7 @@ function OccurrenceView({
 				</p>
 				<p className="mw-hero-sub">
 					<Avatar person={entry.person} />
-					{entry.person} · {f.sentence(ruleOf(entry), entry.series.start)}
+					{entry.person} · {f.sentence(schedule.rule, schedule.start)}
 				</p>
 				<div className="mw-hero-marks">
 					<span
@@ -857,27 +857,11 @@ export function SettingsSheet({
 	const { engine, today, f, state, dispatch, notify } = useApp();
 	const { t } = f;
 
-	const exportIcs = () => {
-		const names = new Map(state.entries.map((entry) => [entry.id, entry]));
-		const occurrences = engine.between(
-			state.entries.map((entry) => ({ key: entry.id, series: entry.series })),
-			today,
-			addDays(today, 365),
-			{ by: "dueDate" },
-		);
+	const exportIcs = () =>
 		download(
 			"mini-wageso.ics",
-			formatICS(occurrences, {
-				summary: (o) => {
-					const entry = names.get(o.key);
-					return `${entry?.name ?? ""} ${f.money(o.patch?.amount ?? entry?.amount ?? 0)}`;
-				},
-				stamp: today,
-				name: "Mini Wageso",
-				domain: "payrule.ned.im",
-			}),
+			calendarFile(engine, state.entries, today, f.money),
 		);
-	};
 
 	return (
 		<Sheet

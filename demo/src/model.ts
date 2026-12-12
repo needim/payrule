@@ -1,17 +1,25 @@
 // What Mini Wageso stores and how it reads it back. An entry is a name, an amount and a PayRule
-// `Series`; every list on screen is `engine.between` over those series, and every edit is one
-// of the engine's own (`editOccurrence`, `editFollowing`, `rescheduleFrom`, `endBefore`,
-// `moveException`), which return the series to store.
+// `Series`. Lists use `engine.between`. A schedule change carries payment history in a batch
+// with `mergeException` so each new date keeps the same fields as a single `moveException`.
 import {
 	type CompiledSeries,
 	createEngine,
 	type Engine,
+	type Exception,
+	formatICS,
+	mergeException,
 	type Occurrence,
 	type PaymentPolicy,
 	type Rule,
 	type Series,
 } from "payrule";
-import { addDays, addMonths, monthEnd, monthStart } from "./dates.ts";
+import {
+	addDays,
+	addMonths,
+	monthEnd,
+	monthStart,
+	yearAheadEnd,
+} from "./dates.ts";
 import { HOLIDAY_RULES, HOLIDAYS_KNOWN, MOVING_HOLIDAYS } from "./holidays.ts";
 
 export type Kind = "income" | "expense";
@@ -560,27 +568,48 @@ function carryOrphans(
 	from: string,
 	at: string,
 ) {
-	const before = compiledOf(engine, old);
+	if (!series.exceptions?.length) return series;
 	const after = compiledOf(engine, series);
-	const orphans = after.orphans();
-	const last = orphans.at(-1);
+	const displaced = new Set<string>();
+	const stored = new Map<string, Exception<string, Patch>[]>();
+	let last = "";
+	for (const row of series.exceptions) {
+		const group = stored.get(row.date);
+		if (group) {
+			group.push(row);
+			continue;
+		}
+		stored.set(row.date, [row]);
+		if (row.date >= from && !after.isOriginal(row.date)) {
+			displaced.add(row.date);
+			if (row.date > last) last = row.date;
+		}
+	}
 	if (!last) return series;
-	const displaced = new Set(orphans.map((o) => o.date));
-	const occupied = new Set(series.exceptions?.map((e) => e.date));
+	const before = compiledOf(engine, old);
 	const replacements = after.originals(at);
-	let result = series;
+	let moved = false;
 	for (const original of before.originals(from)) {
-		if (original > last.date) break;
+		if (original > last) break;
 		const target = replacements.next();
 		if (target.done) break;
 		if (
-			displaced.has(original) &&
-			!occupied.has(target.value) &&
-			!before.isOriginal(target.value)
+			!displaced.has(original) ||
+			stored.has(target.value) ||
+			before.isOriginal(target.value)
 		)
-			result = engine.moveException(result, original, target.value);
+			continue;
+		// Each target is an original of the new series and can never be a source.
+		const row = mergeException(target.value, stored.get(original), {});
+		stored.delete(original);
+		if (row) stored.set(target.value, [row]);
+		moved = true;
 	}
-	return result;
+	if (!moved) return series;
+	const exceptions = [...stored.values()]
+		.flat()
+		.sort((a, b) => a.date.localeCompare(b.date));
+	return { ...series, exceptions };
 }
 
 /**
@@ -640,18 +669,41 @@ export function updateEntry(
 		repeat: draft.plan.repeat,
 		roll: draft.plan.roll,
 	};
+	const repeatChanged = plan.repeat !== entry.plan.repeat;
+	const rollChanged = plan.roll !== entry.plan.roll;
+	const policyChanged = repeatChanged || rollChanged;
+	const amountChanged = draft.amount !== amountOn(engine, entry, from);
+	const edit = {
+		...(policyChanged && { payment: planPayment(plan) }),
+		...(amountChanged && { patch: { amount: draft.amount } }),
+	};
 	const rule = planRule({ ...plan, count: null });
-	if (plan.repeat !== entry.plan.repeat && rule) {
-		const old = series;
-		const before = old.changes ?? [];
-		series = engine.rescheduleFrom(old, from, rule);
-		// The change can start earlier than the occurrence did: the 15th becoming the 5th.
-		at = (series.changes ?? []).find((c) => !before.includes(c))?.from ?? from;
-		series = carryOrphans(engine, old, series, from, at);
-	}
-	if (plan.repeat !== entry.plan.repeat || plan.roll !== entry.plan.roll)
-		series = engine.editFollowing(series, at, { payment: planPayment(plan) });
-	if (draft.amount !== amountOn(engine, entry, from)) {
+	if (repeatChanged && rule) {
+		series = engine.rescheduleFrom(series, from, rule, edit);
+		let replacement;
+		for (const change of series.changes ?? []) {
+			if (change.from > from) break;
+			if (change.rule !== undefined) replacement = change;
+		}
+		at = replacement?.from ?? from;
+		series = carryOrphans(engine, entry.series, series, from, at);
+		// The form shows the selected payment's price. Its new date can precede
+		// a dated raise. Check after carrying any one-off amount to that date.
+		if (
+			replacement?.rule &&
+			at < from &&
+			!amountChanged &&
+			amountOn(engine, { ...entry, series }, at) !== draft.amount
+		) {
+			series = engine.editFollowing(series, at, {
+				rule: replacement.rule,
+				start: from,
+				patch: { amount: draft.amount },
+			});
+		}
+	} else if (policyChanged || amountChanged)
+		series = engine.editFollowing(series, from, edit);
+	if (amountChanged) {
 		// The first payment's own amount would hide the new one: on a new schedule that is
 		// the first occurrence from the change on, where its edits were carried.
 		const first = compiledOf(engine, series).nextOriginal(at, {
@@ -659,9 +711,6 @@ export function updateEntry(
 		});
 		if (first !== null && series.exceptions?.some((e) => e.date === first))
 			series = engine.editOccurrence(series, first, { unset: ["amount"] });
-		series = engine.editFollowing(series, at, {
-			patch: { amount: draft.amount },
-		});
 	}
 	return { ...base, plan, series };
 }
@@ -684,7 +733,12 @@ export function previewUpdate(
 	}: Entry): Series<string, Patch & { kind?: Kind }> => ({
 		...series,
 		changes: [
-			{ from: series.start, patch: { amount, kind } },
+			// Keep defaults below both the first schedule and any dated override.
+			{
+				from: series.start,
+				...(series.rule && { rule: series.rule }),
+				patch: { amount, kind },
+			},
 			...(series.changes ?? []),
 		],
 	});
@@ -692,7 +746,7 @@ export function previewUpdate(
 		payments(entry),
 		payments(saved),
 		today,
-		addDays(today, 365),
+		yearAheadEnd(today),
 	);
 	return {
 		changed: diff.changed.length,
@@ -712,5 +766,50 @@ export function previewDates(
 		.upcoming(draft.start, count, { by: "date" });
 }
 
-/** The rule in effect now, for the sentence under an entry's name. */
-export const ruleOf = (entry: Entry): Rule | null => planRule(entry.plan);
+export function calendarFile(
+	engine: Engine<string>,
+	entries: readonly Entry[],
+	today: string,
+	money: (amount: number) => string,
+): string {
+	const byId = new Map(entries.map((entry) => [entry.id, entry]));
+	const occurrences = engine.between(
+		entries.map((entry) => ({
+			key: entry.id,
+			series: compiledOf(engine, entry.series),
+		})),
+		today,
+		yearAheadEnd(today),
+		{ by: "dueDate" },
+	);
+	return formatICS(occurrences, {
+		summary: (o) => {
+			const entry = byId.get(o.key);
+			return `${entry?.name ?? ""} ${money(o.patch?.amount ?? entry?.amount ?? 0)}`;
+		},
+		stamp: today,
+		name: "Mini Wageso",
+		domain: "payrule.ned.im",
+	});
+}
+
+export function scheduleOf({ series, plan }: Entry, original: string) {
+	let rule = series.rule ?? null;
+	let start = series.start;
+	const changes = [...(series.changes ?? [])].sort((a, b) =>
+		a.from.localeCompare(b.from),
+	);
+	for (const change of changes) {
+		if (change.from > original) break;
+		if (change.rule !== undefined) {
+			rule = change.rule;
+			start = change.from;
+		}
+		if (change.start != null) start = change.start;
+	}
+	// A replacement rule counts only the remaining installments. The caption
+	// describes the whole loan, including payments made under the old rule.
+	if (rule?.count != null && plan.count != null)
+		rule = { ...rule, count: plan.count };
+	return { rule, start };
+}

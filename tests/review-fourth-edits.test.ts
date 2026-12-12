@@ -89,7 +89,7 @@ describe("the last installment after a reschedule", () => {
 		);
 		expect([...e.compile(result).originals()]).toEqual([start]);
 	});
-	it("ends on the last possible replacement when the new filter selects fewer installments", () => {
+	it("rejects a filter that silently drops an installment and accepts an explicit new length", () => {
 		const e = createEngine({
 			calendars: {
 				default: {
@@ -98,16 +98,22 @@ describe("the last installment after a reschedule", () => {
 				},
 			},
 		});
-		const result = e.rescheduleFrom(
-			{ start, rule: { freq: "daily", count: 2 }, until: "2026-01-02" },
+		const plan: Series = {
 			start,
-			{
-				freq: "yearly",
-				byMonth: [1],
-				byMonthDay: [1],
-				byDayType: "businessDay",
-			},
+			rule: { freq: "daily", count: 2 },
+			until: "2026-01-02",
+		};
+		const replacement = {
+			freq: "yearly",
+			byMonth: [1],
+			byMonthDay: [1],
+			byDayType: "businessDay",
+		} as const;
+		expect(() => e.rescheduleFrom(plan, start, replacement)).toThrow(
+			"expected 2, found 1",
 		);
+		expect(e.compile(plan).size()).toBe(2);
+		const result = e.rescheduleFrom(plan, start, { ...replacement, count: 1 });
 		expect([...e.compile(result).originals()]).toEqual([start]);
 	});
 	it("leaves a later rule in place when the replacement ends before its first payment", () => {

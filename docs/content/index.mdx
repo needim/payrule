@@ -16,6 +16,12 @@ export const meta = {
 	<strong>“gym every other Monday and Thursday”</strong> become dated
 	occurrences, with due dates and every edit a
 	person makes along the way, on the iCalendar model your calendar app uses.
+
+<Callout tone="warning">
+**Pre-release notice** <ReleaseVersion />
+
+I recommend waiting for **v1** before using PayRule in your app.
+</Callout>
 </Hero>
 
 <HomeSection title="Entries that never end" intro={<>No last payment, and edited all the time: the hard part of a budget app. <a href="/design">Why rules beat rows</a>.</>} wide>
@@ -120,7 +126,7 @@ for (const payment of payments) {
 
 </HomeSection>
 
-<HomeSection title="The calendar part of a budget app" intro="Rules, edits, due dates and queries: the part of a budget app that decides which day money moves." wide>
+<HomeSection title="The calendar part of a budget app" intro={<>I'm developing PayRule for <a href="https://wageso.com">Wageso</a>. The app doesn't use PayRule yet. You can try it in <a href="/demo/" target="_blank" rel="noreferrer">Mini Wageso</a>, a standalone demo.</>} wide>
 <Grid>
 <Feature label="Rules" title="From iCalendar">
 
@@ -149,7 +155,7 @@ ISO strings by default; adapters for Temporal, `Date`, or your own. No dependenc
 </Feature>
 <Feature label="Tested" title="Like money">
 
-It powers [wageso.com](https://wageso.com), where a wrong date is a wrong number in someone's budget. A snapshot of every sample schedule guards each release.
+A wrong date is a wrong number in someone's budget. A snapshot of every sample schedule guards each release.
 
 </Feature>
 </Grid>

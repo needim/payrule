@@ -1,0 +1,57 @@
+{
+	"model": "payrule-edits",
+	"actions": [
+		{
+			"op": "create",
+			"start": "2026-01-15",
+			"rule": {
+				"day": 1,
+				"wd": "MO",
+				"interval": 1,
+				"count": null,
+				"skip": "omit",
+				"freq": "weekly"
+			},
+			"grace": 0
+		},
+		{
+			"op": "rule",
+			"date": "2026-01-26",
+			"rule": {
+				"day": 1,
+				"wd": "MO",
+				"interval": 1,
+				"count": null,
+				"skip": "omit",
+				"freq": "yearly"
+			},
+			"amount": 1
+		},
+		{
+			"op": "rule",
+			"date": "2026-02-01",
+			"rule": {
+				"day": 1,
+				"wd": "MO",
+				"interval": 1,
+				"count": 1,
+				"skip": "omit",
+				"freq": "weekly"
+			},
+			"amount": 1
+		},
+		{
+			"op": "rescheduleFrom",
+			"date": "2026-01-19",
+			"rule": {
+				"day": 29,
+				"wd": "MO",
+				"interval": 1,
+				"count": null,
+				"skip": "omit",
+				"freq": "yearly"
+			},
+			"amount": null
+		}
+	]
+}

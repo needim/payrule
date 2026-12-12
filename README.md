@@ -22,6 +22,10 @@
 
 ---
 
+> **I recommend waiting for v1 before using PayRule.** The API and the format of saved schedules may still change.
+>
+> I'm developing PayRule for [Wageso](https://wageso.com). The app doesn't use PayRule yet. [Mini Wageso](https://payrule.ned.im/demo/) is a separate demo.
+
 PayRule turns **"rent on the 1st"**, **"salary on the last business day, paid the next business day"** or **"gym every other Monday and Thursday"** into dated occurrences, with due dates and every edit a person makes along the way: one occurrence ("this month it was 1,250"), this and following ("from now on it's 1,100", "from now on on the 5th"), cancelled and moved payments, ending a series.
 
 It works like a repeating event in your calendar: one iCalendar-style rule and its edits are stored, **never the occurrences**. That's what makes entries with no end, and the edits people make to them, easy.
@@ -218,6 +222,8 @@ interface Series<D, P> {
 - Exceptions are keyed by the **original date**, the date the rule gave the occurrence. An exception for a date the rule doesn't produce is ignored, and handling those is up to your app ([see below](#when-the-schedule-changes-under-existing-edits)). Occurrences moved into a range from outside it are found.
 - A change applies to original dates from `from` on, until the next change. Fields it leaves out (`rule`, `start`, `shift`, `payment`) carry over; `patch`es accumulate. A new `rule` is anchored at `start`, which defaults to `from`.
 - A patch contributes its defined fields. An empty patch contributes nothing. Merge the occurrence patch into your entry data with `mergePatch(data, occurrence.patch)`.
+- A price or due policy stored with a `rule` follows that schedule when it moves. Store it in a separate change without a rule to keep it on its date. For the same `from`, PayRule applies the schedule first, then the dated change. [See the installment example](https://payrule.ned.im/editing#a-price-rise-and-a-new-schedule-on-the-same-day).
+- When writing a new rule, `editFollowing` and `rescheduleFrom` replace the previous anchor and the dated fields you explicitly set. For example, passing `{ shift: 0 }` as the fourth argument to `rescheduleFrom` resets a previous shift on that payment and keeps its dated price.
 - `rescheduleFrom` extends a finite series to include the last installment retained by a counted or displaced rule. An explicit end on the replacement rule limits which installments it can move.
 - `deferOccurrence(series, date, { defaults: { amount: 100 }, carry: ["amount"] })` keeps the original amount across a later price change. Supply `defaults` for carried values held in your entry outside the series. PayRule raises an error when it needs an earlier value the series cannot supply.
 

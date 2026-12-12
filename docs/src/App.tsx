@@ -57,7 +57,20 @@ import {
 import { type Derivation, derive } from "./explain";
 import { Mark } from "./site/Chrome";
 import { exportCode, exportICS, exportInput, exportTest } from "./export";
-import { SCENARIO_GROUPS, SCENARIOS, scenarioById } from "./scenarios";
+import {
+	SCENARIO_GROUPS,
+	SCENARIOS,
+	scenarioById,
+	scenarioFromHash,
+} from "./scenarios";
+import {
+	appendStep,
+	recordStory,
+	undoStory,
+	redoStory,
+	type History,
+	type Story,
+} from "./history";
 import { decodeShared, encodeShared, isSharedLink } from "./share";
 import {
 	CashFlow,
@@ -224,21 +237,6 @@ const VIEWS: Option<View>[] = [
 	{ value: "flow", label: "Cash flow" },
 ];
 
-/** The story at one moment: its steps and the one being viewed. */
-interface Story {
-	steps: Step[];
-	selected: number;
-}
-
-/** Undo/redo over the story. Each entry keeps the story before (or after) a change and its name. */
-interface History {
-	now: Story;
-	past: { story: Story; label: string }[];
-	future: { story: Story; label: string }[];
-}
-
-const HISTORY_LIMIT = 200;
-
 export function App() {
 	// The hash this page opened with, read once: the URL is rewritten as the story changes.
 	const [opening] = useState(() => window.location.hash);
@@ -253,38 +251,11 @@ export function App() {
 	/** Changes the story and records it, so undo can step back; a new change clears redo. */
 	const commit = useCallback(
 		(label: string, next: (now: Story) => Story) =>
-			setHistory((h) => {
-				const story = next(h.now);
-				// A change that changes nothing (Start over at the start, the sample over itself) isn't kept.
-				if (JSON.stringify(story) === JSON.stringify(h.now)) return h;
-				return {
-					now: story,
-					past: [...h.past, { story: h.now, label }].slice(-HISTORY_LIMIT),
-					future: [],
-				};
-			}),
+			setHistory((h) => recordStory(h, label, next(h.now))),
 		[],
 	);
-	const undo = () =>
-		setHistory((h) => {
-			const last = h.past.at(-1);
-			if (!last) return h;
-			return {
-				now: last.story,
-				past: h.past.slice(0, -1),
-				future: [{ story: h.now, label: last.label }, ...h.future],
-			};
-		});
-	const redo = () =>
-		setHistory((h) => {
-			const [next, ...rest] = h.future;
-			if (!next) return h;
-			return {
-				now: next.story,
-				past: [...h.past, { story: h.now, label: next.label }],
-				future: rest,
-			};
-		});
+	const undo = () => setHistory(undoStory);
+	const redo = () => setHistory(redoStory);
 	/** Selecting a step only looks at the story; it isn't a change to undo. */
 	const setSelected = (index: number) =>
 		setHistory((h) => ({ ...h, now: { ...h.now, selected: index } }));
@@ -379,13 +350,9 @@ export function App() {
 
 	const run = useCallback(
 		(op: Op, text: string, tone: Tone, detail?: string) => {
-			commit(`Add “${text}”`, (now) => ({
-				steps: [
-					...now.steps.slice(0, now.selected + 1),
-					{ op, text, tone, detail },
-				],
-				selected: now.selected + 1,
-			}));
+			commit(`Add “${text}”`, (now) =>
+				appendStep(now, { op, text, tone, detail }),
+			);
 			setModal(null);
 		},
 		[commit],
@@ -444,15 +411,15 @@ export function App() {
 		setLimit(18);
 	};
 
-	// Opening the page with #sample plays the sample story.
+	// #sample opens the first story. Documentation can link to a specific one by id.
 	// biome-ignore lint/correctness/useExhaustiveDependencies: run once on load
 	useEffect(() => {
 		// The sample is where history starts, not a change to undo; setting it (rather than
 		// committing it) also stays correct when StrictMode runs this effect twice.
-		if (opening !== "#sample") return;
-		const list = SCENARIOS[0]?.build(engine) ?? [firstStep];
+		const scenario = scenarioFromHash(opening);
+		if (!scenario) return;
 		setHistory({
-			now: newStory(list),
+			now: newStory(scenario.build(engine)),
 			past: [],
 			future: [],
 		});
@@ -1570,14 +1537,13 @@ function OccurrenceTable({
 								)}
 								{row.changeStarts.map(({ change, index, empty }) => (
 									<tr
-										key={change.from}
+										key={`${change.from}-${change.rule === undefined ? "date" : "schedule"}`}
 										className={`divider seg${segmentTone(index)}${empty ? " no-rows" : ""}`}
 									>
 										<td colSpan={5}>
 											<div className="divider-body">
-												{/* A change that gives no rows (a pause) is named by its date. */}
 												<span className="from">
-													{empty
+													{empty || change.rule === undefined
 														? `From ${formatDate(change.from)}`
 														: `From ${formatIndex(row.n, width)}`}
 												</span>
@@ -1826,7 +1792,7 @@ function changeSummary(
 	let shift = 0;
 	let patch: Record<string, unknown> = {};
 	for (const c of changes) {
-		if (c === change || c.from >= change.from) break;
+		if (c === change || c.from > change.from) break;
 		if (c.rule !== undefined) {
 			rule = c.rule ?? null;
 			start = c.start ?? c.from;
@@ -1857,6 +1823,8 @@ function changeSummary(
 					now={SKIP_TEXT[now.skip ?? "backward"] ?? ""}
 				/>,
 			);
+		else if (now.count != null)
+			parts.push(<Was key="rule" label="" now={ruleLabel(nowStart, now)} />);
 	}
 	if (change.payment !== undefined) {
 		const was = payment ?? {};

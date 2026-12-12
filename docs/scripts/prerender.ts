@@ -164,6 +164,7 @@ const COMPONENT_TEXT: Record<string, string> = {
 	RowsVsRule:
 		"Example: a salary of 1,000 a month, with a bonus in February, a raise to 1,100 from April and June's payment moved. Stored as rows: 12 rows, more every month; the edits write 11 rows (the bonus one, the move one, the raise nine) and January 2027 doesn't exist until a job writes it. Stored with PayRule: 4 records (the rule and three edits) for any range; the same amounts are computed from them when a month is asked for, 2027 included.",
 	HoverOrTap: "hover",
+	ReleaseVersion: "[Current version](https://www.npmjs.com/package/payrule)",
 };
 
 /** A twoslash block as a reader can run it: its imports, then what the page shows. */
@@ -210,7 +211,11 @@ function toMarkdown(mdx: string): string {
 		.replace(/<Person name="(\w+)" \/>/g, "$1")
 		.replace(/<Term [^>]*>([\s\S]*?)<\/Term>/g, "$1")
 		.replace(/<strong>([\s\S]*?)<\/strong>/g, "**$1**")
-		.replace(/<HomeSection title="([^"]+)"[^\n]*>/g, "## $1")
+		.replace(/<a href="([^"]+)"[^>]*>([^<]*)<\/a>/g, "[$2]($1)")
+		.replace(
+			/<HomeSection title="([^"]+)"(?: intro=\{<>([^\n]*?)<\/>\})?[^\n]*>/g,
+			"## $1\n\n$2",
+		)
 		.replace(/<Feature label="[^"]*" title="([^"]+)"[^>]*>/g, "**$1**")
 		.replace(/<Card href="([^"]+)" title="([^"]+)">/g, "**[$2]($1)**")
 		.replace(

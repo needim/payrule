@@ -1364,6 +1364,169 @@
 				"to": "2027-01-05",
 				"by": "dueDate"
 			}
+		},
+		{
+			"name": "February's missing 31st falls on the ninth Sunday of the year",
+			"series": {
+				"start": "2026-01-01",
+				"rule": {
+					"freq": "yearly",
+					"byMonthDay": [31],
+					"skip": "forward",
+					"byWeekday": ["9SU"]
+				}
+			}
+		},
+		{
+			"name": "Course fees after the first two installments switch to monthly",
+			"story": "course-fees",
+			"series": {
+				"start": "2026-01-01",
+				"rule": { "freq": "weekly", "count": 4 },
+				"changes": [
+					{
+						"from": "2026-01-01",
+						"rule": { "freq": "monthly", "count": 2 },
+						"shift": 0,
+						"payment": { "grace": 0 }
+					},
+					{ "from": "2026-01-15", "patch": { "amount": 200 } },
+					{
+						"from": "2026-02-02",
+						"rule": { "freq": "weekly", "count": 2 },
+						"start": "2026-01-15",
+						"shift": 0,
+						"payment": { "grace": 3 }
+					}
+				]
+			}
+		},
+		{
+			"name": "A dated price and grace override a schedule that starts on the same day",
+			"series": {
+				"start": "2026-01-01",
+				"rule": { "freq": "weekly", "count": 2 },
+				"changes": [
+					{ "from": "2026-01-01", "patch": { "amount": 100 } },
+					{
+						"from": "2026-01-15",
+						"patch": { "amount": 200 },
+						"payment": { "grace": 3 }
+					},
+					{
+						"from": "2026-01-15",
+						"rule": { "freq": "weekly", "count": 2 },
+						"patch": { "amount": 150, "note": "second phase" },
+						"payment": { "grace": 1 }
+					}
+				]
+			}
+		},
+		{
+			"name": "June's new schedule resets a shift and keeps the dated price",
+			"series": {
+				"start": "2026-05-15",
+				"rule": { "freq": "monthly" },
+				"changes": [
+					{ "from": "2026-05-15", "shift": 5 },
+					{ "from": "2026-06-15", "patch": { "amount": 200 } },
+					{
+						"from": "2026-06-15",
+						"rule": { "freq": "monthly", "byMonthDay": [25], "count": 2 },
+						"shift": 0,
+						"payment": { "grace": 2 }
+					}
+				]
+			}
+		},
+		{
+			"name": "A deferred leap-day installment keeps its price while the occupied target keeps its due date",
+			"calendar": { "holidays": ["2028-02-01", "2028-03-01"] },
+			"series": {
+				"start": "2028-01-31",
+				"rule": { "freq": "monthly", "skip": "backward", "count": 6 },
+				"payment": { "grace": 1, "roll": "following" },
+				"changes": [
+					{
+						"from": "2028-02-05",
+						"rule": { "freq": "monthly", "byMonthDay": [5], "count": 6 },
+						"start": "2028-02-29"
+					}
+				],
+				"exceptions": [
+					{
+						"date": "2028-02-05",
+						"dueDate": "2028-02-08",
+						"cancelled": true,
+						"patch": { "amount": 240 }
+					},
+					{ "date": "2028-07-05", "patch": { "amount": 240 } }
+				]
+			},
+			"query": {
+				"from": "2028-01-01",
+				"to": "2028-07-31",
+				"by": "dueDate",
+				"includeCancelled": true
+			}
+		},
+		{
+			"name": "Two pushed schedules share one boundary after a leap-day move",
+			"calendar": {},
+			"series": {
+				"start": "2026-01-15",
+				"rule": { "freq": "weekly", "byWeekday": ["MO"] },
+				"changes": [
+					{
+						"from": "2026-01-19",
+						"rule": {
+							"freq": "yearly",
+							"byMonth": [2],
+							"byMonthDay": [29],
+							"skip": "omit"
+						}
+					},
+					{
+						"from": "2028-03-01",
+						"start": "2026-02-01",
+						"rule": { "freq": "weekly", "byWeekday": ["MO"], "count": 1 },
+						"patch": { "amount": 25 }
+					},
+					{ "from": "2028-03-01", "payment": { "grace": 2 } }
+				]
+			}
+		},
+		{
+			"name": "A pushed leap-day rule retains the odd-year anchor it passed",
+			"calendar": {},
+			"series": {
+				"start": "2026-02-02",
+				"rule": { "freq": "weekly", "count": 2 },
+				"changes": [
+					{
+						"from": "2026-02-02",
+						"rule": {
+							"freq": "yearly",
+							"byMonth": [2],
+							"byMonthDay": [1],
+							"count": 2
+						}
+					},
+					{ "from": "2027-02-01", "start": "2027-02-01" },
+					{
+						"from": "2028-02-02",
+						"start": "2027-02-01",
+						"rule": {
+							"freq": "yearly",
+							"interval": 2,
+							"byMonth": [2],
+							"byMonthDay": [29],
+							"skip": "omit"
+						}
+					}
+				]
+			},
+			"query": { "from": "2026-01-01", "to": "2036-12-31" }
 		}
 	]
 }

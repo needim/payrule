@@ -1,6 +1,6 @@
 // The site's chrome (the look is in styles.css's top comment): a sticky rail on the left (mark, search,
 // the page list with a 1px tick on the current page, a hairline, project links, then the page's
-// sections as a mono index, and the author's card at the foot), a bar in its place on a phone,
+// section titles in Inter with mono numbers, and the author's card at the foot), a bar on a phone,
 // and a one-line footer under the content. Docs pages and the home page share it; Layout.tsx puts it together.
 import { ArrowUpRight, Menu, X } from "lucide-react";
 import { type CSSProperties, useEffect, useState } from "react";
@@ -274,26 +274,32 @@ const FOOTER: [string, string][] = [
 	["npm", NPM],
 ];
 
-/**
- * The version these docs describe: the latest on npm, asked for when the page is open, so it
- * is right the moment a release is out (the site is built before the release is).
- */
-function Version() {
+// The site is built before publication. Share one npm lookup between the
+// pre-release notice and the footer, including when both mount at once.
+let release: Promise<string | undefined> | undefined;
+
+async function publishedVersion() {
+	const response = await fetch("https://registry.npmjs.org/payrule/latest");
+	if (!response.ok) throw new Error(response.statusText);
+	const { version }: { version?: unknown } = await response.json();
+	return typeof version === "string" ? version : undefined;
+}
+
+export function ReleaseVersion() {
 	const [version, setVersion] = useState<string>();
 	useEffect(() => {
-		fetch("https://registry.npmjs.org/payrule/latest")
-			.then((response) => response.json())
-			.then((latest: { version?: unknown }) => {
-				if (typeof latest.version === "string") setVersion(latest.version);
-			})
-			.catch(() => {
-				// Offline or blocked: the footer goes without it.
-			});
+		release ??= publishedVersion().catch(() => {
+			// Offline or blocked. Leave the number out and allow a later retry.
+			release = undefined;
+			return undefined;
+		});
+		void release.then(setVersion);
 	}, []);
 	return version ? (
 		<a
-			className="site-footer-version"
+			className="site-version"
 			href={`${REPO}/releases/tag/v${version}`}
+			aria-label={`PayRule v${version} release notes`}
 			target="_blank"
 			rel="noreferrer"
 		>
@@ -308,11 +314,11 @@ export function SiteFooter() {
 			<div className="site-footer-about">
 				<Mark size={16} />
 				<span className="site-footer-name">PayRule</span>
-				<Version />
+				<ReleaseVersion />
 				<span>
-					MIT · built for{" "}
+					MIT · in development for{" "}
 					<a href="https://wageso.com" rel="noreferrer">
-						wageso.com
+						Wageso
 					</a>
 				</span>
 			</div>

@@ -7,11 +7,10 @@ import {
 	expect,
 	g,
 	generated,
-	host,
-	test,
-	type Host,
-	type Test,
+	type Choice,
 } from "@anomaly/tear/mbt";
+import { addDays } from "./monthly";
+import { model, type Model } from "./model";
 import { createEngine, type Occurrence, type Rule, type Series } from "../src";
 
 const engine = createEngine({
@@ -23,7 +22,7 @@ const FROM = "2026-01-01";
 const TO = "2027-12-31";
 
 type RuleSpec = {
-	freq: "weekly" | "monthly" | "monthlyWd" | "yearly";
+	freq: "weekly" | "monthly" | "monthlyStart" | "monthlyWd" | "yearly";
 	day: number;
 	wd: "MO" | "WE" | "FR" | "SA";
 	interval: number;
@@ -39,48 +38,77 @@ type Edit =
 	| { kind: "due"; days: number };
 
 type Act =
-	| { op: "create"; rule: RuleSpec; grace: number }
-	| { op: "editOccurrence"; k: number; edit: Edit }
-	| { op: "editFollowing"; k: number; n: number; shift: number | null }
-	| { op: "endBefore"; k: number }
-	| { op: "rescheduleFrom"; k: number; rule: RuleSpec }
-	| { op: "adopt" };
+	| { op: "create"; start: string; rule: RuleSpec; grace: number }
+	| { op: "editOccurrence"; date: string; edit: Edit }
+	| { op: "editFollowing"; date: string; n: number; shift: number | null }
+	| { op: "anchor"; date: string; days: number }
+	| { op: "rule"; date: string; rule: RuleSpec; amount: number }
+	| { op: "endBefore"; date: string }
+	| {
+			op: "rescheduleFrom";
+			date: string;
+			rule: RuleSpec;
+			amount: number | null;
+	  }
+	| { op: "pause"; date: string }
+	| { op: "resume"; date: string; count: number }
+	| { op: "adopt"; date: string; target: string };
 
-const toRule = (r: RuleSpec): Rule => ({
-	freq: r.freq === "monthlyWd" ? "monthly" : r.freq,
-	interval: r.interval,
-	...(r.freq === "monthly"
-		? { byMonthDay: [r.day] }
-		: r.freq === "yearly"
-			? { byMonth: [2], byMonthDay: [r.day] }
-			: r.freq === "monthlyWd"
-				? {
-						byWeekday: [
-							r.wd === "SA" ? "-1FR" : `1${r.wd}`,
-						] as Rule["byWeekday"] & string[],
-					}
-				: { byWeekday: [r.wd] }),
-	...(r.count === null ? {} : { count: r.count }),
-	skip: r.skip,
-});
+function toRule(r: RuleSpec): Rule {
+	const common = {
+		interval: r.interval,
+		skip: r.skip,
+		...(r.count === null ? {} : { count: r.count }),
+	};
+	switch (r.freq) {
+		case "monthlyStart":
+			return { ...common, freq: "monthly" };
+		case "monthly":
+			return { ...common, freq: r.freq, byMonthDay: [r.day] };
+		case "yearly":
+			return { ...common, freq: r.freq, byMonth: [2], byMonthDay: [r.day] };
+		case "weekly":
+			return { ...common, freq: r.freq, byWeekday: [r.wd] };
+		case "monthlyWd":
+			return {
+				...common,
+				freq: "monthly",
+				byWeekday: [r.wd === "SA" ? "-1FR" : `1${r.wd}`],
+			};
+	}
+}
 
-const ruleGen = g.object({
-	freq: g.element(["weekly", "monthly", "monthlyWd", "yearly"] as const),
-	day: g.element([1, 5, 15, 28, 29, 30, 31, -1] as const),
-	wd: g.element(["MO", "WE", "FR", "SA"] as const),
+const ruleFields = {
+	day: g.element([1, 5, 15, 28, 29, 30, 31, -1]),
+	wd: g.element(["MO", "WE", "FR", "SA"]),
 	interval: g.int(1, 2),
 	count: g.option(g.int(1, 12)),
-	skip: g.element(["omit", "backward", "forward"] as const),
-});
-
-const addDays = (iso: string, n: number) => {
-	const d = new Date(iso + "T00:00:00Z");
-	d.setUTCDate(d.getUTCDate() + n);
-	return d.toISOString().slice(0, 10);
+	skip: g.element(["omit", "backward", "forward"]),
 };
+const regular = g.object({
+	...ruleFields,
+	freq: g.element(["weekly", "monthly", "monthlyStart", "monthlyWd"]),
+});
+const yearly = { ...ruleFields, freq: "yearly" } as const;
+const ruleGen = g.oneOf(regular, g.object(yearly));
+// Give each trial a payment inside the two-year window, even from late February.
+const firstRule = g.oneOf(
+	regular,
+	g.object({ ...yearly, interval: 1, day: g.element([1, 5, 15, 28, -1]) }),
+);
+// Check count preservation only with replacements that can keep firing after
+// ANY later anchor. An odd-year phase can never reach a biennial Feb 29.
+// Test such empty schedules separately, with explicit expected results.
+const replacementRule = g.oneOf(
+	regular,
+	g.object({ ...yearly, day: g.element([1, 5, 15, 28, -1]) }),
+	g.object({ ...yearly, day: 29, interval: 1 }),
+	g.object({ ...yearly, skip: g.element(["backward", "forward"]) }),
+);
 
 interface App {
 	series: Series | null;
+	paused?: string;
 }
 
 const originals = (s: Series): string[] => {
@@ -105,191 +133,364 @@ const changedOriginals = (a: Series, b: Series): string[] => {
 	return out.sort();
 };
 
-type Reply = { ok: true; facts: string[] } | { ok: false; error: string };
-
-type Snap = { ok: boolean; problems: string[] };
-const app: Host<App, Act, Reply, Snap> = host<App, Act, Reply, Snap>({
+const edits: Model<App, Act> = model<App, Act>({
+	id: "payrule-edits",
+	maxSteps: 18,
 	open: () => ({ series: null }),
-	act(a, act): Reply {
-		const facts: string[] = [];
-		const fact = (cond: boolean, text: string) => {
-			if (!cond) facts.push(text);
-		};
-		try {
-			if (act.op === "create") {
-				a.series = {
-					start: "2026-01-15",
-					rule: toRule(act.rule),
-					payment: { grace: act.grace, roll: "following" },
-				};
-				return { ok: true, facts };
+	choices({ series, paused }) {
+		if (paused)
+			return [
+				generated(
+					"resume",
+					g.object({ op: "resume", date: paused, count: g.int(1, 12) }),
+				),
+			];
+		const dates = series ? originals(series) : [];
+		if (!series || !dates.length)
+			return [
+				generated(
+					"create",
+					g.object({
+						op: "create",
+						start: g.element(["2026-01-15", "2026-01-31", "2026-02-28"]),
+						rule: firstRule,
+						grace: g.int(0, 3),
+					}),
+				),
+			];
+		const date = g.element(dates);
+		const choices: Choice<Act>[] = [
+			generated(
+				"editOccurrence",
+				g.object({
+					op: "editOccurrence",
+					date,
+					edit: g.oneOf(
+						g.object({ kind: "patch", n: g.int(1, 3) }),
+						g.object({
+							kind: "move",
+							days: g.oneOf(g.int(-20, -1), g.int(1, 40)),
+						}),
+						g.object({ kind: "due", days: g.int(-3, 10) }),
+					),
+				}),
+				4,
+			),
+			generated(
+				"editFollowing",
+				g.object({
+					op: "editFollowing",
+					date,
+					n: g.int(1, 3),
+					shift: g.option(g.int(-3, 3)),
+				}),
+			),
+			generated(
+				"anchor",
+				g.object({ op: "anchor", date, days: g.int(-28, 14) }),
+			),
+			generated(
+				"rule",
+				g.object({ op: "rule", date, rule: ruleGen, amount: g.int(1, 3) }),
+			),
+
+			generated("endBefore", g.object({ op: "endBefore", date })),
+			generated(
+				"rescheduleFrom",
+				g.object({
+					op: "rescheduleFrom",
+					date,
+					rule: replacementRule,
+					amount: g.option(g.int(1, 3)),
+				}),
+				2,
+			),
+		];
+		// Once paused at X, X is no longer an original. A different payment
+		// moved or shifted to X would make a same-day resume ambiguous.
+		const compiled = engine.compile(series);
+		const occupied = new Set(
+			compiled
+				.between(FROM, TO, { includeCancelled: true })
+				.filter((o) => o.originalDate !== o.date)
+				.map((o) => o.date),
+		);
+		const resumable = dates.filter((d) => !occupied.has(d));
+		if (resumable.length)
+			choices.push(
+				generated(
+					"pause",
+					g.object({ op: "pause", date: g.element(resumable) }),
+				),
+			);
+		const cancelled = new Set(
+			series.exceptions?.filter((e) => e.cancelled).map((e) => e.date),
+		);
+		const moved = new Set(
+			series.exceptions?.filter((e) => e.moveTo).map((e) => e.date),
+		);
+		for (const kind of ["cancel", "uncancel", "unmove"] as const) {
+			const eligible = dates.filter((d) =>
+				kind === "unmove"
+					? moved.has(d)
+					: cancelled.has(d) === (kind === "uncancel"),
+			);
+			if (eligible.length)
+				choices.push(
+					generated(
+						kind,
+						g.object({
+							op: "editOccurrence",
+							date: g.element(eligible),
+							edit: { kind },
+						}),
+					),
+				);
+		}
+		for (const orphan of compiled.orphans()) {
+			const target = orphan.after ?? orphan.before;
+			if (target)
+				choices.push(choice({ op: "adopt", date: orphan.date, target }));
+		}
+		return choices;
+	},
+	act(a, act) {
+		const fact = (cond: boolean, text: string) =>
+			assert(cond, "edit-facts", text);
+		if (act.op === "create") {
+			a.series = {
+				start: act.start,
+				rule: toRule(act.rule),
+				payment: { grace: act.grace, roll: "following" },
+			};
+			fact(originals(a.series).length > 0, "new series has no edit target");
+			return;
+		}
+		const before = a.series;
+		if (!before) throw new Error("Expected a series before an edit");
+		const list = originals(before);
+		if (act.op === "adopt") {
+			const after = engine.moveException(before, act.date, act.target, {
+				onCollision: "merge",
+			});
+			fact(
+				!engine
+					.compile(after)
+					.orphans()
+					.some((o) => o.date === act.date),
+				"adopted exception still orphaned",
+			);
+			a.series = after;
+			return;
+		}
+		const x = act.date;
+		if (act.op !== "resume" && !list.includes(x))
+			throw new Error("Missing edit target " + x);
+		let after: Series;
+		if (act.op === "pause" || act.op === "resume") {
+			if (act.op === "pause") a.paused = x;
+			else {
+				if (a.paused !== x) throw new Error("Missing pause");
+				delete a.paused;
 			}
-			const before = a.series;
-			if (!before) throw new Error("Expected a series before an edit");
-			const list = originals(before);
-			if (act.op === "adopt") {
-				const orphan = engine.compile(before).orphans()[0];
-				if (!orphan?.after) return { ok: true, facts };
-				const after = engine.moveException(before, orphan.date, orphan.after, {
-					onCollision: "merge",
-				});
-				fact(
-					!engine
-						.compile(after)
-						.orphans()
-						.some((o) => o.date === orphan.date),
-					`orphan ${orphan.date} still orphaned after moveException`,
-				);
-				a.series = after;
-				return { ok: true, facts };
-			}
-			const x = list[act.k % Math.max(1, list.length)];
-			if (x === undefined) return { ok: true, facts };
-			let after: Series;
-			if (act.op === "editOccurrence") {
-				const e = act.edit;
-				const edit =
-					e.kind === "patch"
-						? { patch: { n: e.n } }
-						: e.kind === "move"
-							? { moveTo: addDays(x, e.days) }
-							: e.kind === "unmove"
-								? { moveTo: null }
-								: e.kind === "cancel"
-									? { cancelled: true }
-									: e.kind === "uncancel"
-										? { cancelled: null }
-										: { dueDate: addDays(x, e.days) };
-				after = engine.editOccurrence(before, x, edit);
-				const o = engine.compile(after).occurrence(x);
-				fact(o !== null, `occurrence ${x} gone after editOccurrence`);
-				if (o) {
-					if (e.kind === "patch")
-						fact(
-							o.patch?.["n"] === e.n,
-							`patch not applied on ${x}: ${JSON.stringify(o.patch)}`,
-						);
-					if (e.kind === "move")
-						fact(
-							o.moved && o.date === addDays(x, e.days),
-							`move: ${x} at ${o.date}`,
-						);
-					if (e.kind === "unmove")
-						fact(!o.moved, `unmove: ${x} still moved to ${o.date}`);
-					if (e.kind === "cancel")
-						fact(o.cancelled, `cancel: ${x} not cancelled`);
-					if (e.kind === "uncancel")
-						fact(!o.cancelled, `uncancel: ${x} still cancelled`);
-					if (e.kind === "due")
-						fact(
-							o.dueDate === addDays(x, e.days),
-							`due: ${x} due ${o.dueDate}`,
-						);
-				}
-				const touched = changedOriginals(before, after).filter((d) => d !== x);
-				fact(
-					touched.length === 0,
-					`editOccurrence ${x} changed others: ${touched.join(",")}`,
-				);
-			} else if (act.op === "editFollowing") {
-				after = engine.editFollowing(before, x, {
-					patch: { amount: act.n },
-					...(act.shift === null ? {} : { shift: act.shift }),
-				});
-				const c = engine.compile(after);
-				const touched = changedOriginals(before, after).filter((d) => d < x);
-				fact(
-					touched.length === 0,
-					`editFollowing ${x} changed earlier: ${touched.join(",")}`,
-				);
-				// Up to the next change, which applies over this one.
-				const next = (before.changes ?? [])
-					.map((c) => c.from)
-					.filter((f) => f > x)
-					.sort()[0];
-				for (const d of list.filter((d) => d >= x && (!next || d < next))) {
-					const o = c.occurrence(d);
-					if (act.shift !== null) {
-						const move = before.exceptions?.find((e) => e.date === d)?.moveTo;
-						const expected = move ?? addDays(d, act.shift);
-						fact(
-							o?.date === expected,
-							`shift: ${d} expected ${expected}, got ${o?.date}`,
-						);
-					}
+			after = engine.editFollowing(before, x, {
+				rule: act.op === "pause" ? null : { freq: "weekly", count: act.count },
+			});
+			fact(
+				engine.compile(after).isOriginal(x) === (act.op === "resume"),
+				"incorrect pause or resume at " + x,
+			);
+			fact(
+				!changedOriginals(before, after).some((d) => d < x),
+				"pause or resume changed an earlier payment",
+			);
+		} else if (act.op === "editOccurrence") {
+			const e = act.edit;
+			const edit =
+				e.kind === "patch"
+					? { patch: { n: e.n } }
+					: e.kind === "move"
+						? { moveTo: addDays(x, e.days) }
+						: e.kind === "unmove"
+							? { moveTo: null }
+							: e.kind === "cancel"
+								? { cancelled: true }
+								: e.kind === "uncancel"
+									? { cancelled: null }
+									: { dueDate: addDays(x, e.days) };
+			after = engine.editOccurrence(before, x, edit);
+			const o = engine.compile(after).occurrence(x);
+			fact(o !== null, `occurrence ${x} gone after editOccurrence`);
+			if (o) {
+				if (e.kind === "patch")
 					fact(
-						o?.patch?.["amount"] === act.n,
-						`editFollowing ${x}: ${d} amount ${JSON.stringify(o?.patch)}`,
+						o.patch?.["n"] === e.n,
+						`patch not applied on ${x}: ${JSON.stringify(o.patch)}`,
+					);
+				if (e.kind === "move")
+					fact(
+						o.moved && o.date === addDays(x, e.days),
+						`move: ${x} at ${o.date}`,
+					);
+				if (e.kind === "unmove")
+					fact(!o.moved, `unmove: ${x} still moved to ${o.date}`);
+				if (e.kind === "cancel")
+					fact(o.cancelled, `cancel: ${x} not cancelled`);
+				if (e.kind === "uncancel")
+					fact(!o.cancelled, `uncancel: ${x} still cancelled`);
+				if (e.kind === "due")
+					fact(o.dueDate === addDays(x, e.days), `due: ${x} due ${o.dueDate}`);
+			}
+			const touched = changedOriginals(before, after).filter((d) => d !== x);
+			fact(
+				touched.length === 0,
+				`editOccurrence ${x} changed others: ${touched.join(",")}`,
+			);
+		} else if (act.op === "editFollowing") {
+			after = engine.editFollowing(before, x, {
+				patch: { amount: act.n },
+				...(act.shift === null ? {} : { shift: act.shift }),
+			});
+			const c = engine.compile(after);
+			const touched = changedOriginals(before, after).filter((d) => d < x);
+			fact(
+				touched.length === 0,
+				`editFollowing ${x} changed earlier: ${touched.join(",")}`,
+			);
+			// Up to the next change, which applies over this one.
+			const next = (before.changes ?? [])
+				.map((c) => c.from)
+				.filter((f) => f > x)
+				.sort()[0];
+			for (const d of list.filter((d) => d >= x && (!next || d < next))) {
+				const o = c.occurrence(d);
+				if (act.shift !== null) {
+					const move = before.exceptions?.find((e) => e.date === d)?.moveTo;
+					const expected = move ?? addDays(d, act.shift);
+					fact(
+						o?.date === expected,
+						`shift: ${d} expected ${expected}, got ${o?.date}`,
 					);
 				}
-			} else if (act.op === "endBefore") {
-				after = engine.endBefore(before, x);
-				const rest = originals(after).filter((d) => d >= x);
-				fact(rest.length === 0, `endBefore ${x} left ${rest.join(",")}`);
-				const touched = changedOriginals(before, after).filter((d) => d < x);
 				fact(
-					touched.length === 0,
-					`endBefore ${x} changed earlier: ${touched.join(",")}`,
+					o?.patch?.["amount"] === act.n,
+					`editFollowing ${x}: ${d} amount ${JSON.stringify(o?.patch)}`,
+				);
+			}
+		} else if (act.op === "anchor" || act.op === "rule") {
+			const change =
+				act.op === "anchor"
+					? { start: addDays(x, act.days) }
+					: { rule: toRule(act.rule), patch: { amount: act.amount } };
+			after = engine.editFollowing(before, x, change);
+			const earlier = changedOriginals(before, after).filter((d) => d < x);
+			fact(
+				!earlier.length,
+				`${act.op} at ${x} changed earlier: ${earlier.join(",")}`,
+			);
+			const rows = after.changes?.filter((c) => c.from === x) ?? [];
+			if (act.op === "anchor") {
+				fact(
+					rows.some((c) => c.rule === undefined && c.start === change.start),
+					`missing anchor at ${x}`,
 				);
 			} else {
-				after = engine.rescheduleFrom(before, x, toRule(act.rule));
-				// It may start earlier in X's period (a new date before X), but what existed stays.
-				const touched = changedOriginals(before, after).filter(
-					(d) => d < x && list.includes(d),
+				fact(
+					rows.some((c) => c.rule && c.patch?.["amount"] === act.amount),
+					`missing rule terms at ${x}`,
 				);
 				fact(
-					touched.length === 0,
-					`rescheduleFrom ${x} changed earlier: ${touched.join(",")}`,
-				);
-				const fires =
-					engine
-						.compile({ start: x, rule: { ...toRule(act.rule), count: null } })
-						.nextOriginal(x, {
-							inclusive: true,
-						}) !== null;
-				// A counted schedule keeps its count when the new rule sets none.
-				const total = (s: Series) => {
-					let n = 0;
-					for (const _ of engine.compile(s).originals()) if (++n > 500) break;
-					return n;
-				};
-				const n0 = total(before);
-				// The promise covers a counted rule (the one in effect at X), no end of the series.
-				let current = before.rule ?? null;
-				for (const c of before.changes ?? [])
-					if (c.rule !== undefined && c.from <= x) current = c.rule;
-				const counted =
-					current?.count != null &&
-					before.until == null &&
-					current.until == null;
-				if (counted && fires && n0 <= 500 && act.rule.count === null) {
-					const n1 = total(after);
-					fact(
-						n1 === n0,
-						`rescheduleFrom ${x}: ${n0} occurrences became ${n1}`,
-					);
-				}
-				// The occurrence itself is never lost: after the one before it, there is one.
-				const prev = engine.compile(before).previousOriginal(x);
-				const kept = engine
-					.compile(after)
-					.nextOriginal(prev ?? addDays(before.start, -1));
-				fact(
-					kept !== null || !fires,
-					`rescheduleFrom ${x}: the occurrence is gone`,
+					!rows.some(
+						(c) =>
+							c.rule === undefined &&
+							(c.start != null || c.patch?.["amount"] !== undefined),
+					),
+					`shadowed rule at ${x}`,
 				);
 			}
-			a.series = after;
-			return { ok: true, facts };
-		} catch (err) {
-			return { ok: false, error: String((err as Error).message) };
+		} else if (act.op === "endBefore") {
+			after = engine.endBefore(before, x);
+			const rest = originals(after).filter((d) => d >= x);
+			fact(rest.length === 0, `endBefore ${x} left ${rest.join(",")}`);
+			const touched = changedOriginals(before, after).filter((d) => d < x);
+			fact(
+				touched.length === 0,
+				`endBefore ${x} changed earlier: ${touched.join(",")}`,
+			);
+		} else {
+			const terms =
+				act.amount === null
+					? undefined
+					: {
+							patch: { amount: act.amount },
+							shift: 0,
+							payment: { grace: 2 },
+						};
+			after = engine.rescheduleFrom(before, x, toRule(act.rule), terms);
+			if (terms) {
+				const replacement = after.changes
+					?.filter((c) => c.rule && c.from <= x)
+					.at(-1);
+				fact(
+					replacement?.patch?.["amount"] === act.amount &&
+						replacement?.shift === 0 &&
+						replacement.payment?.grace === 2,
+					`missing replacement terms for ${x}`,
+				);
+				const overrides = after.changes?.some(
+					(c) =>
+						(c.from === x || c.from === replacement?.from) &&
+						c.rule === undefined &&
+						(c.start != null ||
+							c.shift != null ||
+							c.payment !== undefined ||
+							c.patch?.["amount"] !== undefined),
+				);
+				fact(!overrides, `shadowed replacement for ${x}`);
+			}
+			// It may start earlier in X's period (a new date before X), but what existed stays.
+			const touched = changedOriginals(before, after).filter(
+				(d) => d < x && list.includes(d),
+			);
+			fact(
+				touched.length === 0,
+				`rescheduleFrom ${x} changed earlier: ${touched.join(",")}`,
+			);
+			// A counted schedule keeps its count when the new rule sets none.
+			const total = (s: Series) => {
+				let n = 0;
+				for (const _ of engine.compile(s).originals()) if (++n > 500) break;
+				return n;
+			};
+			const n0 = total(before);
+			// The promise covers a counted rule (the one in effect at X), no end of the series.
+			let current = before.rule ?? null;
+			for (const c of before.changes ?? [])
+				if (c.rule !== undefined && c.from <= x) current = c.rule;
+			const counted =
+				current?.count != null && before.until == null && current.until == null;
+			if (counted && n0 <= 500 && act.rule.count === null) {
+				const n1 = total(after);
+				fact(n1 === n0, `rescheduleFrom ${x}: ${n0} occurrences became ${n1}`);
+			}
+			// The occurrence itself is never lost: after the one before it, there is one.
+			const prev = engine.compile(before).previousOriginal(x);
+			const kept = engine
+				.compile(after)
+				.nextOriginal(prev ?? addDays(before.start, -1));
+			fact(kept !== null, `rescheduleFrom ${x}: the occurrence is gone`);
 		}
+		a.series = after;
 	},
-	observe(a) {
+	check(a) {
 		const s = a.series;
-		if (!s) return { ok: true, problems: [] };
+		if (!s) return;
 		const problems = engine.validate(s);
-		if (problems.length) return { ok: false, problems };
+		expect(problems, "valid-series").toEqual([]);
+		const keys = (s.changes ?? []).map(
+			(row) => row.from + (row.rule === undefined ? "/date" : "/schedule"),
+		);
+		expect(new Set(keys).size, "change-keys").toEqual(keys.length);
 		const c = engine.compile(s);
 		// Even the largest backwards move (-20 days) cannot bring a later
 		// original into this window. A carried override can come from farther
@@ -325,82 +526,7 @@ const app: Host<App, Act, Reply, Snap> = host<App, Act, Reply, Snap>({
 			if (last !== want.at(-1))
 				problems.push(`previous by ${by}: ${last} != ${want.at(-1)}`);
 		}
-		return { ok: problems.length === 0, problems };
+		expect(problems, "series-consistent").toEqual([]);
 	},
 });
-
-const model: Test<Act, { created: boolean }, { app: typeof app }> = test<
-	Act,
-	{ created: boolean },
-	{ app: typeof app }
->({
-	id: "payrule-edits",
-	maxSteps: 10,
-	hosts: { app },
-	state: () => ({ created: false }),
-	choices(w) {
-		if (!w.state.created)
-			return [
-				generated(
-					"create",
-					g.object({ op: "create", rule: ruleGen, grace: g.int(0, 3) }),
-				),
-			];
-		const k = g.int(0, 30);
-		return [
-			generated(
-				"editOccurrence",
-				g.object({
-					op: "editOccurrence",
-					k,
-					edit: g.oneOf(
-						g.object({ kind: "patch", n: g.int(1, 3) }),
-						g.object({ kind: "move", days: g.int(-20, 40) }),
-						g.object({ kind: "unmove" }),
-						g.object({ kind: "cancel" }),
-						g.object({ kind: "uncancel" }),
-						g.object({ kind: "due", days: g.int(-3, 10) }),
-					),
-				}),
-				4,
-			),
-			generated(
-				"editFollowing",
-				g.object({
-					op: "editFollowing",
-					k,
-					n: g.int(1, 3),
-					shift: g.option(g.int(-3, 3)),
-				}),
-			),
-			generated("endBefore", g.object({ op: "endBefore", k })),
-			generated(
-				"rescheduleFrom",
-				g.object({ op: "rescheduleFrom", k, rule: ruleGen }),
-				2,
-			),
-			choice<Act>({ op: "adopt" }),
-		];
-	},
-	act(w, a) {
-		if (a.op === "create") w.state.created = true;
-		w.hosts.app.send(a);
-	},
-	reply(_w, sent, reply) {
-		const r = reply as Reply;
-		// Every target was selected from originals. Adoption explicitly merges collisions.
-		if (!r.ok) {
-			assert(
-				false,
-				"edit-throws",
-				`${JSON.stringify(sent.action)} threw: ${r.error}`,
-			);
-			return;
-		}
-		expect(r.facts.slice(0, 3), "edit-facts").toEqual([]);
-	},
-	check(w) {
-		expect(w.snapshots.app.problems, "series-consistent").toEqual([]);
-	},
-});
-export default model;
+export default edits;

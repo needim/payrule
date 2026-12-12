@@ -169,6 +169,32 @@ describe("formatICS", () => {
 		expect(ics).not.toContain("DESCRIPTION");
 	});
 
+	it("keeps a summary of exactly 75 UTF-8 octets on one line", () => {
+		// The field prefix takes eight octets and the lira sign takes three.
+		const summary = "x".repeat(64) + "₺";
+		const ics = formatICS(occurrences.slice(0, 1), {
+			summary: () => summary,
+			stamp: "2026-12-11",
+		});
+		expect(lines(ics)).toContain(`SUMMARY:${summary}`);
+	});
+
+	it.each([
+		["\u0080", 2],
+		["\u0800", 3],
+		["\u{10000}", 4],
+	] as const)(
+		"folds exactly before the first character of a wider UTF-8 range (%s)",
+		(char, bytes) => {
+			const prefix = "x".repeat(76 - "SUMMARY:".length - bytes);
+			const text = formatICS(occurrences.slice(0, 1), {
+				summary: () => prefix + char,
+				stamp: "2026-12-11",
+			});
+			expect(text).toContain("SUMMARY:" + prefix + "\r\n " + char + "\r\n");
+		},
+	);
+
 	it("folds long lines at 75 octets without splitting a character", () => {
 		const summary = `Kira ödemesi ${"ş".repeat(40)} 25.000 ₺ 🏠${"x".repeat(60)}`;
 		const ics = formatICS(occurrences.slice(0, 1), {
@@ -220,6 +246,18 @@ describe("formatICS", () => {
 		expect(formatICS([], { summary: () => "", stamp: "2027-01-01" })).toBe(
 			"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//PayRule//payrule//EN\r\nCALSCALE:GREGORIAN\r\nEND:VCALENDAR\r\n",
 		);
+	});
+
+	it.each(["0000", "9999"])("writes four-digit dates in year %s", (year) => {
+		const start = `${year}-01-15`;
+		const rows = engine.between(
+			[{ key: "rent", series: { start } }],
+			start,
+			start,
+		);
+		const ics = formatICS(rows, { summary: () => "Rent", stamp: "2026-12-11" });
+		expect(lines(ics)).toContain(`DTSTART;VALUE=DATE:${year}0115`);
+		expect(lines(ics)).toContain(`DTEND;VALUE=DATE:${year}0116`);
 	});
 
 	it("throws on a date it can't read or write", () => {

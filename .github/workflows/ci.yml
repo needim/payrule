@@ -29,7 +29,11 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: "1.4.5" # TypeScript host for tear
+      - run: pnpm test:formal
+      - run: pnpm test:replay
       - run: pnpm test:tear
+      - run: pnpm test:exhaustive
+      - run: pnpm test:mutation
       - run: pnpm docs:test
       - run: pnpm demo:test
 

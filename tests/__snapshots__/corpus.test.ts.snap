@@ -70,11 +70,33 @@ exports[`corpus > 31st, day after in short months 1`] = `
 2027-12-31 → 2027-12-31 due 2027-12-31"
 `;
 
+exports[`corpus > A dated price and grace override a schedule that starts on the same day 1`] = `
+"2026-01-01 → 2026-01-01 due 2026-01-01 {"amount":100}
+2026-01-08 → 2026-01-08 due 2026-01-08 {"amount":100}
+2026-01-15 → 2026-01-15 due 2026-01-18 {"amount":200,"note":"second phase"}
+2026-01-22 → 2026-01-22 due 2026-01-25 {"amount":200,"note":"second phase"}"
+`;
+
+exports[`corpus > A deferred leap-day installment keeps its price while the occupied target keeps its due date 1`] = `
+"2028-01-31 → 2028-01-31 due 2028-02-02
+2028-02-05 → 2028-02-05 due 2028-02-08 cancelled {"amount":240}
+2028-03-05 → 2028-03-05 due 2028-03-06
+2028-04-05 → 2028-04-05 due 2028-04-06
+2028-05-05 → 2028-05-05 due 2028-05-08
+2028-06-05 → 2028-06-05 due 2028-06-06
+2028-07-05 → 2028-07-05 due 2028-07-06 {"amount":240}"
+`;
+
 exports[`corpus > A move back to the original day overrides the shift 1`] = `
 "2026-01-15 → 2026-01-18 due 2026-01-18
 2026-02-15 → 2026-02-15 due 2026-02-15 moved {"paid":true}
 2026-03-15 → 2026-03-18 due 2026-03-18
 2026-04-15 → 2026-04-18 due 2026-04-18"
+`;
+
+exports[`corpus > A pushed leap-day rule retains the odd-year anchor it passed 1`] = `
+"2027-02-01 → 2027-02-01 due 2027-02-01
+2028-02-01 → 2028-02-01 due 2028-02-01"
 `;
 
 exports[`corpus > Billing day shifted 1`] = `
@@ -1176,6 +1198,13 @@ exports[`corpus > Counted installments with an inherited rule and new anchor 1`]
 2026-03-03 → 2026-03-03 due 2026-03-03"
 `;
 
+exports[`corpus > Course fees after the first two installments switch to monthly 1`] = `
+"2026-01-01 → 2026-01-01 due 2026-01-01
+2026-02-01 → 2026-02-01 due 2026-02-01 {"amount":200}
+2026-02-05 → 2026-02-05 due 2026-02-08 {"amount":200}
+2026-02-12 → 2026-02-12 due 2026-02-15 {"amount":200}"
+`;
+
 exports[`corpus > Credit card on the 15th 1`] = `
 "2026-01-15 → 2026-01-15 due 2026-01-26 {"paid":true}
 2026-02-15 → 2026-02-15 due 2026-02-25 {"paid":true}
@@ -1347,6 +1376,8 @@ exports[`corpus > Every other Friday 1`] = `
 2029-12-21 → 2029-12-21 due 2029-12-21 {"amount":15500}"
 `;
 
+exports[`corpus > February's missing 31st falls on the ninth Sunday of the year 1`] = `"2026-03-01 → 2026-03-01 due 2026-03-01"`;
+
 exports[`corpus > Fifth Friday only in months that have one 1`] = `
 "2026-01-30 → 2026-01-30 due 2026-01-30
 2026-05-29 → 2026-05-29 due 2026-05-29
@@ -1440,6 +1471,12 @@ exports[`corpus > Invoice, net 10 business days 1`] = `
 2029-10-15 → 2029-10-15 due 2029-11-14
 2029-11-15 → 2029-11-15 due 2029-12-17
 2029-12-15 → 2029-12-15 due 2030-01-14"
+`;
+
+exports[`corpus > June's new schedule resets a shift and keeps the dated price 1`] = `
+"2026-05-15 → 2026-05-20 due 2026-05-20
+2026-06-25 → 2026-06-25 due 2026-06-27 {"amount":200}
+2026-07-25 → 2026-07-25 due 2026-07-27 {"amount":200}"
 `;
 
 exports[`corpus > Last Friday becomes the first Monday in September 1`] = `
@@ -1920,6 +1957,11 @@ exports[`corpus > Sunday-start fortnight across New Year 1`] = `
 2026-01-13 → 2026-01-13 due 2026-01-13
 2026-01-25 → 2026-01-25 due 2026-01-25
 2026-01-27 → 2026-01-27 due 2026-01-27"
+`;
+
+exports[`corpus > Two pushed schedules share one boundary after a leap-day move 1`] = `
+"2028-02-29 → 2028-02-29 due 2028-02-29
+2028-03-06 → 2028-03-06 due 2028-03-08 {"amount":25}"
 `;
 
 exports[`corpus > Two weekend holidays compete with a fixed holiday across New Year 1`] = `

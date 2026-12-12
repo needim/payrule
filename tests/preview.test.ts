@@ -271,6 +271,51 @@ describe("diff", () => {
 		});
 	});
 
+	it("skips the shared years of a schedule when looking for the first moved payment", () => {
+		const years = new Set<number>();
+		const local = createEngine({
+			calendars: {
+				default: {
+					holidays: (y) => {
+						years.add(y);
+						return [];
+					},
+				},
+			},
+		});
+		const old: Series = {
+			start: "1926-01-01",
+			rule: { freq: "daily", byDayType: "businessDay" },
+			changes: [
+				{ from: "1950-01-01", start: "1950-01-02" },
+				{ from: "2000-01-01", patch: { amount: 10 } },
+			],
+		};
+		const next = local.editFollowing(old, "2026-01-01", {
+			rule: { freq: "weekly" },
+		});
+		const diff = local.diff(old, next, "2026-01-01", "2026-01-31");
+		expect(diff.removed.map((o) => o.date)).toContain("2026-01-02");
+		expect(Math.min(...years)).toBeGreaterThanOrEqual(2023);
+	});
+
+	it("keeps the first difference when an end or an unsorted anchor precedes a later rule", () => {
+		const before: Series = { start: "2026-01-01", rule: { freq: "monthly" } };
+		const after: Series = {
+			...before,
+			changes: [
+				{ from: "2026-10-01", rule: { freq: "weekly" } },
+				{ from: "2026-02-01", start: "2026-02-21" },
+			],
+		};
+		const feb = (old: Series) =>
+			engine.diff(old, after, "2026-02-01", "2026-02-28");
+		expect(moves(feb(before).changed)).toEqual(["2026-02-01>2026-02-21"]);
+		expect(
+			feb({ ...before, until: "2026-01-31" }).added.map((o) => o.date),
+		).toEqual(["2026-02-21"]);
+	});
+
 	it("an edit to one occurrence is one change", () => {
 		const paid = engine.editOccurrence(rent, "2026-03-15", {
 			patch: { paid: true },
@@ -1259,6 +1304,18 @@ describe("describeRule", () => {
 			"Her yıl eylül ayının son iş günü",
 		],
 		// Positions that no single phrase says: which of the days listed.
+		[
+			{ freq: "yearly", byMonth: [3, 9], bySetPos: [1] },
+			undefined,
+			"Yearly in March and September, the first of these each year",
+			"Her yıl mart ve eylül aylarında, bunlardan ilki",
+		],
+		[
+			{ freq: "yearly", byMonth: [3, 9], bySetPos: [2] },
+			undefined,
+			"Yearly in March and September, the second of these each year",
+			"Her yıl mart ve eylül aylarında, bunlardan ikincisi",
+		],
 		[
 			{ freq: "yearly", byMonth: [3, 9], byWeekday: ["FR"], bySetPos: [-1] },
 			undefined,

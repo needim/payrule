@@ -377,12 +377,8 @@ export function scheduleFrom(
 		});
 	// "From this one on": PayRule's own, which keeps the occurrence's period paid when the
 	// new day comes earlier in it, and what is left of a count.
-	const before = state.series.changes ?? [];
-	const series = real.rescheduleFrom(state.series, original, rule);
-	const written = (series.changes ?? []).find((c) => !before.includes(c));
-	return addChange(
-		real,
-		{ ...state, series },
-		{ from: written?.from ?? original, ...policy },
+	return withSeries(
+		state,
+		real.rescheduleFrom(state.series, original, rule, policy),
 	);
 }

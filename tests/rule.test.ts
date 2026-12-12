@@ -162,6 +162,23 @@ describe("yearly", () => {
 		).toEqual(["2024-12-30", "2025-12-29"]);
 	});
 
+	it.each([
+		["53MO", "2024-12-30"],
+		["-53MO", "2024-01-01"],
+	] as const)(
+		"matches %s only in years with 53 Mondays",
+		(weekday, expected) => {
+			// 2024 starts on Monday. 2025 has only 52 Mondays.
+			expect(
+				dates(
+					"2024-01-01",
+					{ freq: "yearly", byWeekday: [weekday] },
+					"2025-12-31",
+				),
+			).toEqual([expected]);
+		},
+	);
+
 	it("applies bySetPos to the whole year or to each month", () => {
 		const rule: Rule = {
 			freq: "yearly",
@@ -331,6 +348,18 @@ describe("found in review", () => {
 				},
 				"2026-06-30",
 			),
+		).toEqual([]);
+	});
+
+	it("counts the actual weekday of a forward spill within the year", () => {
+		const rule: Rule = { freq: "yearly", byMonthDay: [31], skip: "forward" };
+		// March 1 is the ninth Sunday of 2026, and the 44th from its end.
+		for (const byWeekday of [["9SU"], ["-44SU"]] as const)
+			expect(dates("2026-01-01", { ...rule, byWeekday })).toEqual([
+				"2026-03-01",
+			]);
+		expect(
+			dates("2026-01-01", { ...rule, byMonth: [2], byWeekday: ["1SU"] }),
 		).toEqual([]);
 	});
 

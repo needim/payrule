@@ -7,7 +7,7 @@
  * borders on one grid, radius 10 outside and 0 inside. Hover changes colour only, 150ms.
  *
  * On a wide screen: a 1240px frame, a 240px sticky rail on its left (page list with a 1px tick,
- * project links, the page's sections as a mono index), the content beside it with the text at
+ * project links, section titles in Inter with mono numbers), the content beside it with the text at
  * 720px. On a phone the rail hides behind a bar. The palette lives in styles.css, shared
  * with the playground; the frame measures here are the docs' own (not html.playground-page).
  */
@@ -287,15 +287,10 @@
 	gap: 4px;
 }
 
-/* A heading that doesn't fit wraps under its own text, not under its number (a hanging indent);
-   the h3s below line up with that text too. */
 .site-index a {
-	display: grid;
-	grid-template-columns: auto minmax(0, 1fr);
-	column-gap: 1ch;
 	color: #4f4f4f;
-	font: 400 11px / 1.6 var(--font-mono);
-	letter-spacing: 0.02em;
+	font: 400 12px / 1.5 var(--font-sans);
+	letter-spacing: -0.012em;
 	text-decoration: none;
 	text-wrap: pretty;
 	overflow-wrap: anywhere;
@@ -305,8 +300,24 @@
 /* The index arrives after the page renders (its headings are read from it): each line fades
    in and settles 3px, 240ms, 30ms after the one above, so it eases in instead of popping. */
 .site-index-item {
+	display: grid;
+	grid-template-columns: max-content minmax(0, 1fr);
+	column-gap: 7px;
 	animation: index-in 240ms var(--ease) both;
 	animation-delay: calc(var(--i, 0) * 30ms);
+}
+
+/* The number sets the first column. Wrapped headings and subheadings share the second. */
+.site-index-item > a {
+	grid-column: 1 / -1;
+	display: grid;
+	grid-template-columns: subgrid;
+	align-items: baseline;
+}
+
+.site-index-n {
+	font: 400 11px / 1.6 var(--font-mono);
+	letter-spacing: 0.02em;
 }
 
 @keyframes index-in {
@@ -325,6 +336,7 @@
 /* An h2's h3s fold out under it while it's the section being read: the rows open from 0 to
    their height (grid 0fr → 1fr) and fade in, so the lines below slide instead of jumping. */
 .site-index-sub {
+	grid-column: 2;
 	display: grid;
 	grid-template-rows: 0fr;
 	opacity: 0;
@@ -352,9 +364,6 @@
 
 .site-index-sub a {
 	display: block;
-	/* the number's two digits and their tracking, then the 1ch gap */
-	padding-left: calc(3ch + 0.04em);
-	letter-spacing: 0;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -590,6 +599,7 @@ button.menu-button {
 
 /* Links underlined in ink, the line a step greyer. */
 .prose a,
+.home-section-intro a,
 .home-aside a {
 	color: var(--foreground);
 	text-decoration: underline;
@@ -600,6 +610,7 @@ button.menu-button {
 }
 
 .prose a:hover,
+.home-section-intro a:hover,
 .home-aside a:hover {
 	text-decoration-color: var(--foreground);
 }
@@ -1906,7 +1917,35 @@ button.code-copy {
 	margin: 0;
 }
 
-/* The example schedules in the lede: the words a person would say, in white. */
+.home-lede .callout {
+	display: block;
+	margin: 22px 0 0;
+	padding: 0 0 0 14px;
+	border: 0;
+	border-left: 2px solid var(--muted-foreground);
+	border-radius: 0;
+	color: var(--muted-foreground);
+	font-size: 14px;
+	line-height: 1.5;
+}
+
+.home-lede .callout p + p {
+	margin-top: 4px;
+}
+
+.home-lede .callout p + p strong {
+	font-family: var(--font-mono);
+}
+
+.home-lede .site-version {
+	display: inline-block;
+	margin-inline-start: 4px;
+	padding: 0 6px;
+	border: 1px solid var(--dash);
+	border-radius: 6px;
+	vertical-align: 1px;
+}
+
 .home-lede strong {
 	color: var(--foreground);
 	font-weight: 500;
@@ -2977,13 +3016,15 @@ button.btn-dashed {
 	font-weight: 500;
 }
 
-/* The released version beside the name in the footer, in mono like anything machine. */
-.site-footer-version {
+/* The published version in the notice and footer. */
+.site-version {
 	color: var(--muted-foreground);
 	font: 400 12px / 1.5 var(--font-mono);
+	letter-spacing: normal;
 	text-decoration: none;
+	transition: color 150ms ease;
 }
 
-.site-footer-version:hover {
+.site-version:hover {
 	color: var(--foreground);
 }
