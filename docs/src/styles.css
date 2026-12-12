@@ -3782,3 +3782,51 @@ table.flow .running {
 	text-underline-offset: 3px;
 	cursor: help;
 }
+
+/* A provisional due date: it depends on days the calendar's holidays aren't known for yet. The
+   holiday mark (a fact of the calendar), dashed because it isn't settled. */
+.badge.provisional {
+	border-color: var(--tone-line);
+	border-style: dashed;
+	background: transparent;
+	color: var(--tone);
+	cursor: help;
+}
+
+/* Above the cash flow: the next payments due and the reminders before them, side by side, on one
+   hairline box like the totals; stacked on a phone. */
+.flow-next {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	margin: 0 16px;
+	border: 1px solid var(--border);
+	border-radius: 10px;
+}
+
+.flow-next > section {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	min-width: 0;
+	padding: 10px 12px;
+}
+
+.flow-next > section + section {
+	border-left: 1px solid var(--border);
+}
+
+.flow-next .flow-shares > li > span:first-child {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+@media (max-width: 640px) {
+	.flow-next {
+		grid-template-columns: minmax(0, 1fr);
+	}
+	.flow-next > section + section {
+		border-top: 1px solid var(--border);
+		border-left: 0;
+	}
+}

@@ -84,7 +84,7 @@ const wageso: Model<App, Action> = model<App, Action>({
 			}),
 		];
 		return {
-			state: { entries, holidays: false, lang: "en", past: [] },
+			state: { entries, holidays: false, lang: "en", reminder: null, past: [] },
 			now: { stage: "initial", loan: calendar(start, 100) },
 			past: [],
 		};

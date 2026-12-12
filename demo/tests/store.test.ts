@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vite-plus/test";
-import { initialState, reduce, save } from "../src/store.ts";
+import { DEFAULT_REMINDER, initialState, reduce, save } from "../src/store.ts";
 import { createEntry } from "../src/model.ts";
 
 const today = "2026-02-28";
@@ -17,6 +17,7 @@ it("loads the stored ledger, including an intentionally empty one", () => {
 		const stored = { entries, holidays: false, lang: "tr" };
 		expect(initialState(JSON.stringify(stored), today, "en")).toEqual({
 			...stored,
+			reminder: DEFAULT_REMINDER,
 			past: [],
 		});
 	}

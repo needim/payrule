@@ -71,6 +71,8 @@ export interface ScheduleForm {
 	freq: "none" | Rule["freq"];
 	interval: number;
 	weekdays: WeekdayCode[];
+	/** The day a weekly rule's weeks start on, which decides "every 2 weeks". */
+	weekStart: WeekdayCode;
 	months: number[];
 	dayMode: "monthDay" | "position";
 	monthDay: number;
@@ -112,6 +114,7 @@ export function toForm(
 		freq: rule?.freq ?? "none",
 		interval: rule?.interval ?? 1,
 		weekdays: [weekdayOf(start)],
+		weekStart: rule?.weekStart ?? "MO",
 		months: [Number(start.slice(5, 7))],
 		dayMode: "monthDay",
 		monthDay: startDay,
@@ -165,10 +168,10 @@ export function fromForm(form: ScheduleForm): {
 	const unchanged = form.source?.selection === selection(form);
 	const rule: Rule =
 		unchanged && original ? { ...original } : { freq: form.freq };
-	if (original?.freq === form.freq) {
-		if (original.skip) rule.skip = original.skip;
-		if (original.weekStart) rule.weekStart = original.weekStart;
-	}
+	if (original?.freq === form.freq && original.skip) rule.skip = original.skip;
+	if (form.freq === "weekly" && form.weekStart !== "MO")
+		rule.weekStart = form.weekStart;
+	else delete rule.weekStart;
 	if (form.interval > 1) rule.interval = form.interval;
 	else delete rule.interval;
 	if (!unchanged && form.freq === "weekly")

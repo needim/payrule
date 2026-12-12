@@ -22,14 +22,24 @@ import {
 	useEffect,
 	useMemo,
 	useReducer,
+	useRef,
 	useState,
 } from "react";
 import type { Engine } from "payrule";
 import { monthOf } from "./dates.ts";
-import { type Formatters, formatters } from "./i18n.ts";
-import { type Entry, makeEngine, type Row } from "./model.ts";
+import { type Formatters, formatters, STRINGS } from "./i18n.ts";
+import { type Entry, makeEngine, mergeEntries, type Row } from "./model.ts";
 import { EntrySheet, OccurrenceSheet, SettingsSheet } from "./sheets.tsx";
-import { type Action, load, reduce, save, type State } from "./store.ts";
+import {
+	type Action,
+	KEY,
+	type Ledger,
+	load,
+	readLedger,
+	reduce,
+	save,
+	type State,
+} from "./store.ts";
 import { CalendarView, DataView, ForecastView, MonthView } from "./views.tsx";
 
 export interface AppContext {
@@ -97,8 +107,15 @@ export function App({
 		today,
 		(day) => fixed ?? load(day),
 	);
+	// What this tab last read from storage or wrote to it: the base of a merge with another
+	// tab's ledger.
+	const base = useRef(state.entries);
+	const current = useRef(state);
 	useEffect(() => {
-		if (!fixed) save(state);
+		current.current = state;
+		if (fixed) return;
+		save(state);
+		if (!state.unreadable) base.current = state.entries;
 	}, [state, fixed]);
 	useEffect(() => {
 		document.documentElement.lang = state.lang;
@@ -170,6 +187,49 @@ export function App({
 		}),
 		[engine, today, f, state, apply, notify, month, person, ask],
 	);
+
+	// Another tab saved: merge its ledger into this one's instead of letting the next save
+	// here write over it.
+	useEffect(() => {
+		if (fixed) return;
+		const onStorage = (event: StorageEvent) => {
+			if (event.key !== KEY || event.newValue === null) return;
+			const now = current.current;
+			const theirs = readLedger(event.newValue, now.lang);
+			if (typeof theirs !== "object") return;
+			const { entries, conflicts } = mergeEntries(
+				makeEngine(theirs.holidays),
+				base.current,
+				now.entries,
+				theirs.entries,
+			);
+			const ledger: Ledger = { ...theirs, entries };
+			base.current = theirs.entries;
+			const same = (a: unknown, b: unknown) =>
+				JSON.stringify(a) === JSON.stringify(b);
+			const mine: Ledger = {
+				entries: now.entries,
+				lang: now.lang,
+				holidays: now.holidays,
+				reminder: now.reminder,
+			};
+			if (same(ledger, mine)) {
+				// Nothing new here; storage still needs this tab's side of the merge.
+				if (!same(ledger, theirs)) save(now);
+				return;
+			}
+			dispatch({ type: "sync", ledger });
+			const text = STRINGS[ledger.lang];
+			toast(
+				conflicts > 0
+					? `${text.synced} · ${conflicts} ${text.conflictsKept}`
+					: text.synced,
+				{ id: "sync" },
+			);
+		};
+		window.addEventListener("storage", onStorage);
+		return () => window.removeEventListener("storage", onStorage);
+	}, [fixed]);
 
 	const { t } = f;
 	return (

@@ -1,7 +1,10 @@
 // What Mini Wageso stores and how it reads it back. An entry is a name, an amount and a PayRule
-// `Series`. Lists use `engine.between`. A schedule change carries payment history in a batch
+// `Series`, stored with the `version` of PayRule's stored shape. Lists use `engine.between`,
+// reminders `engine.remindersBetween`. A schedule change carries payment history in a batch
 // with `mergeException` so each new date keeps the same fields as a single `moveException`.
+// Two tabs editing the same ledger meet in `mergeEntries`, a three-way `engine.merge`.
 import {
+	type Calendar,
 	type CompiledSeries,
 	createEngine,
 	type Engine,
@@ -12,10 +15,12 @@ import {
 	type PaymentPolicy,
 	type Rule,
 	type Series,
+	SERIES_VERSION,
 } from "payrule";
 import {
 	addDays,
 	addMonths,
+	dayDiff,
 	monthEnd,
 	monthStart,
 	yearAheadEnd,
@@ -100,6 +105,10 @@ export const makeEngine = (holidays: boolean): Engine<string> =>
 		},
 	});
 
+/** The calendar the app's series name: weekends, and holidays when they are on. */
+export const calendarOf = (engine: Engine<string>): Calendar<string> =>
+	engine.calendar(CALENDAR);
+
 /** A business-day rule already lands on a business day, so rolling has nothing to do. */
 export const rollApplies = (repeat: Repeat): boolean =>
 	repeat !== "firstBusinessDay" && repeat !== "lastBusinessDay";
@@ -143,6 +152,7 @@ export const planPayment = (plan: Plan): PaymentPolicy =>
 function newSeries(start: string, plan: Plan): EntrySeries {
 	const rule = planRule(plan);
 	return {
+		version: SERIES_VERSION,
 		start,
 		calendar: CALENDAR,
 		...(rule && { rule }),
@@ -354,6 +364,93 @@ export const overdueBefore = (
 		(row) => row.status === "overdue",
 	);
 
+// ————— reminders —————
+
+/** How long before a due date the app reminds: a number of days or of business days. */
+export interface ReminderSetting {
+	before: number;
+	unit: "days" | "businessDays";
+}
+
+const reminderOptions = ({ before, unit }: ReminderSetting) => ({
+	before: [before],
+	unit,
+});
+
+/**
+ * Payments whose reminder has come and that are still to pay, by due date: what is due from
+ * today until `before` days (or business days) from now. The earliest reminder that can still
+ * be pending is the one for a payment due today, so that is where the query starts.
+ */
+export function remindersDue(
+	engine: Engine<string>,
+	entries: readonly Entry[],
+	today: string,
+	setting: ReminderSetting,
+): Row[] {
+	const options = reminderOptions(setting);
+	const [from = today] = calendarOf(engine).reminderDates(today, options);
+	const byId = new Map(entries.map((entry) => [entry.id, entry]));
+	const rows: Row[] = [];
+	for (const reminder of engine.remindersBetween(
+		entries.map((entry) => ({
+			key: entry.id,
+			series: compiledOf(engine, entry.series),
+		})),
+		from,
+		today,
+		options,
+	)) {
+		const entry = byId.get(reminder.key);
+		if (!entry || reminder.dueDate < today || reminder.patch?.paid) continue;
+		rows.push(toRow(entry, reminder, today));
+	}
+	return rows.sort(
+		(a, b) =>
+			a.occurrence.dueDate.localeCompare(b.occurrence.dueDate) ||
+			a.entry.name.localeCompare(b.entry.name),
+	);
+}
+
+/** How many days, or business days, from today until a due date. */
+export const daysUntil = (
+	engine: Engine<string>,
+	today: string,
+	dueDate: string,
+	unit: ReminderSetting["unit"],
+): number =>
+	unit === "businessDays"
+		? calendarOf(engine).businessDaysBetween(today, dueDate)
+		: dayDiff(today, dueDate);
+
+/** The next payment still to pay from today on, whichever entry it belongs to. */
+export function nextDue(
+	engine: Engine<string>,
+	entries: readonly Entry[],
+	today: string,
+): Row | null {
+	const byId = new Map(entries.map((entry) => [entry.id, entry]));
+	// A few at a time: the ones ahead are rarely paid already, but can be.
+	for (let count = 8; count <= 512; count *= 4) {
+		const next = engine.upcoming(
+			entries.map((entry) => ({
+				key: entry.id,
+				series: compiledOf(engine, entry.series),
+			})),
+			today,
+			count,
+			{ by: "dueDate" },
+		);
+		for (const occurrence of next) {
+			const entry = byId.get(occurrence.key);
+			if (entry && !occurrence.patch?.paid)
+				return toRow(entry, occurrence, today);
+		}
+		if (next.length < count) return null;
+	}
+	return null;
+}
+
 export interface Totals {
 	income: number;
 	received: number;
@@ -543,6 +640,49 @@ export const restoreOccurrence = (
 		entry,
 		engine.editOccurrence(entry.series, date, { cancelled: null }),
 	);
+
+/**
+ * Whether a payment can be put off to the end of its entry: one of a series with an end (a
+ * loan, an installment plan) that is still to pay.
+ */
+export const canDefer = (engine: Engine<string>, row: Row): boolean =>
+	row.entry.plan.repeat !== "once" &&
+	(row.status === "upcoming" ||
+		row.status === "today" ||
+		row.status === "overdue") &&
+	compiledOf(engine, row.entry.series).size() !== null;
+
+/**
+ * "Skip this one, pay it at the end": the payment is cancelled and the series gets one more,
+ * after its last. The added payment keeps this one's amount, even past a raise; whether it is
+ * paid is the new date's own.
+ */
+export const deferPayment = (
+	engine: Engine<string>,
+	entry: Entry,
+	date: string,
+): Entry =>
+	withSeries(
+		entry,
+		engine.deferOccurrence(entry.series, date, {
+			defaults: { amount: entry.amount },
+			carry: ["amount"],
+		}),
+	);
+
+/** The payment a deferral adds at the end, as `diff` finds it: for the sheet to say where it goes. */
+export function previewDefer(
+	engine: Engine<string>,
+	entry: Entry,
+	date: string,
+	today: string,
+): Row | null {
+	const deferred = deferPayment(engine, entry, date);
+	const end = compiledOf(engine, deferred.series).bounds().to;
+	if (end === null) return null;
+	const [added] = engine.diff(entry.series, deferred.series, date, end).added;
+	return added ? toRow(deferred, added, today) : null;
+}
 
 /** Takes every edit off one occurrence: it is what the rule says again. */
 export const resetOccurrence = (
@@ -812,4 +952,88 @@ export function scheduleOf({ series, plan }: Entry, original: string) {
 	if (rule?.count != null && plan.count != null)
 		rule = { ...rule, count: plan.count };
 	return { rule, start };
+}
+
+// ————— two tabs —————
+
+const same = (a: unknown, b: unknown) =>
+	JSON.stringify(a) === JSON.stringify(b);
+
+/** A field both sides may have changed: one side's change wins over no change. */
+function pick<T>(base: T, mine: T, theirs: T, conflict: () => void): T {
+	if (same(mine, base) || same(mine, theirs)) return theirs;
+	if (!same(theirs, base)) conflict();
+	return same(theirs, base) ? mine : theirs;
+}
+
+export interface EntriesMerge {
+	entries: Entry[];
+	/** Fields both sides changed differently, and entries one side deleted while the other edited. */
+	conflicts: number;
+}
+
+/**
+ * The ledger after another tab saved over this one's: `base` is what this tab last read or
+ * wrote, `mine` what it has now, `theirs` what the other tab wrote. Each entry's fields are
+ * merged one by one and its series with `engine.merge`; where both changed the same thing,
+ * the other tab's (the later edit) is kept and counted as a conflict. An entry one side
+ * deleted goes, unless the other side edited it.
+ */
+export function mergeEntries(
+	engine: Engine<string>,
+	base: readonly Entry[],
+	mine: readonly Entry[],
+	theirs: readonly Entry[],
+): EntriesMerge {
+	const byId = (list: readonly Entry[]) =>
+		new Map(list.map((entry) => [entry.id, entry]));
+	const was = byId(base);
+	const ours = byId(mine);
+	const theirsById = byId(theirs);
+	let conflicts = 0;
+	const conflict = () => {
+		conflicts++;
+	};
+	const entries: Entry[] = [];
+	for (const entry of theirs) {
+		const old = was.get(entry.id);
+		const own = ours.get(entry.id);
+		if (!old) {
+			entries.push(entry);
+			continue;
+		}
+		if (!own) {
+			// Deleted here: it stays deleted unless the other tab changed it since.
+			if (!same(entry, old)) {
+				conflict();
+				entries.push(entry);
+			}
+			continue;
+		}
+		const merged = engine.merge(old.series, own.series, entry.series, {
+			prefer: "theirs",
+		});
+		conflicts += merged.conflicts.length;
+		if (merged.issues.length > 0) conflict();
+		entries.push({
+			id: entry.id,
+			name: pick(old.name, own.name, entry.name, conflict),
+			kind: pick(old.kind, own.kind, entry.kind, conflict),
+			amount: pick(old.amount, own.amount, entry.amount, conflict),
+			person: pick(old.person, own.person, entry.person, conflict),
+			plan: pick(old.plan, own.plan, entry.plan, conflict),
+			series: merged.issues.length > 0 ? entry.series : merged.series,
+		});
+	}
+	for (const entry of mine) {
+		if (theirsById.has(entry.id)) continue;
+		const old = was.get(entry.id);
+		// Added here, or deleted there after this tab changed it.
+		if (!old) entries.push(entry);
+		else if (!same(entry, old)) {
+			conflict();
+			entries.push(entry);
+		}
+	}
+	return { entries, conflicts };
 }

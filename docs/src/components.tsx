@@ -197,6 +197,22 @@ export function ScheduleEditor({
 					</FieldRow>
 				)}
 
+				{/* Only an interval or a position counts weeks; with neither, the start day changes nothing. */}
+				{form.freq === "weekly" &&
+					(form.interval > 1 || form.weekStart !== "MO") && (
+						<FieldRow label="Weeks start">
+							<Choice
+								label="Weeks start on"
+								value={form.weekStart}
+								options={WEEKDAYS.map((w) => ({
+									value: w.code,
+									label: w.long,
+								}))}
+								onChange={(v) => set("weekStart", v)}
+							/>
+						</FieldRow>
+					)}
+
 				{form.freq === "yearly" && (
 					<FieldRow label="In">
 						<Chips

@@ -27,18 +27,20 @@ import {
 	monthEnd,
 	monthOf,
 	monthStart,
-	weekdayOf,
 } from "./dates.ts";
 import { holidayOn } from "./holidays.ts";
 import { STATUS_LABELS } from "./i18n.ts";
 import {
+	calendarOf,
 	type Entry,
 	installment,
 	forecast,
 	type ForecastMonth,
 	markPaid,
 	monthRows,
+	nextDue,
 	overdueBefore,
+	remindersDue,
 	PEOPLE,
 	type Row,
 	rowsBetween,
@@ -487,6 +489,23 @@ export function MonthView() {
 				: [],
 		[engine, entries, month, today],
 	);
+	// This month only, like the late ones: what a reminder has brought up and isn't paid yet,
+	// or, when nothing has, the next payment due.
+	const thisMonth = month === monthOf(today);
+	const reminded = useMemo(
+		() =>
+			thisMonth && state.reminder
+				? remindersDue(engine, entries, today, state.reminder)
+				: [],
+		[engine, entries, today, thisMonth, state.reminder],
+	);
+	const next = useMemo(
+		() =>
+			thisMonth && state.reminder && reminded.length === 0
+				? nextDue(engine, entries, today)
+				: null,
+		[engine, entries, today, thisMonth, state.reminder, reminded],
+	);
 	const card = useRef<HTMLElement>(null);
 	const away = useScrolledPast(card);
 	const net = useMemo(() => totals(rows).net, [rows]);
@@ -509,6 +528,11 @@ export function MonthView() {
 					})
 				}
 			/>
+			{state.newer && (
+				<p className="mw-note" data-mark="moved">
+					{f.t.newer}
+				</p>
+			)}
 			<MonthNav />
 			<Summary ref={card} rows={rows} />
 			<PersonFilter />
@@ -525,6 +549,8 @@ export function MonthView() {
 					})}
 				/>
 			)}
+			{reminded.length > 0 && <RowList rows={reminded} title={f.t.comingUp} />}
+			{next && <RowList rows={[next]} title={f.t.nextPayment} />}
 			{rows.length > 0 && <RowList rows={rows} title={f.t.payments} />}
 			{rows.length === 0 && (
 				<p className="mw-empty">
@@ -536,7 +562,7 @@ export function MonthView() {
 }
 
 export function CalendarView() {
-	const { engine, today, f, state, month, setMonth } = useApp();
+	const { engine, today, f, month, setMonth } = useApp();
 	const entries = usePeople();
 	const [selection, setPicked] = useState(today);
 	const picked = inMonth(selection, month);
@@ -557,7 +583,9 @@ export function CalendarView() {
 		return map;
 	}, [engine, entries, month, today]);
 	const dayRows = byDay.get(picked) ?? [];
-	const holiday = state.holidays ? holidayOn(picked) : undefined;
+	// Days off as the series see them: the engine's calendar, holidays included when on.
+	const calendar = calendarOf(engine);
+	const holiday = calendar.isHoliday(picked) ? holidayOn(picked) : undefined;
 
 	return (
 		<div className="mw-view">
@@ -589,9 +617,8 @@ export function CalendarView() {
 					<CalendarWeeks>
 						{(cell) => {
 							const rows = byDay.get(cell.date) ?? [];
-							const isHoliday =
-								state.holidays && holidayOn(cell.date) !== undefined;
-							const off = weekdayOf(cell.date) % 6 === 0 || isHoliday;
+							const isHoliday = calendar.isHoliday(cell.date);
+							const off = !calendar.isBusinessDay(cell.date);
 							return (
 								<CalendarDay
 									value={cell.date}
