@@ -334,6 +334,18 @@ describe("found in review", () => {
 		).toEqual([]);
 	});
 
+	it("counts the actual weekday of a forward spill within the year", () => {
+		const rule: Rule = { freq: "yearly", byMonthDay: [31], skip: "forward" };
+		// March 1 is the ninth Sunday of 2026, and the 44th from its end.
+		for (const byWeekday of [["9SU"], ["-44SU"]] as const)
+			expect(dates("2026-01-01", { ...rule, byWeekday })).toEqual([
+				"2026-03-01",
+			]);
+		expect(
+			dates("2026-01-01", { ...rule, byMonth: [2], byWeekday: ["1SU"] }),
+		).toEqual([]);
+	});
+
 	it("positions count distinct days", () => {
 		expect(
 			dates(

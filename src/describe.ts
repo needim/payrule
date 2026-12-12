@@ -354,8 +354,7 @@ export function describeRule(
 		// said, rather than a sentence that names a day the rule never gives.
 		pick:
 			positions.length &&
-			days &&
-			days.type !== "nth" &&
+			(days ? days.type !== "nth" : within === null) &&
 			!(single && positions.some((p) => Math.abs(p) === 1))
 				? {
 						positions,

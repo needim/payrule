@@ -1364,6 +1364,80 @@
 				"to": "2027-01-05",
 				"by": "dueDate"
 			}
+		},
+		{
+			"name": "February's missing 31st falls on the ninth Sunday of the year",
+			"series": {
+				"start": "2026-01-01",
+				"rule": {
+					"freq": "yearly",
+					"byMonthDay": [31],
+					"skip": "forward",
+					"byWeekday": ["9SU"]
+				}
+			}
+		},
+		{
+			"name": "Course fees after the first two installments switch to monthly",
+			"story": "course-fees",
+			"series": {
+				"start": "2026-01-01",
+				"rule": { "freq": "weekly", "count": 4 },
+				"changes": [
+					{
+						"from": "2026-01-01",
+						"rule": { "freq": "monthly", "count": 2 },
+						"shift": 0,
+						"payment": { "grace": 0 }
+					},
+					{ "from": "2026-01-15", "patch": { "amount": 200 } },
+					{
+						"from": "2026-02-02",
+						"rule": { "freq": "weekly", "count": 2 },
+						"start": "2026-01-15",
+						"shift": 0,
+						"payment": { "grace": 3 }
+					}
+				]
+			}
+		},
+		{
+			"name": "A dated price and grace override a schedule that starts on the same day",
+			"series": {
+				"start": "2026-01-01",
+				"rule": { "freq": "weekly", "count": 2 },
+				"changes": [
+					{ "from": "2026-01-01", "patch": { "amount": 100 } },
+					{
+						"from": "2026-01-15",
+						"patch": { "amount": 200 },
+						"payment": { "grace": 3 }
+					},
+					{
+						"from": "2026-01-15",
+						"rule": { "freq": "weekly", "count": 2 },
+						"patch": { "amount": 150, "note": "second phase" },
+						"payment": { "grace": 1 }
+					}
+				]
+			}
+		},
+		{
+			"name": "June's new schedule resets a shift and keeps the dated price",
+			"series": {
+				"start": "2026-05-15",
+				"rule": { "freq": "monthly" },
+				"changes": [
+					{ "from": "2026-05-15", "shift": 5 },
+					{ "from": "2026-06-15", "patch": { "amount": 200 } },
+					{
+						"from": "2026-06-15",
+						"rule": { "freq": "monthly", "byMonthDay": [25], "count": 2 },
+						"shift": 0,
+						"payment": { "grace": 2 }
+					}
+				]
+			}
 		}
 	]
 }

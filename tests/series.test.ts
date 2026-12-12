@@ -27,6 +27,43 @@ describe("series without a rule", () => {
 });
 
 describe("exceptions", () => {
+	it("finds both directions of shift, a move and an exact due date across segment boundaries", () => {
+		const date = "2026-02-01";
+		const dueDate = "2026-01-30"; // The Sunday rolls back to Friday.
+		const input: Series = {
+			start: "2026-01-01",
+			rule: { freq: "monthly", count: 5 },
+			payment: { roll: "preceding" },
+			changes: [
+				{ from: "2026-01-01", shift: 31 },
+				{ from: date, shift: 0 },
+				{ from: "2026-03-01", shift: -28 },
+				{ from: "2026-04-01", shift: 0 },
+			],
+			exceptions: [
+				{ date: "2026-04-01", dueDate },
+				{ date: "2026-05-01", moveTo: date, cancelled: true },
+			],
+		};
+		const reference = engine.compile(input);
+		const walk = [...reference.originals()].map((d) => reference.occurrence(d));
+		expect(walk.map((o) => o?.dueDate)).toEqual(Array(5).fill(dueDate));
+		const reused = engine.compile(input);
+		for (const by of ["date", "dueDate"] as const) {
+			const day = by === "date" ? date : dueDate;
+			for (const includeCancelled of [false, true]) {
+				// Every match ties, so the walk is already in original-date order.
+				const expected = walk.filter(
+					(o) => o?.[by] === day && (includeCancelled || !o.cancelled),
+				);
+				for (const series of [reused, engine.compile(input)])
+					expect(series.between(day, day, { by, includeCancelled })).toEqual(
+						expected,
+					);
+			}
+		}
+	});
+
 	it("marks an explicit move back to the original day after a shift", () => {
 		const { start } = rent;
 		const series = engine.compile({

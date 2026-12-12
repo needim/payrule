@@ -152,8 +152,13 @@ export function applyOp(
 		}
 	}
 	switch (op.type) {
-		case "create":
-			return op.entry ?? initialState;
+		case "create": {
+			const entry = op.entry ?? initialState;
+			if (!entry.series.changes?.length) return entry;
+			// Shared entries can arrive unsorted or with several rows of either kind.
+			const { changes } = engine.compact(entry.series);
+			return { ...entry, series: { ...entry.series, changes } };
+		}
 		case "paid":
 			return setPaid(engine, state, op.date, op.paid);
 		case "paidUpTo": {

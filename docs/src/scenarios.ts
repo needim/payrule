@@ -278,6 +278,60 @@ export const SCENARIOS: Scenario[] = [
 		},
 	},
 	{
+		id: "course-fees",
+		group: "schedules",
+		name: "Course fees",
+		shows:
+			"A price rise stays on its date while extra time to pay follows the last two installments",
+		build(engine) {
+			const s = author(
+				engine,
+				entry(
+					{
+						name: "English course",
+						type: "expense",
+						amount: 100,
+						tag: "education",
+						group: "Can",
+					},
+					{ start: "2026-01-01", rule: { freq: "weekly", count: 4 } },
+				),
+			);
+			const third = s.at(3);
+			s.add(
+				{
+					type: "scheduleFrom",
+					date: third,
+					start: third,
+					rule: { freq: "weekly", count: 2 },
+					payment: { grace: 3 },
+				},
+				"Three extra days to pay",
+				"schedule",
+				"Can gets three extra days for the last two installments, starting on 15 January.",
+			);
+			s.add(
+				{ type: "editFollowing", date: third, patch: { amount: 200 } },
+				"Course fee rises to ₺200",
+				"edit",
+				"The school raises its price for everyone from 15 January.",
+			);
+			const first = s.at(1);
+			s.add(
+				{
+					type: "scheduleFrom",
+					date: first,
+					start: first,
+					rule: { freq: "monthly" },
+				},
+				"First two installments now monthly",
+				"schedule",
+				"Can owes ₺200 on 1 February. The extra three days start with the third installment on 5 February.",
+			);
+			return s.steps;
+		},
+	},
+	{
 		id: "biweekly",
 		group: "schedules",
 		name: "Every other Friday",
@@ -751,3 +805,10 @@ export const SCENARIOS: Scenario[] = [
 
 export const scenarioById = (id: string): Scenario | undefined =>
 	SCENARIOS.find((s) => s.id === id);
+
+export function scenarioFromHash(hash: string) {
+	if (hash === "#sample") return SCENARIOS[0];
+	if (hash.startsWith("#sample="))
+		return scenarioById(hash.slice("#sample=".length));
+	return undefined;
+}

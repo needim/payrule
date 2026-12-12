@@ -184,6 +184,62 @@ A change applies from a date on:
 - Its `patch` **accumulates** over the earlier ones: a field set by a change holds until a later change sets it again.
 - A new `rule` is anchored at `start`, which defaults to `from`.
 
+### A price rise and a new schedule on the same day
+
+Can pays for a course in four installments. He gets three extra days to pay the last two. The school also raises its price on 15 January. Both changes start that Thursday.
+
+Store the grace period **with the rule** so it follows the last two installments. Store the new price **without a rule** so it takes effect on 15 January, even if Can changes his plan.
+
+```ts twoslash
+import { createEngine, type Series } from "payrule";
+const engine = createEngine();
+// ---cut---
+const plan: Series<string, { amount: number }> = {
+	start: "2026-01-01",
+	rule: { freq: "weekly", count: 2 },
+	changes: [
+		{ from: "2026-01-01", patch: { amount: 100 } },
+		{
+			from: "2026-01-15",
+			rule: { freq: "weekly", count: 2 },
+			payment: { grace: 3 },
+		},
+		{ from: "2026-01-15", patch: { amount: 200 } },
+	],
+};
+const later = engine.rescheduleFrom(plan, plan.start, { freq: "monthly" });
+const payments = engine.compile(later);
+payments.occurrence("2026-02-01"); // => { patch: { amount: 200 }, dueDate: "2026-02-01" }
+payments.occurrence("2026-02-05"); // => { patch: { amount: 200 }, dueDate: "2026-02-08" }
+```
+
+If the higher price belongs to the last two installments too, put `patch` beside `payment` in the same record as `rule`. Then Can still owes 100 on 1 February. [Replay Course fees in the playground](/playground#sample=course-fees).
+
+**Reading the records.** PayRule applies the schedule first and then the dated change, regardless of storage order. If both set a price, the dated price wins that day. An exception for one payment still applies last.
+
+**Editing the schedule.** Supply a `rule` to `editFollowing` (including `rule: null` for a pause), or pass new terms as the fourth argument to `rescheduleFrom`. A new rule replaces the old anchor. A shift, payment policy or patch key you supply replaces that field on the selected day and on the new start day if the payment moves earlier. Other dated fields stay in place.
+
+Suppose Can moved all payments five days later in June. He then picks the 25th in the schedule editor and asks for two days to pay. Resetting the shift puts June's payment on the 25th and keeps its price.
+
+```ts twoslash
+import { createEngine, type Series } from "payrule";
+const engine = createEngine();
+const course: Series<string, { amount: number }> = {
+	start: "2026-01-15",
+	rule: { freq: "monthly" },
+};
+// ---cut---
+const june = "2026-06-15";
+const shifted = engine.editFollowing(course, june, { shift: 5, patch: { amount: 200 } });
+const saved = engine.rescheduleFrom(shifted, june,
+	{ freq: "monthly", byMonthDay: [25] },
+	{ shift: 0, payment: { grace: 2 } },
+);
+engine.compile(saved).next(june); // => { date: "2026-06-25", dueDate: "2026-06-27", patch: { amount: 200 } }
+```
+
+**Editing the price.** With no `rule`, `editFollowing` writes a dated change. Use `{ unset: ["amount"] }` to remove the dated price and reveal the schedule price. If only the schedule has a price, this removes it from the schedule. Likewise, `{ patch: null }` clears the dated patch if present, otherwise the schedule patch.
+
 ### Changing the day
 
 "From April's payment on, on the 5th" takes some care. The 5th comes before the 15th, so a change that starts on 15 April would leave April without a payment. `rescheduleFrom` writes the change a person means: it starts on the new rule's day in that month, anchored on the occurrence it replaces. For a rule with a `count`, it also keeps what is left of the count, where a plain change with a `rule` starts counting again. The series end extends to the last installment kept, including those of a later rule whose start moved. If a later change sets only `start`, the remaining installments follow that new anchor and still count toward the same total. A replacement that ends before its first date leaves later schedules in place.
@@ -266,7 +322,7 @@ An edit to every occurrence isn't a change or an exception: it is an edit to the
 
 ## Two versions of one series
 
-Two devices edit the same series offline, or two people do. `merge` takes the version both started from and the two edited ones, and keeps what each side changed. Records are matched by their date, and patches key by key, so one side marking March paid and the other moving April's payment don't meet at all:
+Two devices edit the same series offline, or two people do. `merge` takes the version both started from and the two edited ones, and keeps what each side changed. It matches exceptions by original date and changes by `from` and whether they set a rule. It merges patches key by key.
 
 ```ts twoslash
 import { createEngine, type Series } from "payrule";
@@ -281,6 +337,10 @@ const { series, conflicts } = engine.merge(base, phone, laptop);
 ```
 
 Where both sides changed one field in different ways (two amounts for the same payment, two ends), the result takes `mine`, or `theirs` with `prefer: "theirs"`, and `conflicts` lists the field with all three values: `{ path: "exceptions[2026-03-01].patch.amount", base, mine, theirs }`. Ask the user about those, or keep the default.
+
+For changes, conflict paths distinguish `changes[2026-01-15].schedule.payment` from `changes[2026-01-15].date.payment`. If one device deletes a schedule and the other edits it, the conflict covers the whole schedule. This keeps any surviving fields attached to their rule.
+
+If one device pushes the 15 January schedule into February while the other changes its grace period, the schedule stays in February. The edit at the old date is reported in `conflicts` so the app can offer to reapply it. If both devices reschedule June's payment, one to the 5th and the other to the 25th, the preferred version supplies the date. PayRule uses the original payment date saved as the anchor to recognise these moves. When several schedules share an anchor in a version, it keeps matching those rows by `from`.
 
 Three things come back to look at before saving, besides the conflicts:
 
@@ -308,7 +368,11 @@ engine.compact({
 // => { exceptions: [{ date: "2026-03-01", patch: { paid: true, amount: 90 } }] }
 ```
 
-With `dropOrphansBefore`, it also drops the exceptions before that date that a schedule change left without a date (below). That is the one part that can change what a later edit does, so it is asked for.
+An exception with only `cancelled: false` drops out. If it also has an amount, a move or another edit, `compact` keeps the explicit `false`. When you merge a cancelled payment into that date with `moveException`, the payment there stays active.
+
+For each `from`, `compact` keeps up to two records. It folds schedules together and dated changes together, each in stored order. The two kinds stay separate through later edits and sync.
+
+With `dropOrphansBefore`, `compact` also drops the exceptions before that date that a schedule change left without a date (below). That is the one part that can change what a later edit does, so it is asked for.
 
 ## When the schedule changes under existing edits
 

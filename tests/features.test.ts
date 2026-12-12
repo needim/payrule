@@ -84,7 +84,7 @@ describe("mergeException", () => {
 				],
 				{ date: "2026-09-09" } as never,
 			),
-		).toEqual({ date: "2026-03-01", patch: { amount: 2 } });
+		).toEqual({ date: "2026-03-01", patch: { amount: 2 }, cancelled: false });
 	});
 
 	it("the engine's edit takes unset too", () => {
@@ -103,12 +103,59 @@ describe("mergeException", () => {
 });
 
 describe("mergeChange", () => {
+	it("accepts empty edits and patch removals on a stored schedule", () => {
+		const from = "2026-01-01";
+		const row = { from, rule: null, patch: { amount: 500 } };
+		const undefinedPatch = Object.fromEntries([["patch", undefined]]);
+		for (const empty of [
+			{ unset: [] },
+			{ patch: {} },
+			undefinedPatch,
+			{ patch: { amount: undefined } },
+		])
+			expect(
+				mergeChange<string, Record<string, unknown>>(from, row, empty),
+			).toEqual(row);
+		expect(mergeChange(from, row, { unset: ["amount"] })).toEqual({
+			from,
+			rule: null,
+		});
+	});
+
+	it("refuses to collapse a schedule and a dated edit into one storage row", () => {
+		const from = "2026-06-01";
+		expect(() =>
+			mergeChange(from, { from, rule: null }, { patch: { amount: 150 } }),
+		).toThrow(/separately/);
+		expect(() =>
+			mergeChange(from, { from, patch: { amount: 150 } }, { rule: null }),
+		).toThrow(/separately/);
+		expect(() =>
+			mergeChange<string, Bill>(
+				from,
+				[
+					{ from, rule: null },
+					{ from, patch: { amount: 150 } },
+				],
+				{},
+			),
+		).toThrow(/separately/);
+	});
+
 	it("gives the record to store, or null to delete it", () => {
 		const row = mergeChange<string, Bill>("2026-06-01", null, {
 			patch: { amount: 1100 },
 		});
 		expect(row).toEqual({ from: "2026-06-01", patch: { amount: 1100 } });
-		const paused = mergeChange("2026-06-01", row, { rule: null, shift: 2 });
+		const paused = mergeChange(
+			"2026-06-01",
+			{
+				from: "2026-06-01",
+				rule: { freq: "monthly" },
+				patch: { amount: 1100 },
+			},
+			{ rule: null, shift: 2 },
+		);
 		expect(paused).toEqual({
 			from: "2026-06-01",
 			patch: { amount: 1100 },
@@ -572,6 +619,132 @@ describe("found in a fourth review", () => {
 			.map((o) => `${o.date}${o.patch?.amount ? `=${o.patch.amount}` : ""}`);
 	const on = (day: number): Rule => ({ freq: "monthly", byMonthDay: [day] });
 
+	it("replaces the selected anchor when preserving the remaining installments", () => {
+		const start = "2026-01-13";
+		const loan: Series<string, Bill> = {
+			start,
+			rule: { freq: "weekly", count: 2 },
+			changes: [
+				{ from: start, start: "2026-01-06" },
+				{ from: "2026-01-20", rule: { freq: "monthly", count: 1 } },
+			],
+		};
+		const moved = engine.rescheduleFrom(loan, start, { freq: "monthly" });
+		expect([...engine.compile(moved).originals()]).toEqual([
+			start,
+			"2026-01-20",
+		]);
+		const edited = engine.editFollowing(loan, start, {
+			rule: { freq: "weekly", interval: 2 },
+			start: "2025-12-30",
+		});
+		expect([...engine.compile(edited).originals()]).toEqual([
+			start,
+			"2026-01-20",
+		]);
+	});
+
+	it("removes stale anchors crossed when moving earlier and keeps the dated price", () => {
+		const from = "2026-06-15";
+		const plan: Series<string, Bill> = {
+			start: "2026-01-15",
+			rule: { freq: "monthly" },
+			changes: [
+				{ from: "2026-06-07", start: "2026-05-15", patch: { amount: 150 } },
+				{ from, start: "2026-05-15" },
+			],
+		};
+		const moved = engine.rescheduleFrom(plan, from, { ...on(5), interval: 2 });
+		expect(moved.changes?.slice(1)).toEqual([
+			{ from: "2026-06-07", patch: { amount: 150 } },
+		]);
+		expect(dates(moved, "2026-06-01", "2026-09-30")).toEqual([
+			"2026-06-05",
+			"2026-08-05=150",
+		]);
+	});
+
+	it.each([5, 15, 25])(
+		"applies an explicit replacement on the %ith without losing unrelated dated fields",
+		(day) => {
+			const from = "2026-06-15";
+			const plan: Series<string, Bill> = {
+				start: "2026-01-15",
+				rule: { freq: "monthly" },
+				changes: [
+					{
+						from,
+						shift: 5,
+						payment: { grace: 3 },
+						patch: { amount: 100, note: "keep" },
+					},
+					{ from: "2026-08-01", patch: { amount: 250 } },
+				],
+			};
+			const terms = { shift: 0, payment: { grace: 7 }, patch: { amount: 200 } };
+			const moved = engine.rescheduleFrom(plan, from, on(day), terms);
+			expect(
+				moved.changes?.find((c) => c.from === from && c.rule === undefined),
+			).toEqual({ from, patch: { note: "keep" } });
+			expect(
+				engine
+					.compile(moved)
+					.between("2026-06-01", "2026-08-31")
+					.map((o) => [o.date, o.dueDate, o.patch?.amount]),
+			).toEqual([
+				[
+					"2026-06-" + String(day).padStart(2, "0"),
+					day === 25 ? "2026-07-02" : "2026-06-" + String(day + 7),
+					200,
+				],
+				[
+					"2026-07-" + String(day).padStart(2, "0"),
+					day === 25 ? "2026-08-01" : "2026-07-" + String(day + 7),
+					200,
+				],
+				[
+					"2026-08-" + String(day).padStart(2, "0"),
+					day === 25 ? "2026-09-01" : "2026-08-" + String(day + 7),
+					250,
+				],
+			]);
+			const edited = engine.editFollowing(plan, from, {
+				rule: on(15),
+				payment: { grace: 7 },
+			});
+			expect(engine.compile(edited).occurrence(from)).toMatchObject({
+				date: "2026-06-20",
+				dueDate: "2026-06-27",
+				patch: { amount: 100, note: "keep" },
+			});
+		},
+	);
+
+	it("clears the visible patch without resubmitting a rule or losing its anchor", () => {
+		const start = "2026-01-15";
+		const from = "2026-06-05";
+		const moved = engine.rescheduleFrom<Bill>(
+			{ start, rule: on(15) },
+			"2026-06-15",
+			on(5),
+			{
+				patch: { amount: 500, note: "keep" },
+			},
+		);
+		const edited = engine.editFollowing(moved, from, { unset: ["amount"] });
+		expect(edited.changes).toEqual([
+			{ from, start: "2026-06-15", rule: on(5), patch: { note: "keep" } },
+		]);
+		const dated = engine.editFollowing(moved, from, { patch: { paid: true } });
+		expect(
+			engine.editFollowing(dated, from, { unset: ["paid", "amount"] }),
+		).toEqual(edited);
+		expect(engine.editFollowing(dated, from, { patch: null })).toEqual(moved);
+		expect(engine.editFollowing(moved, from, { patch: null }).changes).toEqual([
+			{ from, start: "2026-06-15", rule: on(5) },
+		]);
+	});
+
 	it("rescheduling the same occurrence twice leaves one schedule and the count", () => {
 		const plan: Series<string, Bill> = {
 			start: "2026-01-15",
@@ -597,12 +770,11 @@ describe("found in a fourth review", () => {
 			start: "2026-01-15",
 			rule: { freq: "monthly" },
 		};
-		series = engine.editFollowing(series, "2026-06-15", {
+		series = engine.rescheduleFrom(series, "2026-06-15", on(5), {
 			patch: { amount: 1100 },
 			payment: { grace: 3 },
 			shift: 0,
 		});
-		series = engine.rescheduleFrom(series, "2026-06-15", on(5));
 		expect(series.changes).toEqual([
 			{
 				from: "2026-06-05",
@@ -617,6 +789,42 @@ describe("found in a fourth review", () => {
 			"2026-05-15",
 			"2026-06-05=1100",
 			"2026-07-05=1100",
+		]);
+	});
+
+	it("moving a rule earlier leaves the raise and grace on their dates", () => {
+		const plan: Series<string, Bill> = {
+			start: "2026-01-15",
+			rule: { freq: "monthly" },
+			changes: [
+				{ from: "2026-06-10", payment: { grace: 3 } },
+				{ from: "2026-06-15", patch: { amount: 1100 } },
+				{
+					from: "2026-06-15",
+					rule: on(15),
+					patch: { amount: 900, note: "course" },
+				},
+			],
+		};
+		const moved = engine.rescheduleFrom(plan, "2026-06-15", on(5));
+		expect(moved.changes).toEqual([
+			{
+				from: "2026-06-05",
+				start: "2026-06-15",
+				rule: on(5),
+				patch: { amount: 900, note: "course" },
+			},
+			{ from: "2026-06-10", payment: { grace: 3 } },
+			{ from: "2026-06-15", patch: { amount: 1100 } },
+		]);
+		expect(
+			engine
+				.compile(moved)
+				.between("2026-06-01", "2026-07-31")
+				.map((o) => [o.date, o.dueDate, o.patch]),
+		).toEqual([
+			["2026-06-05", "2026-06-05", { amount: 900, note: "course" }],
+			["2026-07-05", "2026-07-08", { amount: 1100, note: "course" }],
 		]);
 	});
 

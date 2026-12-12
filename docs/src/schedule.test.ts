@@ -5,15 +5,134 @@ import {
 	initialState,
 	setPaid,
 	scheduleAt,
+	scheduleFrom,
 } from "./model";
 import { fromForm, toForm } from "./schedule";
-import { applyOp, followingSchedule, numberOf } from "./story";
-import { diffLines } from "./support";
+import { applyOp, followingEdit, followingSchedule, numberOf } from "./story";
+import { buildRows, diffLines } from "./support";
 
 const engine = createEngine();
 const start = "2026-01-31";
 
 describe("editing a schedule", () => {
+	it.each([5, 25])(
+		"resets a previous shift when moving the same payment to day %i",
+		(day) => {
+			const from = "2026-06-15";
+			const entry: PlaygroundState = {
+				...initialState,
+				series: { start: "2026-01-15", rule: { freq: "monthly" } },
+			};
+			const shifted = applyOp(
+				entry,
+				followingEdit(from, { amount: 200 }, from, "2026-06-20"),
+				engine,
+			);
+			expect(engine.compile(shifted.series).occurrence(from)?.date).toBe(
+				"2026-06-20",
+			);
+			const saved = applyOp(
+				shifted,
+				followingSchedule(from, {
+					start: from,
+					rule: { freq: "monthly", byMonthDay: [day] },
+					payment: { grace: 2 },
+				}),
+				engine,
+			);
+			expect(
+				engine
+					.compile(saved.series)
+					.between("2026-06-01", "2026-07-31")
+					.map((o) => [o.date, o.dueDate, o.patch?.amount]),
+			).toEqual(
+				day === 25
+					? [
+							["2026-06-25", "2026-06-27", 200],
+							["2026-07-25", "2026-07-27", 200],
+						]
+					: [
+							["2026-06-05", "2026-06-07", undefined],
+							["2026-07-05", "2026-07-07", 200],
+						],
+			);
+		},
+	);
+
+	it("shows both active changes on a shared day, then carries only the new schedule's terms", () => {
+		const date = "2026-02-15";
+		const entry: PlaygroundState = {
+			...initialState,
+			series: {
+				start: "2026-01-15",
+				rule: { freq: "monthly" },
+				changes: [
+					{ from: date, patch: { amount: 200 } },
+					{ from: date, rule: { freq: "monthly" }, patch: { amount: 100 } },
+				],
+			},
+		};
+		const state = applyOp(initialState, { type: "create", entry }, engine);
+		const { rows } = buildRows(state, engine.compile(state.series), 3);
+		expect(
+			rows[1].changeStarts.map(({ change, empty }) => [
+				change.patch?.amount,
+				empty,
+			]),
+		).toEqual([
+			[100, false],
+			[200, false],
+		]);
+		expect(rows[1].data.amount).toBe(200);
+		const moved = scheduleFrom(
+			state,
+			date,
+			date,
+			{ freq: "monthly", byMonthDay: [5] },
+			{ grace: 3 },
+			engine,
+		);
+		expect(
+			engine
+				.compile(moved.series)
+				.between("2026-02-01", "2026-03-31")
+				.map((o) => [o.date, o.dueDate, o.patch?.amount]),
+		).toEqual([
+			["2026-02-05", "2026-02-08", 100],
+			["2026-03-05", "2026-03-08", 200],
+		]);
+	});
+
+	it("sets the new policy even when a moved payment lands on the rule boundary", () => {
+		const original = "2026-02-15";
+		const state: PlaygroundState = {
+			...initialState,
+			series: {
+				start: "2026-01-15",
+				rule: { freq: "monthly", count: 3 },
+				exceptions: [{ date: "2026-01-15", moveTo: original }],
+			},
+		};
+		const saved = scheduleFrom(
+			state,
+			original,
+			original,
+			{ freq: "monthly", byMonthDay: [-1] },
+			{ grace: 3 },
+			engine,
+		);
+		expect(
+			engine
+				.compile(saved.series)
+				.between("2026-02-01", "2026-03-31")
+				.map((o) => [o.date, o.dueDate]),
+		).toEqual([
+			[original, original],
+			["2026-02-28", "2026-03-03"],
+			["2026-03-31", "2026-04-03"],
+		]);
+	});
+
 	it.each<Rule>([
 		{ freq: "monthly", byMonthDay: [31], skip: "omit" },
 		{ freq: "weekly", byWeekday: ["SU", "TU"], weekStart: "SU", interval: 2 },

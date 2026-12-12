@@ -180,7 +180,11 @@ export function ledgerRow(
 	});
 
 	const changeStarts = changes
-		.map((change, index) => ({ change, index, empty: index !== segment }))
+		.map((change, index) => ({
+			change,
+			index,
+			empty: change.from !== changes[segment]?.from,
+		}))
 		.filter(
 			({ change }) =>
 				change.from <= original && (previous == null || change.from > previous),

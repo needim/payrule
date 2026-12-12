@@ -23,6 +23,162 @@ const base: Series<string, Bill> = {
 };
 
 describe("merge", () => {
+	it.each([undefined, "2026-01-08", "2026-01-01"])(
+		"keeps the pushed phase with anchor %s even when the edit resets its anchor",
+		(start) => {
+			const from = "2026-01-15";
+			const rule = { freq: "weekly" as const, count: 2 };
+			const loan: Series = {
+				start: "2026-01-01",
+				rule,
+				changes: [
+					{ from, rule, payment: { grace: 3 }, ...(start && { start }) },
+				],
+			};
+			const edited = engine.editFollowing(loan, from, {
+				rule,
+				payment: { grace: 5 },
+			});
+			const pushed = engine.rescheduleFrom(loan, loan.start, {
+				freq: "monthly",
+			});
+			for (const [mine, theirs] of [
+				[edited, pushed],
+				[pushed, edited],
+			] as const) {
+				for (const prefer of ["mine", "theirs"] as const) {
+					const merged = engine.merge(loan, mine, theirs, { prefer });
+					expect(merged.conflicts.map((c) => c.path)).toEqual([
+						"changes[2026-01-15].schedule",
+					]);
+					expect([...engine.compile(merged.series).originals()]).toEqual([
+						loan.start,
+						"2026-02-01",
+						"2026-02-05",
+						"2026-02-12",
+					]);
+					expect(merged.series.changes).toEqual(pushed.changes);
+				}
+			}
+		},
+	);
+
+	it("keeps a pushed pause after the last installment when its terms change offline", () => {
+		const from = "2026-01-15";
+		const loan: Series = {
+			start: "2026-01-01",
+			rule: { freq: "weekly", count: 2 },
+			changes: [{ from, rule: null }],
+		};
+		const edited = engine.editFollowing(loan, from, {
+			rule: null,
+			payment: { grace: 3 },
+		});
+		const pushed = engine.rescheduleFrom(loan, loan.start, { freq: "monthly" });
+		const { series, conflicts } = engine.merge(loan, edited, pushed);
+		expect(conflicts.map((c) => c.path)).toEqual([
+			"changes[2026-01-15].schedule",
+		]);
+		expect([...engine.compile(series).originals()]).toEqual([
+			loan.start,
+			"2026-02-01",
+		]);
+		expect(series).toEqual(pushed);
+	});
+
+	it.each([10, 25])(
+		"reports competing changes to the same payment on the 5th and %ith",
+		(day) => {
+			const from = "2026-06-15";
+			const loan: Series<string, Bill> = {
+				start: "2026-01-15",
+				rule: { freq: "monthly" },
+			};
+			const reschedule = (d: number) =>
+				engine.rescheduleFrom(loan, from, { freq: "monthly", byMonthDay: [d] });
+			const earlier = reschedule(5);
+			const other = engine.editFollowing(reschedule(day), "2026-07-01", {
+				patch: { amount: 200 },
+			});
+			for (const [mine, theirs] of [
+				[earlier, other],
+				[other, earlier],
+			] as const) {
+				for (const prefer of ["mine", "theirs"] as const) {
+					const { series, conflicts } = engine.merge(loan, mine, theirs, {
+						prefer,
+					});
+					const chosen = prefer === "mine" ? mine : theirs;
+					expect(conflicts).toEqual([
+						{
+							path: "changes[2026-06-15].schedule",
+							base: undefined,
+							mine: mine.changes?.[0],
+							theirs: theirs.changes?.[0],
+						},
+					]);
+					expect(
+						engine
+							.compile(series)
+							.between("2026-06-01", "2026-07-31")
+							.map((o) => [o.date, o.patch?.amount]),
+					).toEqual(
+						chosen === earlier
+							? [
+									["2026-06-05", undefined],
+									["2026-07-05", 200],
+								]
+							: [
+									[`2026-06-${day}`, undefined],
+									[`2026-07-${day}`, 200],
+								],
+					);
+				}
+			}
+		},
+	);
+
+	it("resolves competing replacement dates even when the selected payment starts a phase", () => {
+		const from = "2026-06-15";
+		const loan = engine.editFollowing(base, from, {
+			rule: { freq: "monthly" },
+		});
+		const move = (day: number) =>
+			engine.rescheduleFrom(loan, from, { freq: "monthly", byMonthDay: [day] });
+		const fifth = move(5);
+		for (const other of [move(10), move(25)]) {
+			const merged = engine.merge(loan, fifth, other, { prefer: "theirs" });
+			expect(merged.series).toEqual(other);
+			expect(merged.conflicts).toEqual([
+				{
+					path: "changes[2026-06-15].schedule",
+					base: loan.changes?.[0],
+					mine: fifth.changes?.[0],
+					theirs: other.changes?.[0],
+				},
+			]);
+		}
+	});
+
+	it("keeps separate phases that reuse an anchor", () => {
+		const phase = (from: string) => ({
+			from,
+			start: base.start,
+			rule: { freq: "weekly" as const },
+		});
+		const first = phase("2026-02-01");
+		const second = phase("2026-04-01");
+		const both = { ...base, changes: [first, second] };
+		const merged = engine.merge(
+			base,
+			{ ...base, changes: [first] },
+			{ ...base, changes: [second] },
+		);
+		expect(merged.conflicts).toEqual([]);
+		expect(merged.series).toEqual(both);
+		expect(engine.merge(base, both, base).series).toEqual(both);
+	});
+
 	it("keeps what each side changed", () => {
 		const phone = engine.editOccurrence(base, "2026-03-01", {
 			patch: { paid: true },
@@ -121,26 +277,36 @@ describe("merge", () => {
 		expect(series.changes).toEqual([
 			{ from: "2026-06-01", rule: null, payment: { roll: "preceding" } },
 		]);
-		// One side deletes the change and the other edits its policy: a conflict on the policy;
-		// the rule, which only one side changed, goes.
+		// Deleting the schedule cannot turn its policy into an independent dated policy.
 		const deleted: Series<string, Bill> = { ...base };
 		const edited = engine.editFollowing(withChange, "2026-06-01", {
+			rule: { freq: "monthly", byMonthDay: [5], until: "2027-01-05" },
 			payment: null,
 		});
 		const second = engine.merge(withChange, deleted, edited);
 		expect(second.series.changes).toBeUndefined();
 		expect(second.conflicts).toEqual([
 			{
-				path: "changes[2026-06-01].payment",
-				base: { roll: "preceding" },
+				path: "changes[2026-06-01].schedule",
+				base: withChange.changes?.[0],
 				mine: undefined,
-				theirs: null,
+				theirs: edited.changes?.[0],
 			},
 		]);
 		expect(
 			engine.merge(withChange, deleted, edited, { prefer: "theirs" }).series
 				.changes,
-		).toEqual([{ from: "2026-06-01", payment: null }]);
+		).toEqual(edited.changes);
+		expect(engine.merge(withChange, edited, deleted).series).toEqual(edited);
+		expect(engine.merge(withChange, deleted, withChange).series).toEqual(base);
+		const dated = engine.editFollowing(withChange, "2026-06-01", {
+			payment: null,
+		});
+		const separate = engine.merge(withChange, deleted, dated);
+		expect(separate.conflicts).toEqual([]);
+		expect(separate.series.changes).toEqual([
+			{ from: "2026-06-01", payment: null },
+		]);
 		// Both delete it.
 		expect(engine.merge(withChange, base, base).series).toEqual(base);
 	});
@@ -165,9 +331,183 @@ describe("merge", () => {
 		expect(String(series.until)).toBe("2026-06-01");
 		expect(String(series.rule?.until)).toBe("2026-12-01");
 	});
+
+	it("keeps conflicting prices on their own records, including the price hidden by a dated change", () => {
+		const from = "2026-02-01";
+		const version = (amount: number): Series<string, Bill> => ({
+			start: from,
+			changes: [
+				{ from, patch: { amount: amount + 10 } },
+				{ from, rule: { freq: "monthly", count: 2 }, patch: { amount } },
+			],
+		});
+		const { series, conflicts } = engine.merge(
+			version(100),
+			version(120),
+			version(140),
+		);
+		expect(conflicts.map((c) => c.path)).toEqual([
+			"changes[2026-02-01].schedule.patch.amount",
+			"changes[2026-02-01].date.patch.amount",
+		]);
+		expect(engine.compile(series).occurrence(from)?.patch).toEqual({
+			amount: 130,
+		});
+		const reverted = engine.editFollowing(series, from, { unset: ["amount"] });
+		expect(engine.compile(reverted).occurrence(from)?.patch).toEqual({
+			amount: 120,
+		});
+	});
+
+	it("keeps a dated price when a pause is pushed past the payment it would cut off", () => {
+		const from = "2026-01-15";
+		const input: Series<string, Bill> = {
+			start: "2026-01-01",
+			rule: { freq: "weekly", count: 2 },
+			changes: [
+				{ from, rule: null },
+				{ from, patch: { amount: 150 } },
+			],
+		};
+		const moved = engine.rescheduleFrom(input, input.start, {
+			freq: "monthly",
+		});
+		expect(moved.changes?.slice(1)).toEqual([
+			{ from, patch: { amount: 150 } },
+			{ from: "2026-02-02", rule: null },
+		]);
+		expect(engine.compile(moved).occurrence("2026-02-01")?.patch).toEqual({
+			amount: 150,
+		});
+	});
 });
 
 describe("compact", () => {
+	it.each([
+		{ name: "installments", fixedAmount: false, fixedGrace: false },
+		{
+			name: "price and due policy from January 15",
+			fixedAmount: true,
+			fixedGrace: true,
+		},
+		{
+			name: "price from January 15, grace with the plan",
+			fixedAmount: true,
+			fixedGrace: false,
+		},
+	])(
+		"keeps $name through edits, sync, compaction and rescheduling",
+		({ fixedAmount, fixedGrace }) => {
+			const start = "2026-01-01";
+			const from = "2026-01-15";
+			const plan: Series<string, Bill> = {
+				start,
+				rule: { freq: "weekly", count: 2 },
+				changes: [{ from: start, patch: { amount: 100 } }],
+			};
+			const price = { patch: { amount: 200 } };
+			const grace = { payment: { grace: 3 } };
+			const schedule = {
+				rule: { freq: "weekly" as const, count: 2 },
+				...(!fixedAmount && price),
+				...(!fixedGrace && grace),
+			};
+			const dated = {
+				...(fixedAmount && price),
+				...(fixedGrace && grace),
+			};
+			const raw: Series<string, Bill> = {
+				...plan,
+				changes: [
+					{ from: start, patch: { amount: 100 } },
+					{ from: "2026-01-10" },
+					{ from: "2026-01-10", patch: {} },
+					{ from, ...dated },
+					{ from, ...schedule },
+				],
+			};
+			const phone = engine.editFollowing(plan, from, schedule);
+			const laptop = engine.editFollowing(plan, from, dated);
+			const both = engine.editFollowing(phone, from, dated);
+			const synced = engine.merge(plan, phone, laptop);
+			expect(synced.conflicts).toEqual([]);
+			expect(synced.series).toEqual(both);
+			expect(engine.merge(plan, laptop, phone).series).toEqual(both);
+			expect(engine.editFollowing(laptop, from, schedule)).toEqual(both);
+			expect(engine.compact(raw)).toEqual(both);
+			for (const input of [raw, both, engine.compact(raw), synced.series]) {
+				const saved = engine.rescheduleFrom(input, start, { freq: "monthly" });
+				expect(saved.changes?.filter((c) => c.from === from)).toEqual(
+					fixedAmount ? [{ from, ...dated }] : [],
+				);
+				expect(saved.changes?.at(-1)).toEqual({
+					...schedule,
+					from: "2026-02-02",
+					start: from,
+				});
+				const rows = engine.compile(saved).between(start, "2026-03-31");
+				expect(
+					rows.map((o) => [o.originalDate, o.dueDate, o.patch?.amount]),
+				).toEqual([
+					[start, start, 100],
+					[
+						"2026-02-01",
+						fixedGrace ? "2026-02-04" : "2026-02-01",
+						fixedAmount ? 200 : 100,
+					],
+					["2026-02-05", "2026-02-08", 200],
+					["2026-02-12", "2026-02-15", 200],
+				]);
+			}
+		},
+	);
+
+	it("keeps a target's explicit active state when merging an orphan into it", () => {
+		const date = "2026-01-15";
+		const target = "2026-02-01";
+		const series = engine.rescheduleFrom<Bill>(
+			{
+				start: "2026-01-01",
+				rule: { freq: "monthly", byMonthDay: [1, 15], count: 4 },
+				exceptions: [
+					{ date, cancelled: true, patch: { paid: true } },
+					{ date: target, cancelled: false, patch: { amount: 100 } },
+				],
+			},
+			date,
+			{ freq: "monthly", byMonthDay: [1] },
+		);
+		for (const input of [series, engine.compact(series)]) {
+			const moved = engine.moveException(input, date, target, {
+				onCollision: "merge",
+			});
+			expect(engine.compile(moved).between(target, target)).toMatchObject([
+				{
+					originalDate: target,
+					cancelled: false,
+					patch: { paid: true, amount: 100 },
+				},
+			]);
+		}
+	});
+
+	it("treats a bare false as an empty target before and after compacting", () => {
+		const date = "2026-01-15";
+		const target = "2026-02-01";
+		const series: Series = {
+			start: "2026-01-01",
+			rule: { freq: "monthly" },
+			exceptions: [
+				{ date, cancelled: true },
+				{ date: target, cancelled: false },
+			],
+		};
+		for (const input of [series, engine.compact(series)]) {
+			const moved = engine.moveException(input, date, target);
+			expect(moved.exceptions).toEqual([{ date: target, cancelled: true }]);
+		}
+	});
+
 	it("folds records for one date and drops what says nothing", () => {
 		const series: Series<string, Bill> = {
 			start: "2026-01-01",

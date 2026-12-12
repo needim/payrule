@@ -16,6 +16,8 @@ import {
 	mergeChange,
 	mergeException,
 	type OccurrenceEdit,
+	patchKeys,
+	remainingDatedChange,
 } from "./edits";
 import { PayruleError } from "./errors";
 import { validateHolidayRule } from "./holidays";
@@ -29,6 +31,7 @@ import {
 	type InternalSeries,
 	MAX_SEARCH_DAYS,
 	type Change,
+	changeOrder,
 	type Exception,
 	type Occurrence,
 	type Orphan,
@@ -62,8 +65,8 @@ export interface SeriesDiff<D = string, P = Record<string, unknown>> {
 export interface MergeConflict {
 	/**
 	 * The field, as a path from the series: `"until"`, `"rule"`,
-	 * `"exceptions[2026-03-01].moveTo"`, `"changes[2026-06-01].patch.amount"`. Records are
-	 * named by their date.
+	 * `"exceptions[2026-03-01].moveTo"`, `"changes[2026-06-01].date.patch.amount"`.
+	 * Changes include their kind (`schedule` or `date`) after the date.
 	 */
 	path: string;
 	/** The value in the version both started from (`undefined` when it had none). */
@@ -195,10 +198,13 @@ export interface Engine<D> {
 		},
 	): Series<D, P>;
 	/**
-	 * "This and following": a copy of `series` with a change from one original date on, merged
-	 * into the change that date already has. A field left out stays as it is; `patch` is merged
-	 * over the existing one, and `patch: null` clears it. `rule: null` pauses the series, as in
-	 * a `Change`. A change left with nothing in it is removed.
+	 * "This and following": a copy of `series` with a change from one original date on.
+	 * An edit with a rule (including a pause) replaces the anchor and any dated
+	 * shift, payment policy or patch keys it explicitly sets that day. Other dated
+	 * fields stay in place. An edit without a rule writes to the dated row.
+	 * `unset` removes each key from the dated patch if present, otherwise from the
+	 * schedule patch. `patch: null` clears the dated patch or, if there is none,
+	 * the schedule patch. Empty rows are removed.
 	 *
 	 * @example
 	 * ```ts
@@ -260,7 +266,7 @@ export interface Engine<D> {
 	/**
 	 * Merges two versions of a series made from the same one, `base`: two devices that edited
 	 * it offline, or two people. Field by field, a change one side made is kept; records are
-	 * matched by their date (an exception by `date`, a change by `from`), and a patch is merged
+	 * matched by `date` for exceptions and by `from` and the presence of a rule for changes. A patch is merged
 	 * key by key, so one side marking March paid and the other moving April's payment don't
 	 * meet at all. Where both changed the same field differently, the result takes `mine` (or
 	 * `theirs`, with `prefer: "theirs"`) and the field is listed in `conflicts`.
@@ -270,8 +276,10 @@ export interface Engine<D> {
 	 * raise a PayruleError when compared. The same comparison is used by diff and deferral.
 	 *
 	 * A `null` and a missing field are the same here, except where `null` is a value (a
-	 * change's `rule` and `payment`). Several records stored for one date are read as one, as
-	 * `compile` reads them.
+	 * change's `rule` and `payment`). Deleting a schedule while the other side edits it
+	 * conflicts on the whole schedule. A moved phase stays deleted at its old
+	 * boundary. When a unique anchor identifies two different replacements of
+	 * the same original payment, the merge keeps only the preferred one.
 	 *
 	 * The result also says what to look at before saving: `orphans`, the edits one side made to
 	 * occurrences the other side's new schedule doesn't have, and `issues`, when the merged
@@ -295,7 +303,8 @@ export interface Engine<D> {
 	): SeriesMerge<D, P>;
 	/**
 	 * The same series in fewer records: several exceptions for one date become one, as do
-	 * several changes from one date, and a record that says nothing is dropped. Every
+	 * several changes of the same kind from one date. A schedule and a dated change
+	 * stay separate. A record that says nothing is dropped. Every
 	 * occurrence stays as it was, and so does what any later edit does: a value a change
 	 * repeats from the one before is kept, since it holds that value if the earlier change is
 	 * edited.
@@ -339,6 +348,10 @@ export interface Engine<D> {
 	 *   keeps as many occurrences as it had. The series end extends to the last installment
 	 *   kept. A replacement that gives no date before its explicit end moves nothing.
 	 * - A rule with an end keeps its end (unless the new rule sets `count` or `until`).
+	 * - Fields on a rule travel with it. Pass `edit` to set terms on the new rule.
+	 *   These replace matching fields on the selected day and the new boundary.
+	 *   Other dated terms stay on their dates. The new anchor supersedes earlier
+	 *   anchors crossed on the way to the selected payment.
 	 *
 	 * An exception on `originalDate` itself may be left without a date: see `orphans()`.
 	 * `editFollowing` with a `rule` does none of these: it writes the change as given.
@@ -353,6 +366,7 @@ export interface Engine<D> {
 		series: Series<D, P>,
 		originalDate: D,
 		rule: Rule<D>,
+		edit?: Omit<ChangeEdit<D, P>, "rule" | "start">,
 	): Series<D, P>;
 	/**
 	 * What an edit will do, before it is saved: the occurrences with a `date` in `[from, to]`
@@ -842,7 +856,7 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 				}
 				return Object.fromEntries(out);
 			};
-			/** A list of records by the day of their date, several on one day read as one. */
+			/** Each call handles one kind of record. */
 			const byDate = <T extends object>(
 				items: readonly T[] | null | undefined,
 				date: (item: T) => D,
@@ -855,15 +869,16 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 				}
 				return result;
 			};
+			const versions = <T>(read: (s: Series<D, unknown>) => Map<EpochDay, T>) =>
+				[read(base), read(mine), read(theirs)] as const;
+			const moved = new Set<EpochDay>();
 			const list = <T extends object>(
 				name: string,
 				key: string,
-				read: (series: Series<D, unknown>) => Map<EpochDay, T>,
+				[b, m, t]: ReturnType<typeof versions<T>>,
 				keep: readonly string[],
+				kind?: "schedule" | "date",
 			): T[] => {
-				const [b, m, t] = [base, mine, theirs].map((s) =>
-					read(s as Series<D, unknown>),
-				) as [Map<EpochDay, T>, Map<EpochDay, T>, Map<EpochDay, T>];
 				const days = [...new Set([...b.keys(), ...m.keys(), ...t.keys()])].sort(
 					(x, y) => x - y,
 				);
@@ -875,13 +890,34 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 						Fields | undefined,
 					];
 					const date = dateOf(day);
-					const merged = fields(
-						`${name}[${iso(date)}]`,
-						records,
-						[key],
-						keep,
-						false,
-					);
+					const path = `${name}[${iso(date)}]${kind ? `.${kind}` : ""}`;
+					const [original, local, remote] = records;
+					if (kind === "schedule" && original && (!local || !remote)) {
+						// A schedule's rule is part of its identity. A field-by-field
+						// deletion could turn a surviving amount into a dated raise.
+						const other = local ?? remote;
+						if (
+							!other ||
+							!Object.keys({ ...original, ...other }).some(
+								(k) =>
+									k !== key &&
+									comparable(k, original[k], false) !==
+										comparable(k, other[k], false),
+							)
+						)
+							continue;
+						conflicts.push({
+							path,
+							base: original,
+							mine: local,
+							theirs: remote,
+						});
+						const winner = preferTheirs ? remote : local;
+						if (!winner || moved.has(day)) continue;
+						// Copy dates through the same field handling as any other record.
+						records[0] = undefined;
+					}
+					const merged = fields(path, records, [key], keep, false);
 					if (Object.keys(merged).length > 0)
 						out.push({ [key]: date, ...merged } as T);
 				}
@@ -894,26 +930,112 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 				[],
 				false,
 			);
-			const changes = list(
-				"changes",
-				"from",
-				(s) =>
+			const changesOf = (schedule: boolean) =>
+				versions((s) =>
 					byDate(
-						s.changes,
+						s.changes?.filter((c) => (c.rule !== undefined) === schedule),
 						(c) => c.from,
 						(from, records) => mergeChange(copy(from), records, {}),
 					),
-				["rule", "payment"],
+				);
+			const schedules = changesOf(true);
+			const [b, m, t] = schedules;
+			// A pushed phase keeps its anchor. An earlier replacement uses the
+			// selected date. Detect both on the moving side alone, even when
+			// another phase shares the anchor or the other edit resets it.
+			for (const side of [m, t]) {
+				const added = new Set<EpochDay | null>();
+				for (const [day, row] of side) {
+					if (b.has(day)) continue;
+					if (row.rule === null) added.add(null);
+					else if (row.start != null) added.add(toDay(row.start, "start"));
+				}
+				for (const [day, row] of b) {
+					if (side.has(day)) continue;
+					const phase =
+						row.rule === null
+							? null
+							: row.start == null
+								? day
+								: toDay(row.start, "start");
+					if (added.has(phase) || added.has(day)) moved.add(day);
+				}
+			}
+			// Competing replacements need an unambiguous match to choose a
+			// winner. Preserve separate phases that share an anchor.
+			const anchors = (rows: Map<EpochDay, Change<D, unknown>>) => {
+				const index = new Map<EpochDay, EpochDay | null>();
+				for (const [day, row] of rows) {
+					const anchor = row.start == null ? day : toDay(row.start, "start");
+					index.set(anchor, index.has(anchor) ? null : day);
+				}
+				return index;
+			};
+			const old = anchors(b);
+			const remote = anchors(t);
+			for (const [anchor, left] of anchors(m)) {
+				const right = remote.get(anchor);
+				const prior = old.get(anchor);
+				if (left == null || right == null || left === right || prior === null)
+					continue;
+				// A new replacement starts on the selected day or earlier. Two
+				// later phases can intentionally use the same start for alignment.
+				if (prior === undefined && (left > anchor || right > anchor)) continue;
+				const original = prior === undefined ? undefined : b.get(prior);
+				const local = m.get(left);
+				const other = t.get(right);
+				if (prior === left || prior === right) {
+					const stayed = prior === left ? local : other;
+					if (
+						left > anchor ||
+						right > anchor ||
+						comparable("rule", stayed?.rule, false) ===
+							comparable("rule", original?.rule, false)
+					) {
+						continue;
+					}
+					// Both replaced the rule, one at the original boundary. Resolve
+					// the two complete replacements here, before field merging.
+					b.delete(prior);
+				}
+				conflicts.push({
+					path: `changes[${iso(dateOf(anchor))}].schedule`,
+					base: original,
+					mine: local,
+					theirs: other,
+				});
+				if (preferTheirs) m.delete(left);
+				else t.delete(right);
+			}
+			const changes = byDay(
+				[
+					...list(
+						"changes",
+						"from",
+						schedules,
+						["rule", "payment"],
+						"schedule",
+					),
+					...list(
+						"changes",
+						"from",
+						changesOf(false),
+						["rule", "payment"],
+						"date",
+					),
+				],
+				(c) => c.from,
 			);
 			const exceptions = list(
 				"exceptions",
 				"date",
-				(s) =>
+				versions((s) =>
 					byDate(
 						s.exceptions,
 						(e) => e.date,
 						(date, records) => mergeException(copy(date), records, {}),
 					),
+				),
 				[],
 			);
 			if (changes.length) series.changes = changes;
@@ -955,16 +1077,13 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 				if (next) exceptions.push(next as never);
 			}
 			// A value a change repeats stays: it holds that value if an earlier change is edited.
-			const changes: Change<D, never>[] = [];
-			for (const [, records] of groupByDay(series.changes, (c) => c.from)) {
-				const from = (records[0] as Change<D, unknown>).from;
-				const change = mergeChange(copy(from), records, {});
-				if (change) changes.push(change as never);
-			}
+			const changes = groupByDay(series.changes, (c) => c.from).flatMap(
+				([day, records]) => changesOn(day, records),
+			);
 			const result: Series<D, never> = { ...(series as Series<D, never>) };
 			delete result.changes;
 			delete result.exceptions;
-			if (changes.length) result.changes = changes;
+			if (changes.length) result.changes = changes as Change<D, never>[];
 			if (exceptions.length) result.exceptions = exceptions;
 			return result as never;
 		},
@@ -1083,8 +1202,9 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 			let reach = Number.NEGATIVE_INFINITY;
 			for (const hits of [gone, come])
 				for (const hit of hits) reach = Math.max(reach, hit.original);
+			const scanFrom = firstPossibleDifference(before, after);
 			const firstLone = (side: typeof old, other: typeof old) => {
-				for (const original of side[DAYS].originals(undefined, reach)) {
+				for (const original of side[DAYS].originals(scanFrom, reach)) {
 					if (!other[DAYS].at(original)) return side[DAYS].at(original);
 				}
 				return null;
@@ -1173,25 +1293,23 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 			if (same.length === 0)
 				throw new PayruleError(`No exception is stored for ${iso(date)}`);
 			const { same: there, others: rest } = split(others, (e) => e.date, to);
-			if (
-				day !== to &&
-				there.length > 0 &&
-				moveOptions?.onCollision !== "merge"
-			)
+			// A row that compact would drop cannot occupy a target or override a field.
+			const target = mergeException(toOriginalDate, there, {});
+			if (target && moveOptions?.onCollision !== "merge")
 				throw new PayruleError(
 					`${iso(toOriginalDate)} already has an exception; pass onCollision: "merge" to merge them`,
 				);
 			// The carried records first, so the occurrence's own fields win.
 			const next = mergeException(
 				copy(toOriginalDate),
-				[...same, ...there],
+				target ? [...same, target] : same,
 				{},
 			);
 			if (next) rest.push(next);
 			return { ...series, exceptions: byDay(rest, (e) => e.date) };
 		},
 
-		rescheduleFrom(series, originalDate, rule) {
+		rescheduleFrom(series, originalDate, rule, edit) {
 			const day = toDay(originalDate, "originalDate");
 			const compiled = compile(series);
 			requireOriginal(compiled, originalDate);
@@ -1200,8 +1318,10 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 			if (problems.length)
 				throw new PayruleError(`Invalid rule: ${problems.join("; ")}`);
 
-			// The rule in effect, and where the next change of rule starts.
-			const changes = byDay([...(series.changes ?? [])], (c) => c.from);
+			const changes = groupByDay(series.changes, (c) => c.from).flatMap(
+				([at, records]) =>
+					records.length === 1 ? records : changesOn(at, records),
+			);
 			let current = series.rule ?? null;
 			let nextRule = Number.POSITIVE_INFINITY;
 			for (const change of changes) {
@@ -1273,9 +1393,8 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 				first !== null && firstDay !== null && firstDay < day
 					? first
 					: originalDate;
-			// Changes the new one steps over (after its start, up to the occurrence) were made
-			// for this occurrence on: they start with it now, their data, shift and payment
-			// policy kept and their rule replaced.
+			// When moving earlier, only crossed schedules go with the replacement.
+			// Independent changes still take effect on their original dates.
 			const fromDay = toDay(from, "from");
 			// Later, the occurrence moves to the new rule's first date: an end before that date
 			// moves to it, so the occurrence isn't lost.
@@ -1339,7 +1458,7 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 				if (ends) untils.set(change, last);
 				reach = Math.max(reach, last);
 			}
-			const stepped = changes.map((change) => {
+			const stepped = changes.flatMap((change) => {
 				const at = toDay(change.from, "from");
 				const start = pushed.get(change);
 				const until = untils.get(change);
@@ -1361,8 +1480,11 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 							: { start: change.start ?? copy(change.from) }),
 					};
 				if (at <= fromDay || at > day) return change;
-				const { rule: _, start: __, ...kept } = change;
-				return { ...kept, from: copy(from) };
+				if (change.rule === undefined)
+					return (
+						remainingDatedChange(change, at === day ? edit : undefined) ?? []
+					);
+				return { ...change, from: copy(from) };
 			});
 			// The moved date, for an end the occurrence would cross; otherwise null.
 			const past = (until: D | null | undefined): D | null =>
@@ -1379,6 +1501,7 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 			const ended =
 				seriesEnd === null ? series : { ...series, until: seriesEnd };
 			return writeChange({ ...ended, changes: stepped }, from, {
+				...edit,
 				rule: next,
 				...(from === originalDate ? {} : { start: copy(originalDate) }),
 			});
@@ -1440,7 +1563,73 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 		return isoDateAdapter.fromParts(adapter.toParts(date));
 	}
 
-	/** A copy of `series` with a change merged into what is stored for `from`. */
+	// Only rules, anchors and the series end can change which originals exist.
+	// Edits share untouched records. Without a shared base, walk from the start.
+	function firstPossibleDifference<P>(a: Series<D, P>, b: Series<D, P>) {
+		if (
+			a.rule !== b.rule ||
+			a.calendar !== b.calendar ||
+			toDay(a.start, "start") !== toDay(b.start, "start")
+		)
+			return undefined;
+		const schedule = (s: Series<D, P>) =>
+			(s.changes ?? []).filter((c) => c.rule !== undefined || c.start != null);
+		const left = schedule(a);
+		const right = schedule(b);
+		let shared = 0;
+		while (shared < left.length && left[shared] === right[shared]) shared++;
+		// Storage order need not be chronological. Check every unshared change.
+		const edge = (s: Series<D, P>, changes: Change<D, P>[]) => {
+			let first =
+				s.until == null
+					? Number.POSITIVE_INFINITY
+					: toDay(s.until, "until") + 1;
+			for (const [i, change] of changes.entries())
+				if (i >= shared) first = Math.min(first, toDay(change.from, "from"));
+			return first;
+		};
+		return Math.min(edge(a, left), edge(b, right));
+	}
+
+	/** The two records a day can hold, in the order compile applies them. */
+	function changesOn<P>(
+		day: EpochDay,
+		records: Change<D, P>[],
+		edit?: ChangeEdit<D, P>,
+	): Change<D, P>[] {
+		const schedule: Change<D, P>[] = [];
+		const dated: Change<D, P>[] = [];
+		for (const row of records)
+			(row.rule === undefined ? dated : schedule).push(row);
+		const replacement = edit?.rule !== undefined;
+		let terms: ChangeEdit<D, P> = replacement ? edit : {};
+		// Removing a dated override reveals the value underneath it. Only
+		// remove a schedule field when the dated row does not supply it.
+		if (
+			!replacement &&
+			schedule.length &&
+			(edit?.patch === null || edit?.unset?.length)
+		) {
+			const keys = new Set(dated.flatMap((row) => patchKeys(row.patch)));
+			if (edit.patch === null && !keys.size) terms = { patch: null };
+			else if (edit.unset)
+				terms = { unset: edit.unset.filter((key) => !keys.has(key)) };
+		}
+		const plan =
+			schedule.length || replacement
+				? mergeChange(dateOf(day), schedule, terms)
+				: null;
+		const row =
+			dated.length || (edit && !replacement)
+				? mergeChange(dateOf(day), dated, replacement ? {} : (edit ?? {}))
+				: null;
+		return [
+			plan,
+			row && replacement ? remainingDatedChange(row, edit) : row,
+		].filter((c) => c !== null);
+	}
+
+	/** A copy of `series` with a change merged into what is stored for its date and kind. */
 	function writeChange<P>(
 		series: Series<D, P>,
 		from: D,
@@ -1450,9 +1639,14 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 		if (day < toDay(series.start, "start"))
 			throw new PayruleError("from is before the series start");
 		const { same, others } = split(series.changes, (c) => c.from, day);
-		const next = mergeChange(copy(from), same, change);
-		if (next) others.push(next);
-		return { ...series, changes: byDay(others, (c) => c.from) };
+		others.push(...changesOn(day, same, change));
+		return {
+			...series,
+			changes: others.sort(
+				(a, b) =>
+					toDay(a.from, "from") - toDay(b.from, "from") || changeOrder(a, b),
+			),
+		};
 	}
 
 	/** A date of the caller's as one of the engine's own, so a mutable one isn't shared. */

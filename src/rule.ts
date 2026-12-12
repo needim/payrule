@@ -334,7 +334,10 @@ export function compileRule(
 		}
 		let byWeekday: Set<EpochDay> | null = null;
 		if (weekdays) {
-			if (weekdayScope) {
+			// Intersect a month day with the whole year's weekdays. A forward
+			// spill still belongs to the year, even after it leaves this month.
+			if (weekdayScope && byDay) byWeekday = weekdayScope;
+			else if (weekdayScope) {
 				byWeekday = new Set();
 				for (const d of weekdayScope)
 					if (d >= first && d <= last) byWeekday.add(d);
@@ -345,7 +348,7 @@ export function compileRule(
 		}
 		let result: EpochDay[];
 		if (byDay && byWeekday && weekdays) {
-			// A day `skip: "forward"` pushed into the next month is kept by its weekday alone.
+			// A month-scoped position cannot match outside its own month.
 			result = [...byDay].filter(
 				(d) =>
 					byWeekday.has(d) ||

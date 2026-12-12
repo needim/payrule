@@ -95,10 +95,33 @@ function* dates(
 	anchor: Day,
 	stop: Day,
 	open: (day: Day) => boolean,
-) {
+): Generator<Day> {
 	const step = rule.interval ?? 1;
+	// Resolve the month day first, then count weekdays from the ends of the civil year.
+	if (
+		rule.freq === "yearly" &&
+		!rule.byMonth &&
+		rule.byMonthDay &&
+		rule.byWeekday &&
+		!rule.bySetPos &&
+		!rule.byDayType
+	) {
+		const { byWeekday, ...monthDays } = rule;
+		for (const d of dates(monthDays, anchor, stop, open)) {
+			const code = codes[d.dayOfWeek - 1];
+			const nth = Math.ceil(d.dayOfYear / 7);
+			const back = Math.ceil((d.daysInYear - d.dayOfYear + 1) / 7);
+			if (
+				byWeekday.some(
+					(w) => w === code || w === `${nth}${code}` || w === `-${back}${code}`,
+				)
+			)
+				yield d;
+		}
+		return;
+	}
 	// Fail explicitly on new selector combinations until the reference can
-	// compute them independently. The fixtures currently use one at a time.
+	// compute them independently.
 	if (
 		(rule.byDayType && rule.byDayType !== "businessDay") ||
 		[rule.byDayType, rule.byMonthDay, rule.byWeekday].filter(Boolean).length >
@@ -183,9 +206,12 @@ export function referenceLines(entry: CorpusCase): string[] {
 	const edits = new Map(series.exceptions?.map((e) => [e.date, e]));
 	if (edits.size !== (series.exceptions?.length ?? 0))
 		throw new Error("Merge duplicate exception records in the reference first");
-	const changes = [...(series.changes ?? [])].sort((a, b) =>
-		compare(a.from, b.from),
-	);
+	const stored = series.changes ?? [];
+	// Apply a day's schedule first, then its independent prices and policies.
+	const changes = [
+		...stored.filter((c) => c.rule !== undefined),
+		...stored.filter((c) => c.rule === undefined),
+	].sort((a, b) => compare(a.from, b.from));
 	// Include every exception and every possible backward roll or shift.
 	const shiftBack = Math.max(0, ...changes.map((c) => -(c.shift ?? 0)));
 	const end = PlainDate.from(hi).add({

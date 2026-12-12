@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vite-plus/test";
+import { yearAheadEnd } from "../src/dates.ts";
+import { formatters } from "../src/i18n.ts";
 import {
+	calendarFile,
 	cancelOccurrence,
 	restoreOccurrence,
 	changeAmount,
@@ -11,7 +14,9 @@ import {
 	monthRows,
 	moveOccurrence,
 	overdueBefore,
+	previewUpdate,
 	rowOf,
+	scheduleOf,
 	updateEntry,
 } from "../src/model.ts";
 
@@ -115,6 +120,295 @@ describe("installment history", () => {
 		plan: { repeat: "weekly", count: 3, roll: "none" },
 	};
 	const dates = [start, "2026-02-01", "2026-03-01"];
+	it("keeps the form's price on an earlier first payment and the raise on its own date", () => {
+		const from = "2026-06-15";
+		const today = "2026-06-01";
+		const monthly = createEntry("course", {
+			...draft,
+			start: "2026-01-15",
+			plan: { repeat: "monthly", count: 12, roll: "none" },
+		});
+		const raised = changeAmount(engine, monthly, from, 200, "following");
+		const form = draftOf(engine, raised, today);
+		expect(form.amount).toBe(200);
+		const saved = updateEntry(
+			engine,
+			raised,
+			{ ...form, plan: { ...form.plan, repeat: "firstBusinessDay" } },
+			today,
+		);
+		expect(saved.series.changes).toContainEqual({
+			from,
+			patch: { amount: 200 },
+		});
+		for (const [month, amount, dueDate] of [
+			["2026-05", 100, "2026-05-15"],
+			["2026-06", 200, today],
+			["2026-07", 200, "2026-07-01"],
+		] as const)
+			expect(monthRows(engine, [saved], month, today)).toMatchObject([
+				{ amount, occurrence: { dueDate } },
+			]);
+	});
+
+	it("keeps a one-off price on the early payment alone", () => {
+		const today = "2026-06-01";
+		const monthly = createEntry("course", {
+			...draft,
+			start: "2026-01-15",
+			plan: { repeat: "monthly", count: 12, roll: "none" },
+		});
+		const special = changeAmount(engine, monthly, "2026-06-15", 350, "one");
+		const form = draftOf(engine, special, today);
+		const saved = updateEntry(
+			engine,
+			special,
+			{ ...form, plan: { ...form.plan, repeat: "firstBusinessDay" } },
+			today,
+		);
+		expect(rowOf(engine, saved, today, today)).toMatchObject({
+			amount: 350,
+			ownAmount: true,
+		});
+		expect(rowOf(engine, saved, "2026-07-01", today)).toMatchObject({
+			amount: 100,
+			ownAmount: false,
+		});
+	});
+
+	it("describes the whole loan after the third payment moves to a new day", () => {
+		const initial = createEntry("loan", {
+			...draft,
+			plan: { ...draft.plan, count: 12 },
+		});
+		const entry = markPaid(engine, initial, start, true);
+		const saved = updateEntry(
+			engine,
+			entry,
+			{ ...draft, plan: { ...entry.plan, repeat: "monthly" } },
+			"2026-01-12",
+		);
+		const current = scheduleOf(saved, "2026-02-15");
+		expect(saved.series.changes?.[0]?.rule?.count).toBe(10);
+		expect(formatters("tr").sentence(current.rule, current.start)).toBe(
+			"Her ayın 15. günü, 12 kez",
+		);
+	});
+
+	it("keeps a dated increase separate from the terms of the last two installments", () => {
+		const initial = createEntry("course", {
+			...draft,
+			plan: { ...draft.plan, count: 2 },
+		});
+		const third = "2026-01-15";
+		const course = changeAmount(
+			engine,
+			{
+				...initial,
+				series: engine.editFollowing(initial.series, third, {
+					rule: { freq: "weekly", count: 2 },
+					payment: { grace: 3 },
+				}),
+			},
+			third,
+			200,
+			"following",
+		);
+		const saved = updateEntry(
+			engine,
+			course,
+			{
+				...draftOf(engine, course, start),
+				plan: { ...course.plan, repeat: "monthly" },
+			},
+			start,
+		);
+		const february = monthRows(engine, [saved], "2026-02", start);
+		expect(
+			february.map((row) => [
+				row.occurrence.date,
+				row.occurrence.dueDate,
+				row.amount,
+			]),
+		).toEqual([
+			["2026-02-01", "2026-02-01", 200],
+			["2026-02-05", "2026-02-08", 200],
+			["2026-02-12", "2026-02-15", 200],
+		]);
+	});
+
+	it("previews the amount saved with a new rule at the very start", () => {
+		const original = createEntry("course", {
+			...draft,
+			plan: { ...draft.plan, count: 1 },
+		});
+		const touched = markPaid(engine, original, start, true);
+		const replacement: Draft = {
+			...draft,
+			amount: 150,
+			plan: { ...original.plan, repeat: "monthly" },
+		};
+		expect(previewUpdate(engine, touched, replacement, start)).toEqual({
+			changed: 1,
+			added: 0,
+			removed: 0,
+		});
+		const updated = updateEntry(engine, touched, replacement, start);
+		expect(rowOf(engine, updated, start, start)?.amount).toBe(150);
+	});
+
+	it("replaces an existing price when the form explicitly changes both price and repeat", () => {
+		const original = changeAmount(
+			engine,
+			createEntry("course", draft),
+			start,
+			120,
+			"following",
+		);
+		const saved = updateEntry(
+			engine,
+			original,
+			{
+				...draft,
+				amount: 150,
+				plan: { ...draft.plan, repeat: "monthly" },
+			},
+			start,
+		);
+		expect(rowOf(engine, saved, start, start)?.amount).toBe(150);
+		expect(rowOf(engine, saved, "2026-02-01", start)?.amount).toBe(150);
+	});
+
+	it("replaces a dated roll when requested and keeps the independent price", () => {
+		const first = "2026-02-01";
+		const original = createEntry("course", { ...draft, start: first });
+		const entry = {
+			...original,
+			plan: { ...original.plan, roll: "preceding" as const },
+			series: engine.editFollowing(original.series, first, {
+				patch: { amount: 120 },
+				payment: { roll: "preceding" },
+			}),
+		};
+		const saved = updateEntry(
+			engine,
+			entry,
+			{
+				...draftOf(engine, entry, first),
+				plan: { ...draft.plan, repeat: "monthly", roll: "following" },
+			},
+			first,
+		);
+		expect(saved.series.changes?.at(-1)).toEqual({
+			from: first,
+			patch: { amount: 120 },
+		});
+		expect(monthRows(engine, [saved], "2026-02", first)).toMatchObject([
+			{ amount: 120, occurrence: { date: first, dueDate: "2026-02-02" } },
+		]);
+	});
+
+	it("previews and saves a change on a date shared with an earlier moved payment", () => {
+		const today = "2026-02-10";
+		const initial = createEntry("plan", {
+			...draft,
+			start: "2026-01-15",
+			plan: { ...draft.plan, repeat: "monthly" },
+		});
+		let entry = moveOccurrence(engine, initial, "2026-01-15", "2026-02-15");
+		entry = markPaid(engine, entry, "2026-02-15", true);
+		entry = changeAmount(engine, entry, "2026-02-15", 130, "one");
+		const next: Draft = {
+			...draftOf(engine, entry, today),
+			amount: 150,
+			plan: { ...draft.plan, repeat: "monthEnd", roll: "following" },
+		};
+		expect(previewUpdate(engine, entry, next, today)).toEqual({
+			changed: 2,
+			added: 0,
+			removed: 0,
+		});
+		const saved = updateEntry(engine, entry, next, today);
+		const rows = engine
+			.compile(saved.series)
+			.between("2026-02-01", "2026-03-31");
+		expect(
+			rows.map((o) => [o.originalDate, o.date, o.dueDate, o.patch]),
+		).toEqual([
+			["2026-01-15", "2026-02-15", "2026-02-15", undefined],
+			["2026-02-28", "2026-02-28", "2026-03-02", { paid: true, amount: 150 }],
+			["2026-03-31", "2026-03-31", "2026-03-31", { amount: 150 }],
+		]);
+		expect(
+			monthRows(engine, [saved], "2026-03", today).map((r) => r.amount),
+		).toEqual([150, 150]);
+	});
+
+	it("describes the schedule in effect on each original date", () => {
+		const today = "2026-01-05";
+		const weekly: Draft = { ...draft, plan: { ...draft.plan, count: null } };
+		const paid = markPaid(engine, createEntry("plan", weekly), start, true);
+		const saved = updateEntry(
+			engine,
+			paid,
+			{
+				...weekly,
+				plan: { ...weekly.plan, repeat: "monthly" },
+			},
+			today,
+		);
+		const raised = changeAmount(engine, saved, "2026-02-08", 200, "following");
+		const caption = (day: string) => {
+			const { rule, start } = scheduleOf(raised, day);
+			return formatters("tr").sentence(rule, start);
+		};
+		expect(caption(start)).toBe("Her hafta perşembe günü");
+		expect(caption("2026-01-08")).toBe("Her ayın 8. günü");
+		expect(caption("2026-03-08")).toBe("Her ayın 8. günü");
+	});
+
+	it("moves many histories together and folds duplicate rows only at their new date", () => {
+		const original = createEntry("plan", draft);
+		const entry = {
+			...original,
+			series: {
+				...original.series,
+				exceptions: [
+					{ date: "2026-01-15", patch: { paid: true } },
+					{ date: "2026-01-08", patch: { amount: 150 } },
+					{ date: "2026-01-15", patch: { amount: 200 }, moveTo: "2026-03-02" },
+				],
+			},
+		};
+		let moves = 0;
+		const tracked: typeof engine = {
+			...engine,
+			moveException(series, from, to, options) {
+				moves++;
+				return engine.moveException(series, from, to, options);
+			},
+		};
+		const saved = updateEntry(
+			tracked,
+			entry,
+			{ ...draft, plan: { ...draft.plan, repeat: "monthly" } },
+			start,
+		);
+		expect(saved.series.exceptions).toEqual([
+			{ date: "2026-02-01", patch: { amount: 150 } },
+			{
+				date: "2026-03-01",
+				patch: { paid: true, amount: 200 },
+				moveTo: "2026-03-02",
+			},
+		]);
+		expect(moves).toBe(0);
+		expect(entry.series.exceptions.map((e) => e.date)).toEqual([
+			"2026-01-15",
+			"2026-01-08",
+			"2026-01-15",
+		]);
+	});
 	it("moves each installment's edits to its own monthly payment", () => {
 		let e = createEntry("plan", draft);
 		e = changeAmount(engine, e, "2026-01-08", 160, "one");
@@ -203,5 +497,38 @@ describe("installment history", () => {
 			status: "paid",
 			occurrence: { date: "2026-01-07", cancelled: false },
 		});
+	});
+});
+
+describe("a twelve-month window", () => {
+	it.each([
+		["2026-02-02", "2027-02-01"],
+		["2023-03-01", "2024-02-29"],
+		["2024-02-29", "2025-02-28"],
+	])("includes today and stops before the anniversary of %s", (today, end) => {
+		expect(yearAheadEnd(today)).toBe(end);
+	});
+
+	it("counts twelve monthly payments in the preview and calendar", () => {
+		const today = "2026-02-02";
+		const draft: Draft = {
+			...expense,
+			start: "2026-01-02",
+			plan: { ...expense.plan, repeat: "monthly" },
+		};
+		const entry = markPaid(
+			engine,
+			createEntry("rent", draft),
+			draft.start,
+			true,
+		);
+		expect(
+			previewUpdate(engine, entry, { ...draft, amount: 400 }, today).changed,
+		).toBe(12);
+		const calendar = calendarFile(engine, [entry], today, String);
+		expect(calendar.match(/BEGIN:VEVENT/g)).toHaveLength(12);
+		expect(calendar).toContain("DTSTART;VALUE=DATE:20260202");
+		expect(calendar).toContain("DTSTART;VALUE=DATE:20270102");
+		expect(calendar).not.toContain("DTSTART;VALUE=DATE:20270202");
 	});
 });

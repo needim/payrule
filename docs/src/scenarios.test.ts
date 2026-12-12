@@ -1,9 +1,32 @@
 import { assert, expect, it } from "vite-plus/test";
 import * as payrule from "../../src";
 import { cases, corpusLines } from "../../scripts/release/corpus";
-import { SCENARIOS } from "./scenarios";
+import { SCENARIOS, scenarioFromHash } from "./scenarios";
 import { replay } from "./story";
 import { TR_HOLIDAYS } from "./support";
+
+it("opens the course story from the editing guide without changing the default sample", () => {
+	expect(scenarioFromHash("#sample")).toBe(SCENARIOS[0]);
+	expect(scenarioFromHash("#sample=unknown")).toBeUndefined();
+	expect(scenarioFromHash("#z=shared")).toBeUndefined();
+	const scenario = scenarioFromHash("#sample=course-fees");
+	assert.isDefined(scenario);
+	const engine = payrule.createEngine();
+	const steps = replay(scenario.build(engine), engine);
+	const dates = steps.map(({ state }) =>
+		engine
+			.compile(state.series)
+			.between("2026-01-01", "2026-02-28")
+			.map((o) => [o.date, o.dueDate, o.patch?.amount ?? state.data.amount]),
+	);
+	expect(dates.map((rows) => rows[2])).toEqual([
+		["2026-01-15", "2026-01-15", 100],
+		["2026-01-15", "2026-01-18", 100],
+		["2026-01-15", "2026-01-18", 200],
+		["2026-02-05", "2026-02-08", 200],
+	]);
+	expect(dates[3][1]).toEqual(["2026-02-01", "2026-02-01", 200]);
+});
 
 it("links each playground story to exactly one release case", () => {
 	const ids = SCENARIOS.map((s) => s.id).sort();

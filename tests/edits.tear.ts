@@ -42,8 +42,10 @@ type Act =
 	| { op: "create"; rule: RuleSpec; grace: number }
 	| { op: "editOccurrence"; k: number; edit: Edit }
 	| { op: "editFollowing"; k: number; n: number; shift: number | null }
+	| { op: "anchor"; k: number; days: number }
+	| { op: "rule"; k: number; rule: RuleSpec; amount: number }
 	| { op: "endBefore"; k: number }
-	| { op: "rescheduleFrom"; k: number; rule: RuleSpec }
+	| { op: "rescheduleFrom"; k: number; rule: RuleSpec; amount: number | null }
 	| { op: "adopt" };
 
 const toRule = (r: RuleSpec): Rule => ({
@@ -222,6 +224,37 @@ const app: Host<App, Act, Reply, Snap> = host<App, Act, Reply, Snap>({
 						`editFollowing ${x}: ${d} amount ${JSON.stringify(o?.patch)}`,
 					);
 				}
+			} else if (act.op === "anchor" || act.op === "rule") {
+				const change =
+					act.op === "anchor"
+						? { start: addDays(x, act.days) }
+						: { rule: toRule(act.rule), patch: { amount: act.amount } };
+				after = engine.editFollowing(before, x, change);
+				const earlier = changedOriginals(before, after).filter((d) => d < x);
+				fact(
+					!earlier.length,
+					`${act.op} at ${x} changed earlier: ${earlier.join(",")}`,
+				);
+				const rows = after.changes?.filter((c) => c.from === x) ?? [];
+				if (act.op === "anchor") {
+					fact(
+						rows.some((c) => c.rule === undefined && c.start === change.start),
+						`missing anchor at ${x}`,
+					);
+				} else {
+					fact(
+						rows.some((c) => c.rule && c.patch?.["amount"] === act.amount),
+						`missing rule terms at ${x}`,
+					);
+					fact(
+						!rows.some(
+							(c) =>
+								c.rule === undefined &&
+								(c.start != null || c.patch?.["amount"] !== undefined),
+						),
+						`shadowed rule at ${x}`,
+					);
+				}
 			} else if (act.op === "endBefore") {
 				after = engine.endBefore(before, x);
 				const rest = originals(after).filter((d) => d >= x);
@@ -232,7 +265,36 @@ const app: Host<App, Act, Reply, Snap> = host<App, Act, Reply, Snap>({
 					`endBefore ${x} changed earlier: ${touched.join(",")}`,
 				);
 			} else {
-				after = engine.rescheduleFrom(before, x, toRule(act.rule));
+				const terms =
+					act.amount === null
+						? undefined
+						: {
+								patch: { amount: act.amount },
+								shift: 0,
+								payment: { grace: 2 },
+							};
+				after = engine.rescheduleFrom(before, x, toRule(act.rule), terms);
+				if (terms) {
+					const replacement = after.changes
+						?.filter((c) => c.rule && c.from <= x)
+						.at(-1);
+					fact(
+						replacement?.patch?.["amount"] === act.amount &&
+							replacement?.shift === 0 &&
+							replacement.payment?.grace === 2,
+						`missing replacement terms for ${x}`,
+					);
+					const overrides = after.changes?.some(
+						(c) =>
+							(c.from === x || c.from === replacement?.from) &&
+							c.rule === undefined &&
+							(c.start != null ||
+								c.shift != null ||
+								c.payment !== undefined ||
+								c.patch?.["amount"] !== undefined),
+					);
+					fact(!overrides, `shadowed replacement for ${x}`);
+				}
 				// It may start earlier in X's period (a new date before X), but what existed stays.
 				const touched = changedOriginals(before, after).filter(
 					(d) => d < x && list.includes(d),
@@ -373,10 +435,20 @@ const model: Test<Act, { created: boolean }, { app: typeof app }> = test<
 					shift: g.option(g.int(-3, 3)),
 				}),
 			),
+			generated("anchor", g.object({ op: "anchor", k, days: g.int(-28, 14) })),
+			generated(
+				"rule",
+				g.object({ op: "rule", k, rule: ruleGen, amount: g.int(1, 3) }),
+			),
 			generated("endBefore", g.object({ op: "endBefore", k })),
 			generated(
 				"rescheduleFrom",
-				g.object({ op: "rescheduleFrom", k, rule: ruleGen }),
+				g.object({
+					op: "rescheduleFrom",
+					k,
+					rule: ruleGen,
+					amount: g.option(g.int(1, 3)),
+				}),
 				2,
 			),
 			choice<Act>({ op: "adopt" }),

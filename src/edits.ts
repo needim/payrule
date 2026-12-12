@@ -1,3 +1,4 @@
+import { PayruleError } from "./errors";
 import { type Change, type Exception, mergePatch } from "./series";
 
 /**
@@ -64,11 +65,18 @@ function fold<T extends { patch?: unknown }>(
 	return merge(current, Object.fromEntries(set), nullIsValue);
 }
 
-const EXCEPTION_FIELDS = ["cancelled", "moveTo", "dueDate", "patch"];
+const EXCEPTION_FIELDS = ["moveTo", "dueDate", "patch"];
 const CHANGE_FIELDS = ["rule", "start", "shift", "payment", "patch"];
 /** Whether a record still says anything: columns of the app's own (an id) don't count. */
 const says = (record: object, fields: readonly string[]) =>
 	Object.keys(record).some((key) => fields.includes(key));
+
+/** The keys that mergePatch would actually write. */
+export function patchKeys(patch: unknown): string[] {
+	return Object.entries(patch ?? {})
+		.filter(([, value]) => value !== undefined)
+		.map(([key]) => key);
+}
 
 /** Takes the `unset` fields out of the patch, and the patch out when nothing is left in it. */
 function tidy<T extends { patch?: unknown }>(
@@ -106,14 +114,19 @@ export function mergeException<D = string, P = Record<string, unknown>>(
 	);
 	const next = tidy(merge(folded, edit), edit.unset);
 	next.date = date;
-	if (!next.cancelled) delete next.cancelled;
-	return says(next, EXCEPTION_FIELDS) ? next : null;
+	// Restoring a payment clears the flag. A stored false on a retained row
+	// still overrides a cancellation carried onto this date by moveException.
+	if (edit.cancelled === false) delete next.cancelled;
+	return next.cancelled || says(next, EXCEPTION_FIELDS) ? next : null;
 }
 
 /**
- * One "this and following" change with an edit merged in: the record to store for that
- * `from`, or `null` when nothing is left and the stored one should be deleted. `stored` is
- * what is there now: nothing, one change, or several for the same date (folded in order).
+ * Edit one stored change. The storage key is the date and whether the change sets
+ * a rule (`rule: null` counts). Pass only rows for that key, in stored order.
+ * An edit that sets fields must target the same kind. An empty edit folds
+ * stored rows. Removing patch fields works on either kind.
+ * Returns `null` when the row should be deleted. Use `engine.editFollowing` to
+ * edit a series that may have both kinds of change on a day.
  *
  * @example
  * ```ts
@@ -126,6 +139,7 @@ export function mergeChange<D = string, P = Record<string, unknown>>(
 	stored: Change<D, P> | readonly Change<D, P>[] | null | undefined,
 	change: ChangeEdit<D, P>,
 ): Change<D, P> | null {
+	const records = list(stored);
 	const VALUES = ["rule", "payment"]; // null is a pause, and no policy
 	// A new rule without a start of its own is anchored on `from` again.
 	const anchored = <T extends object>(current: Change<D, P>, record: T) =>
@@ -134,12 +148,39 @@ export function mergeChange<D = string, P = Record<string, unknown>>(
 		(record as { start?: unknown }).start == null
 			? merge(current, { start: null })
 			: current;
-	const before = list(stored).reduce(
-		(current, record) => fold(anchored(current, record), record, VALUES),
-		{ from } as Change<D, P>,
-	);
+	const setsFields = (row: ChangeEdit<D, P>) =>
+		row.start != null ||
+		row.shift != null ||
+		row.payment !== undefined ||
+		patchKeys(row.patch).length > 0;
+	let schedule = change.rule !== undefined;
+	let dated = !schedule && setsFields(change);
+	let before: Change<D, P> = { from };
+	for (const record of records) {
+		if (record.rule !== undefined) schedule = true;
+		else if (setsFields(record)) dated = true;
+		if (schedule && dated)
+			throw new PayruleError(
+				"Pass schedule and dated changes to mergeChange separately",
+			);
+		before = fold(anchored(before, record), record, VALUES);
+	}
 	const folded = merge(anchored(before, change), change, VALUES);
 	const next = tidy(folded, change.unset);
 	next.from = from;
+	return says(next, CHANGE_FIELDS) ? next : null;
+}
+
+/** A replacement rule owns its anchor and the terms the caller explicitly set.
+ * Leave all other fields on the independent dated row. */
+export function remainingDatedChange<D, P>(
+	row: Change<D, P>,
+	edit?: Omit<ChangeEdit<D, P>, "rule" | "start">,
+): Change<D, P> | null {
+	const remaining = { ...row };
+	delete remaining.start;
+	if (edit?.shift !== undefined) delete remaining.shift;
+	if (edit?.payment !== undefined) delete remaining.payment;
+	const next = tidy(remaining, patchKeys(edit?.patch));
 	return says(next, CHANGE_FIELDS) ? next : null;
 }

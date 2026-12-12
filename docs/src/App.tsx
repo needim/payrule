@@ -57,7 +57,12 @@ import {
 import { type Derivation, derive } from "./explain";
 import { Mark } from "./site/Chrome";
 import { exportCode, exportICS, exportInput, exportTest } from "./export";
-import { SCENARIO_GROUPS, SCENARIOS, scenarioById } from "./scenarios";
+import {
+	SCENARIO_GROUPS,
+	SCENARIOS,
+	scenarioById,
+	scenarioFromHash,
+} from "./scenarios";
 import { decodeShared, encodeShared, isSharedLink } from "./share";
 import {
 	CashFlow,
@@ -444,15 +449,15 @@ export function App() {
 		setLimit(18);
 	};
 
-	// Opening the page with #sample plays the sample story.
+	// #sample opens the first story. Documentation can link to a specific one by id.
 	// biome-ignore lint/correctness/useExhaustiveDependencies: run once on load
 	useEffect(() => {
 		// The sample is where history starts, not a change to undo; setting it (rather than
 		// committing it) also stays correct when StrictMode runs this effect twice.
-		if (opening !== "#sample") return;
-		const list = SCENARIOS[0]?.build(engine) ?? [firstStep];
+		const scenario = scenarioFromHash(opening);
+		if (!scenario) return;
 		setHistory({
-			now: newStory(list),
+			now: newStory(scenario.build(engine)),
 			past: [],
 			future: [],
 		});
@@ -1570,14 +1575,13 @@ function OccurrenceTable({
 								)}
 								{row.changeStarts.map(({ change, index, empty }) => (
 									<tr
-										key={change.from}
+										key={`${change.from}-${change.rule === undefined ? "date" : "schedule"}`}
 										className={`divider seg${segmentTone(index)}${empty ? " no-rows" : ""}`}
 									>
 										<td colSpan={5}>
 											<div className="divider-body">
-												{/* A change that gives no rows (a pause) is named by its date. */}
 												<span className="from">
-													{empty
+													{empty || change.rule === undefined
 														? `From ${formatDate(change.from)}`
 														: `From ${formatIndex(row.n, width)}`}
 												</span>
@@ -1826,7 +1830,7 @@ function changeSummary(
 	let shift = 0;
 	let patch: Record<string, unknown> = {};
 	for (const c of changes) {
-		if (c === change || c.from >= change.from) break;
+		if (c === change || c.from > change.from) break;
 		if (c.rule !== undefined) {
 			rule = c.rule ?? null;
 			start = c.start ?? c.from;
@@ -1857,6 +1861,8 @@ function changeSummary(
 					now={SKIP_TEXT[now.skip ?? "backward"] ?? ""}
 				/>,
 			);
+		else if (now.count != null)
+			parts.push(<Was key="rule" label="" now={ruleLabel(nowStart, now)} />);
 	}
 	if (change.payment !== undefined) {
 		const was = payment ?? {};

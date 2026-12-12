@@ -254,6 +254,7 @@ describe("editFollowing", () => {
 			},
 		]);
 		series = engine.editFollowing(series, "2026-03-15", {
+			rule: null,
 			patch: null,
 			shift: null,
 		});
@@ -625,7 +626,8 @@ describe("rescheduleFrom", () => {
 			freq: "monthly",
 		});
 		expect(repeating.changes).toEqual([
-			{ from: "2026-03-10", patch: { amount: 5 }, rule: { freq: "monthly" } },
+			{ from: "2026-03-10", rule: { freq: "monthly" } },
+			{ from: "2026-03-10", patch: { amount: 5 } },
 		]);
 		expect(dates(repeating, "2026-03-01", "2026-05-31")).toEqual([
 			"2026-03-10",

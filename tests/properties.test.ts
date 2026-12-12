@@ -250,6 +250,101 @@ describe("properties", { timeout: 30_000 }, () => {
 	});
 });
 
+it("matches a full walk in narrow windows across many shift and policy changes", () => {
+	const segment = fc.record({
+		index: fc.integer({ min: 0, max: 89 }),
+		shift: fc.integer({ min: -45, max: 45 }),
+		payment: fc.record({
+			grace: fc.integer({ min: 0, max: 30 }),
+			graceUnit: fc.constantFrom("days", "businessDays"),
+			roll: fc.constantFrom(
+				"following",
+				"preceding",
+				"modifiedFollowing",
+				"modifiedPreceding",
+			),
+		}),
+	});
+	fc.assert(
+		fc.property(
+			fc.uniqueArray(segment, {
+				minLength: 8,
+				maxLength: 32,
+				selector: (c) => c.index,
+			}),
+			fc.constantFrom("daily" as const, "weekly" as const),
+			fc.integer({ min: 12, max: 76 }),
+			fc.integer({ min: 0, max: 4 }),
+			(changes, freq, at, width) => {
+				const plan: Series = { start: "2023-12-15", rule: { freq, count: 90 } };
+				const days = Array.from(engine.compile(plan).originals());
+				const day = (i: number) => {
+					const date = days[i];
+					expect.assert(date);
+					return date;
+				};
+				const from = day(at);
+				const to = toIso(toDay(from) + width);
+				// Originals on both sides of the window tie with a cancelled
+				// payment inside it, even when queried by due date.
+				const input: Series = {
+					...plan,
+					changes: changes.map(({ index, ...change }) => ({
+						from: day(index),
+						...change,
+					})),
+					exceptions: [
+						{ date: day(0), moveTo: from, dueDate: from },
+						{ date: from, moveTo: from, dueDate: from, cancelled: true },
+						{ date: day(89), moveTo: from, dueDate: from },
+						{ date: day(at + 1), dueDate: to },
+					],
+				};
+				const walked = naive(input, day(89));
+				for (const by of ["date", "dueDate"] as const) {
+					const ordered = [...walked].sort(
+						(a, b) =>
+							a[by].localeCompare(b[by]) ||
+							a.originalDate.localeCompare(b.originalDate),
+					);
+					const active = ordered.filter((o) => !o.cancelled);
+					const upcoming = active.filter((o) => o[by] >= from);
+					const make = () =>
+						createEngine({ calendars: { default: { holidays } } }).compile(
+							input,
+						);
+					const reused = make();
+					reused.between(day(70), day(89), {
+						by: "dueDate",
+						includeCancelled: true,
+					});
+					reused.previous(day(10));
+					for (const compiled of [make(), reused]) {
+						for (const includeCancelled of [false, true, false]) {
+							const expected = (includeCancelled ? ordered : active).filter(
+								(o) => o[by] >= from && o[by] <= to,
+							);
+							expect(
+								compiled.between(from, to, { by, includeCancelled }),
+							).toEqual(expected);
+						}
+						expect(compiled.next(from, { by, inclusive: true })).toEqual(
+							upcoming[0],
+						);
+						expect(compiled.previous(to, { by, inclusive: true })).toEqual(
+							active.filter((o) => o[by] <= to).at(-1),
+						);
+						expect(compiled.upcoming(from, 5, { by })).toEqual(
+							upcoming.slice(0, 5),
+						);
+					}
+				}
+			},
+		),
+		{ numRuns: 250 },
+	);
+}, 30_000);
+
 it("holiday ranges match walking originals on fresh and previously queried calendars", () => {
 	fc.assert(
 		fc.property(
@@ -283,18 +378,26 @@ it("holiday ranges match walking originals on fresh and previously queried calen
 						},
 					});
 				const to = toIso(toDay(from) + 45);
-				const s: Series = {
+				const plan: Series = {
 					...input,
 					until: "2028-12-31",
 					rule: { ...input.rule, byDayType: "businessDay", skip: "forward" },
+				};
+				const days = Array.from(make().compile(plan).originals());
+				const [first, second, third] = days;
+				fc.pre(
+					first !== undefined && second !== undefined && third !== undefined,
+				);
+				const s: Series = {
+					...plan,
 					changes: [
-						{ from: input.start, shift: 4 },
-						{ from: "2025-06-01", shift: -10 },
+						{ from: first, shift: 4 },
+						{ from: second, shift: -10 },
 					],
 					exceptions: [
-						{ date: input.start, dueDate: from },
-						{ date: from, moveTo: to },
-						{ date: to, cancelled: true },
+						{ date: first, dueDate: from },
+						{ date: second, moveTo: to },
+						{ date: third, cancelled: true },
 					],
 				};
 				const key = byDue ? "dueDate" : "date";

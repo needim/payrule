@@ -18,6 +18,14 @@ export function addDays(date: string, days: number): string {
 	return toISO(d);
 }
 
+// The range includes both ends. February 29 runs through February 28 next year.
+export function yearAheadEnd(today: string): string {
+	const end = utc(today);
+	end.setUTCFullYear(end.getUTCFullYear() + 1);
+	end.setUTCDate(end.getUTCDate() - 1);
+	return toISO(end);
+}
+
 export const dayDiff = (from: string, to: string): number =>
 	Math.round((utc(to).getTime() - utc(from).getTime()) / 86_400_000);
 
