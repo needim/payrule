@@ -139,7 +139,7 @@ const en = {
 	positive: "The amount must be above zero.",
 	reminders: "Reminders",
 	remindersHint:
-		"A payment shows up under Coming up from its reminder until it is paid. Business days skip weekends and, when they are on, holidays.",
+		"Coming up shows unpaid payments from the reminder date through the due date. Business days skip weekends and, when enabled, public holidays.",
 	remindMe: "Remind me",
 	remindOff: "Off",
 	remindOnDay: "On the due date",
@@ -163,10 +163,20 @@ const en = {
 	deferAdded: "Added payment",
 	confirmDefer: "Move it to the end",
 	deferred: "Moved to the end",
+	replacementDue: "Replacement due",
 	deferredNote:
-		"This payment was put off to the end, so it can't be restored on its own: that would leave the plan one payment longer. Undo takes the whole change back.",
-	newer:
-		"The data saved in this browser is from a newer Mini Wageso, so this is the sample household. Your first edit here replaces that data.",
+		"This installment already has a payment on another date. Restoring it here would count it twice.",
+	scheduleConflict:
+		"This schedule would lose a payment or overwrite an edit. Choose a different schedule.",
+	calendarConflict:
+		"The holiday setting stayed the same because changing it would alter the payment count or overwrite an edit.",
+	calendarRestored:
+		"Undo also restored the holiday setting to keep all payments and edits.",
+	newer: "Your saved data needs a newer Mini Wageso.",
+	unreadable: "Mini Wageso could not read your saved data.",
+	temporary: "This is the sample household. Changes disappear when you reload.",
+	sampleSaved: "Sample updated",
+	sampleTitle: "Sample data",
 };
 
 type Strings = typeof en;
@@ -303,7 +313,7 @@ const tr: Strings = {
 	positive: "Tutar sıfırdan büyük olmalı.",
 	reminders: "Hatırlatmalar",
 	remindersHint:
-		"Bir ödeme hatırlatma gününden ödenene kadar Yaklaşanlar'da görünür. İş günleri hafta sonlarını ve açıksa tatilleri atlar.",
+		"Ödeme, hatırlatma gününden vade gününün sonuna kadar Yaklaşanlar’da görünür. Ödediğinde listeden çıkar. Hafta sonları ve ayar açıksa resmî tatiller iş günü sayılmaz.",
 	remindMe: "Hatırlat",
 	remindOff: "Kapalı",
 	remindOnDay: "Vade günü",
@@ -327,10 +337,21 @@ const tr: Strings = {
 	deferAdded: "Eklenen ödeme",
 	confirmDefer: "Sona ertele",
 	deferred: "Sona ertelendi",
+	replacementDue: "Yeni vade",
 	deferredNote:
-		"Bu ödeme sona ertelendi, bu yüzden tek başına geri alınamaz: plan bir ödeme uzamış olurdu. Geri Al değişikliğin tamamını geri alır.",
+		"Bu taksit başka bir tarihte kayıtlı. Burada geri getirirsen iki kez sayılır.",
+	scheduleConflict:
+		"Bu plan bir ödemenin kaybolmasına veya bir düzenlemenin silinmesine yol açıyor. Farklı bir plan seç.",
+	calendarConflict:
+		"Ödemeleri ve düzenlemelerini korumak için tatil ayarı değiştirilmedi.",
+	calendarRestored:
+		"Ödemelerin ve düzenlemelerin korunması için tatil ayarı da geri alındı.",
 	newer:
-		"Bu tarayıcıda kayıtlı veri daha yeni bir Mini Wageso'dan, bu yüzden örnek hane gösteriliyor. Burada yapacağın ilk düzenleme o verinin yerine geçer.",
+		"Kayıtlarını açmak için Mini Wageso’nun daha yeni bir sürümü gerekiyor.",
+	unreadable: "Mini Wageso kayıtlarını okuyamadı.",
+	temporary: "Örnek hanede yaptığın değişiklikler sayfa yenilenince silinir.",
+	sampleSaved: "Örnek hane güncellendi",
+	sampleTitle: "Örnek veriler",
 };
 
 export const STRINGS: Record<Lang, Strings> = { en, tr };
@@ -426,8 +447,16 @@ export interface Formatters {
 	sentence: (rule: Rule | null, start: string) => string;
 }
 
-export function formatters(lang: Lang): Formatters {
-	const t = STRINGS[lang];
+export function formatters(lang: Lang, temporary = false): Formatters {
+	const text = STRINGS[lang];
+	const t = temporary
+		? {
+				...text,
+				saved: text.sampleSaved,
+				storedHere: text.temporary,
+				dataTitle: text.sampleTitle,
+			}
+		: text;
 	const currency = new Intl.NumberFormat(locale(lang), {
 		style: "currency",
 		currency: "TRY",

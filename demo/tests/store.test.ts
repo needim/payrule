@@ -1,5 +1,11 @@
 import { expect, it, vi } from "vite-plus/test";
-import { DEFAULT_REMINDER, initialState, reduce, save } from "../src/store.ts";
+import {
+	DEFAULT_REMINDER,
+	initialState,
+	load,
+	reduce,
+	save,
+} from "../src/store.ts";
 import { createEntry } from "../src/model.ts";
 
 const today = "2026-02-28";
@@ -59,7 +65,7 @@ it.each([
 	},
 );
 
-it("keeps an unreadable stored ledger intact on initial render and settings changes", () => {
+it("keeps an unreadable ledger intact even after editing or clearing the sample", () => {
 	const setItem = vi.fn();
 	vi.stubGlobal("localStorage", { setItem });
 	try {
@@ -69,10 +75,39 @@ it("keeps an unreadable stored ledger intact on initial render and settings chan
 		expect(setItem).not.toHaveBeenCalled();
 		const edited = reduce(fallback, { type: "replace", entries: [bill] });
 		save(edited);
+		save(reduce(edited, { type: "remove", id: bill.id }));
+		save(reduce(edited, { type: "replace", entries: [] }));
+		expect(setItem).not.toHaveBeenCalled();
+		// An empty browser still stores edits as usual.
+		save(
+			reduce(initialState(null, today, "tr"), {
+				type: "replace",
+				entries: [bill],
+			}),
+		);
 		expect(setItem).toHaveBeenCalledTimes(1);
 		expect(
 			initialState(setItem.mock.calls[0]?.[1], today, "tr").entries,
 		).toEqual([bill]);
+	} finally {
+		vi.unstubAllGlobals();
+	}
+});
+
+it("does not write a sample over storage when reading it failed", () => {
+	const setItem = vi.fn();
+	vi.stubGlobal("navigator", { language: "en" });
+	vi.stubGlobal("localStorage", {
+		getItem() {
+			throw new Error("blocked");
+		},
+		setItem,
+	});
+	try {
+		const state = load(today);
+		save(state);
+		save(reduce(state, { type: "put", entry: bill }));
+		expect(setItem).not.toHaveBeenCalled();
 	} finally {
 		vi.unstubAllGlobals();
 	}

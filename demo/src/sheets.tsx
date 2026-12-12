@@ -24,6 +24,7 @@ import {
 	Sparkles,
 	Trash2,
 } from "lucide-react";
+import { PayruleError } from "payrule";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { useApp } from "./App.tsx";
 import {
@@ -388,7 +389,9 @@ function StepBody({
 				<Button
 					className="mw-primary"
 					data-variant="solid"
+					disabled={!added}
 					onClick={() => {
+						if (!added) return;
 						apply(deferPayment(engine, entry, date), t.deferred);
 						onDone();
 					}}
@@ -453,7 +456,9 @@ function OccurrenceView({
 			? daysUntil(engine, today, occurrence.dueDate, unit)
 			: null;
 	// Put off to the end: restoring it alone would leave the plan a payment longer.
-	const movedTo = deferredTo(engine, entry, date);
+	const replacement = deferredTo(engine, entry, date);
+	const movedTo =
+		replacement && rowOf(engine, entry, replacement, today)?.occurrence.dueDate;
 	const recurring = entry.plan.repeat !== "once";
 	const cancelled = row.status === "cancelled";
 	const paid = row.status === "paid";
@@ -498,7 +503,7 @@ function OccurrenceView({
 
 			<Group
 				note={
-					movedTo !== null
+					replacement !== null
 						? t.deferredNote
 						: !cancelled && provisional(engine, entry, date)
 							? t.provisional
@@ -512,9 +517,7 @@ function OccurrenceView({
 						{unitWord(t, left.unit, left.count)}
 					</Fact>
 				)}
-				{movedTo !== null && (
-					<Fact label={t.deferred}>{f.fullDay(movedTo)}</Fact>
-				)}
+				{movedTo && <Fact label={t.replacementDue}>{f.fullDay(movedTo)}</Fact>}
 				{occurrence.date !== occurrence.dueDate && (
 					<Fact label={t.date}>{f.fullDay(occurrence.date)}</Fact>
 				)}
@@ -528,7 +531,7 @@ function OccurrenceView({
 			<Button
 				className="mw-primary"
 				{...(!paid && { "data-variant": "solid" })}
-				disabled={movedTo !== null}
+				disabled={replacement !== null}
 				onClick={() =>
 					cancelled
 						? apply(restoreOccurrence(engine, entry, date), t.restored)
@@ -566,7 +569,7 @@ function OccurrenceView({
 				</ActionRow>
 				<ActionRow
 					icon={RotateCcw}
-					disabled={!hasEdits || movedTo !== null}
+					disabled={!hasEdits || replacement !== null}
 					onPress={() =>
 						apply(resetOccurrence(engine, entry, date), t.restored)
 					}
@@ -689,10 +692,25 @@ function EntryForm({
 		amount: draft.amount > 0 ? undefined : t.positive,
 	};
 	const valid = !errors.name && !errors.amount;
+	const conflictMessage = useRef<HTMLParagraphElement>(null);
+	let change = null;
+	let conflict = false;
+	if (locked && entry && !once && !ended && valid) {
+		try {
+			change = previewUpdate(engine, entry, draft, today);
+		} catch (error) {
+			if (!(error instanceof PayruleError)) throw error;
+			conflict = true;
+		}
+	}
 
 	const submit = () => {
 		setTried(true);
 		if (!valid) return;
+		if (conflict) {
+			conflictMessage.current?.focus();
+			return;
+		}
 		const clean = { ...draft, name: draft.name.trim() };
 		apply(
 			entry
@@ -705,11 +723,6 @@ function EntryForm({
 		);
 		onClose();
 	};
-
-	const change =
-		locked && entry && !once && !ended && valid
-			? previewUpdate(engine, entry, draft, today)
-			: null;
 
 	return (
 		<>
@@ -844,8 +857,17 @@ function EntryForm({
 							)}
 						</Group>
 
-						<Group title={change ? t.preview : t.nextDates}>
-							{change ? (
+						<Group title={change || conflict ? t.preview : t.nextDates}>
+							{conflict ? (
+								<p
+									ref={conflictMessage}
+									className="mw-preview-text mw-error"
+									role="alert"
+									tabIndex={-1}
+								>
+									{t.scheduleConflict}
+								</p>
+							) : change ? (
 								<p className="mw-preview-text">
 									{change.changed + change.added + change.removed === 0
 										? t.noChange
@@ -978,7 +1000,17 @@ export function SettingsSheet({
 				</Line>
 			</Group>
 
-			<Group note={t.holidaysHint}>
+			<Group
+				note={
+					state.calendarConflict === "change" ? (
+						<span className="mw-error" role="alert">
+							{t.calendarConflict}
+						</span>
+					) : (
+						t.holidaysHint
+					)
+				}
+			>
 				<Line label={t.holidays}>
 					<Switch
 						checked={state.holidays}

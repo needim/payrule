@@ -1,10 +1,8 @@
-// Every action the occurrence sheet offers on a loan, in random order, the way a person taps them.
-// Each step is one the sheet would show for that payment right then (Restore only on a cancelled
-// payment that wasn't put off to the end, Pay it at the end only where `canDefer` says so, …).
-// After each one: nothing threw, the series is valid, and the number of payments still to pay is
-// what the taps add up to, counted independently of PayRule.
+// One loan, two ledgers. In the reference ledger every payment belongs to the debt it
+// originally covered, even when a replacement is itself put off, cancelled or restored.
 import fc from "fast-check";
 import { describe, expect, test } from "vite-plus/test";
+import { addDays, monthlyDate } from "../../tests/monthly.ts";
 import {
 	cancelOccurrence,
 	canDefer,
@@ -12,167 +10,309 @@ import {
 	createEntry,
 	deferPayment,
 	deferredTo,
+	draftOf,
 	type Entry,
 	makeEngine,
 	markPaid,
+	moveOccurrence,
 	resetOccurrence,
 	restoreOccurrence,
 	rowOf,
+	rowsBetween,
+	totals,
+	updateEntry,
 } from "../src/model.ts";
+import { initialState, reduce, type State } from "../src/store.ts";
 
+const today = "2026-12-10";
 const engine = makeEngine(true);
-const today = "2026-03-20";
-const COUNT = 8;
+const weekendsOnly = makeEngine(false);
+const start = "2027-01-04";
+const amount = 1000;
 
-const loan = createEntry("loan", {
-	name: "Loan",
-	kind: "expense",
-	amount: 1000,
-	person: "Can",
-	start: "2026-01-05",
-	plan: { repeat: "monthly", roll: "following", count: COUNT },
-});
-
-/** Original dates and whether each is cancelled, read from the series. */
-function payments(entry: Entry) {
-	const compiled = engine.compile(entry.series);
-	const rows: { date: string; cancelled: boolean; paid: boolean }[] = [];
-	for (const date of compiled.originals()) {
-		const o = compiled.occurrence(date);
-		if (!o) continue;
-		rows.push({ date, cancelled: !!o.cancelled, paid: !!o.patch?.paid });
-	}
-	return rows;
-}
-
-type Step = {
-	name: string;
-	apply: () => Entry;
-	owed: (owed: number) => number;
+type Payment = {
+	date: string;
+	due: string;
+	debt: string;
+	amount: number;
+	paid: boolean;
+	cancelled: boolean;
 };
 
-/** What the sheet offers on one payment, with how it changes the payments still to make. */
-function offered(entry: Entry, date: string): Step[] {
-	const row = rowOf(engine, entry, date, today);
-	if (!row) return [];
-	const cancelled = row.status === "cancelled";
-	const moved = deferredTo(engine, entry, date) !== null;
-	const edited = entry.series.exceptions?.some((e) => e.date === date) ?? false;
-	const steps: Step[] = [];
-	if (cancelled) {
-		if (!moved)
-			steps.push({
-				name: `restore ${date}`,
-				apply: () => restoreOccurrence(engine, entry, date),
-				owed: (n) => n + 1,
-			});
-	} else {
-		steps.push(
-			{
-				name: `pay ${date}`,
-				apply: () => markPaid(engine, entry, date, row.status !== "paid"),
-				owed: (n) => n,
-			},
-			{
-				name: `price ${date}`,
-				apply: () => changeAmount(engine, entry, date, 1234, "one"),
-				owed: (n) => n,
-			},
-			{
-				name: `cancel ${date}`,
-				apply: () => cancelOccurrence(engine, entry, date, "one"),
-				owed: (n) => n - 1,
-			},
-			{
-				name: `end ${date}`,
-				apply: () => cancelOccurrence(engine, entry, date, "following"),
-				// Every active payment from this one on goes.
-				owed: (n) =>
-					n -
-					payments(entry).filter((p) => p.date >= date && !p.cancelled).length,
-			},
-		);
-		if (canDefer(engine, row))
-			steps.push({
-				name: `defer ${date}`,
-				apply: () => deferPayment(engine, entry, date),
-				// Cancelled here, one more at the end: as many still to pay.
-				owed: (n) => n,
-			});
+function loan(repeat: "monthly" | "weekly" | "firstBusinessDay"): State {
+	const entry = createEntry("loan", {
+		name: "Loan",
+		kind: "expense",
+		amount,
+		person: "Can",
+		start: repeat === "firstBusinessDay" ? "2027-01-01" : start,
+		plan: { repeat, roll: "none", count: 3 },
+	});
+	return {
+		entries: [entry],
+		holidays: true,
+		lang: "en",
+		past: [],
+		reminder: null,
+	};
+}
+
+function current(state: State): Entry {
+	const [entry] = state.entries;
+	if (!entry || entry.id !== "loan") throw new Error("Loan missing");
+	return entry;
+}
+
+function reload({ entries, lang, holidays, reminder }: State): State {
+	return initialState(
+		JSON.stringify({ entries, lang, holidays, reminder }),
+		today,
+		"en",
+	);
+}
+
+// Any cancelled date can bring the debt back if no date still covers it.
+const live = (payments: Payment[], p: Payment) =>
+	payments.find((other) => other.debt === p.debt && !other.cancelled);
+
+function check(state: State, payments: Payment[], why: string) {
+	const calendar = state.holidays ? engine : weekendsOnly;
+	const entry = current(state);
+	expect(calendar.issues(entry.series), why).toEqual([]);
+	if (payments.length) expect(entry.plan.count, why).toBe(payments.length);
+	const rows = rowsBetween(calendar, [entry], today, "2029-12-31", today);
+	expect(
+		rows.map(({ occurrence, amount, status }) => [
+			occurrence.originalDate,
+			occurrence.dueDate,
+			amount,
+			status,
+			deferredTo(calendar, entry, occurrence.originalDate),
+		]),
+		why,
+	).toEqual(
+		payments.map((p) => [
+			p.date,
+			p.due,
+			p.amount,
+			p.cancelled ? "cancelled" : p.paid ? "paid" : "upcoming",
+			p.cancelled ? (live(payments, p)?.date ?? null) : null,
+		]),
+	);
+	let paid = 0;
+	let outstanding = 0;
+	for (const p of payments) {
+		if (p.cancelled) continue;
+		if (p.paid) paid += p.amount;
+		else outstanding += p.amount;
 	}
-	if (edited && !moved)
-		steps.push({
-			name: `reset ${date}`,
-			apply: () => resetOccurrence(engine, entry, date),
-			owed: (n) => n + (cancelled ? 1 : 0),
-		});
+	const { expense, spent } = totals(rows);
+	expect([expense, spent, expense - spent], why).toEqual([
+		paid + outstanding,
+		paid,
+		outstanding,
+	]);
+}
+
+const initial = (date: string): Payment => ({
+	date,
+	due: date,
+	debt: date,
+	amount,
+	paid: false,
+	cancelled: false,
+});
+
+type Step = { name: string; apply: () => Entry; expected: Payment[] };
+
+const edited = (p: Payment) =>
+	p.cancelled || p.paid || p.amount !== amount || p.due !== p.date;
+type Ledger = { payments: Payment[]; reserved: Set<string> };
+
+function choices(entry: Entry, { payments, reserved }: Ledger, price: number) {
+	const next = monthlyDate(start, payments.length);
+	const steps: Step[] = [];
+	for (const p of payments) {
+		const { date, paid, cancelled } = p;
+		if (cancelled && live(payments, p)) continue;
+		const set = (patch: Partial<Payment>) =>
+			payments.map((v) => (v === p ? { ...p, ...patch } : v));
+		const add = (name: string, apply: () => Entry, expected: Payment[]) =>
+			steps.push({ name: name + " " + date, apply, expected });
+
+		if (edited(p))
+			add(
+				"reset",
+				() => resetOccurrence(engine, entry, date),
+				set({ ...initial(date), debt: p.debt }),
+			);
+		if (cancelled) {
+			add(
+				"restore",
+				() => restoreOccurrence(engine, entry, date),
+				set({ cancelled: false }),
+			);
+			continue;
+		}
+		add(
+			"pay",
+			() => markPaid(engine, entry, date, !paid),
+			set({ paid: !paid }),
+		);
+		add(
+			"price",
+			() => changeAmount(engine, entry, date, price, "one"),
+			set({ amount: price }),
+		);
+		const due = p.due === date ? addDays(date, 1) : date;
+		add("move", () => moveOccurrence(engine, entry, date, due), set({ due }));
+		add(
+			"cancel",
+			() => cancelOccurrence(engine, entry, date, "one"),
+			set({ cancelled: true }),
+		);
+		add(
+			"end",
+			() => cancelOccurrence(engine, entry, date, "following"),
+			payments.filter((v) => v.date < date),
+		);
+		const row = rowOf(engine, entry, date, today);
+		if (!row) throw new Error("Payment missing");
+		const allowed = !paid && !reserved.has(next);
+		expect(canDefer(engine, row), date).toBe(allowed);
+		if (allowed) {
+			add("defer", () => deferPayment(engine, entry, date), [
+				...set({ cancelled: true }),
+				{ ...p, date: next, due: next },
+			]);
+		}
+	}
 	return steps;
 }
 
+function play(picks: [number, number, number][]) {
+	let state = loan("monthly");
+	let payments = [0, 1, 2].map((i) => initial(monthlyDate(start, i)));
+	let reserved = new Set<string>();
+	const history: Ledger[] = [];
+	const log: string[] = [];
+	for (const [pick, price, action] of picks) {
+		if (history.length && (action === 0 || payments.length === 0)) {
+			const last = history.pop();
+			if (!last) throw new Error("Missing history");
+			({ payments, reserved } = last);
+			state = reduce(state, { type: "undo" });
+			log.push("undo");
+		} else if (history.length && action === 1) {
+			state = reload(state);
+			history.length = 0;
+			log.push("reload");
+		} else {
+			const steps = choices(current(state), { payments, reserved }, price);
+			const step = steps[pick % steps.length];
+			if (!step) break;
+			history.push({ payments, reserved });
+			// Edits on dates cut off by End still occupy their dates. A fresh
+			// deferral may only reuse one of these slots if it was untouched.
+			if (step.expected.length < payments.length) {
+				reserved = new Set(reserved);
+				for (const removed of payments.slice(step.expected.length))
+					if (edited(removed)) reserved.add(removed.date);
+			}
+			payments = step.expected;
+			state = reduce(state, { type: "put", entry: step.apply() });
+			log.push(step.name);
+		}
+		check(state, payments, log.join(", "));
+		expect(state.past.length).toBe(history.length);
+	}
+}
+
+// The weekly plans overlap on January 18. Switching holidays off moves the
+// first business day from January 4 to January 1. Compare the full history
+// of every date, including a second deferral of the same installment.
+function changeSchedule(
+	repeat: "weekly" | "firstBusinessDay",
+	which: number,
+	price: number,
+	twice: boolean,
+) {
+	const weekly = repeat === "weekly";
+	const before = weekly
+		? [start, "2027-01-11", "2027-01-18", "2027-01-25", "2027-02-01"]
+		: [start, "2027-02-01", "2027-03-01", "2027-04-01", "2027-05-03"];
+	const after = weekly
+		? [start, "2027-01-18", "2027-02-01", "2027-02-15", "2027-03-01"]
+		: ["2027-01-01", "2027-02-01", "2027-03-01", "2027-04-01", "2027-05-03"];
+	const expected = (dates: string[]) => {
+		const debt = dates[which];
+		if (!debt) throw new Error("Missing deferral");
+		return dates.slice(0, twice ? 5 : 4).map((date, i) => ({
+			...initial(date),
+			debt: i >= 3 ? debt : date,
+			amount: i === which || i >= 3 ? price : amount,
+			cancelled: i === which || (twice && i === 3),
+			paid: i === (which + 1) % 3,
+		}));
+	};
+	let state = loan(repeat);
+	const date = before[which];
+	const paid = before[(which + 1) % 3];
+	const added = before[3];
+	if (!date || !paid || !added) throw new Error("Fixture missing a date");
+	const priced = changeAmount(engine, current(state), date, price, "one");
+	const marked = markPaid(engine, priced, paid, true);
+	const deferred = deferPayment(engine, marked, date);
+	const entry = twice ? deferPayment(engine, deferred, added) : deferred;
+	state = reduce(state, { type: "put", entry });
+	check(state, expected(before), "deferred");
+	if (weekly) {
+		const draft = draftOf(engine, entry, today);
+		const saved = updateEntry(
+			engine,
+			entry,
+			{
+				...draft,
+				plan: { ...draft.plan, repeat: "biweekly" },
+			},
+			today,
+		);
+		state = reduce(state, { type: "put", entry: saved });
+	} else state = reduce(state, { type: "holidays", on: false });
+	check(reload(state), expected(after), "reloaded");
+	const undo = reduce(state, { type: "undo" });
+	check(
+		undo,
+		weekly ? expected(before) : after.slice(0, 3).map(initial),
+		"undone",
+	);
+}
+
 describe("the occurrence sheet's actions on a loan", () => {
-	test("never throw, keep the series valid, and keep the count of payments to make", () => {
+	test("one debt stays on at most one live date through edits, undo and reload", () => {
+		const tap = fc.tuple(
+			fc.nat(127),
+			fc.integer({ min: 1100, max: 1600 }),
+			fc.nat(7),
+		);
 		fc.assert(
-			fc.property(
-				fc.array(fc.tuple(fc.nat(), fc.nat(), fc.boolean()), {
-					minLength: 1,
-					maxLength: 14,
-				}),
-				(picks) => {
-					let entry = loan;
-					let owed = COUNT;
-					// Each deferral, found from the payments themselves: the cancelled date and the
-					// one the deferral added.
-					let deferrals = new Map<string, string>();
-					const history: {
-						entry: Entry;
-						owed: number;
-						deferrals: Map<string, string>;
-					}[] = [];
-					const log: string[] = [];
-					for (const [which, action, undo] of picks) {
-						if (undo && history.length) {
-							const last = history.pop();
-							if (!last) break;
-							({ entry, owed, deferrals } = last);
-							log.push("undo");
-							continue;
-						}
-						const rows = payments(entry);
-						const target = rows[which % rows.length];
-						if (!target) break;
-						const steps = offered(entry, target.date);
-						const step = steps[action % steps.length];
-						if (!step) continue;
-						log.push(step.name);
-						const next = step.apply();
-						history.push({ entry, owed, deferrals });
-						owed = step.owed(owed);
-						if (step.name.startsWith("defer ")) {
-							const had = new Set(payments(entry).map((p) => p.date));
-							const added = payments(next).find((p) => !had.has(p.date));
-							if (!added) throw new Error(`${step.name} added no payment`);
-							deferrals = new Map(deferrals).set(target.date, added.date);
-						}
-						entry = next;
-						const why = log.join(", ");
-						expect(engine.issues(entry.series), why).toEqual([]);
-						const now = payments(entry);
-						expect(now.filter((p) => !p.cancelled).length, why).toBe(owed);
-						// A deferred payment can't be brought back alone while the one added for it is
-						// still there to pay; once that one is gone, nothing holds it.
-						for (const [cancelled, added] of deferrals) {
-							const was = now.find((p) => p.date === cancelled);
-							if (!was?.cancelled) continue;
-							const live = now.some((p) => p.date === added && !p.cancelled);
-							const restorable = offered(entry, cancelled).some((o) =>
-								o.name.startsWith("restore "),
-							);
-							expect(restorable, `${why}: restore ${cancelled}`).toBe(!live);
-						}
-					}
-				},
-			),
+			fc.property(fc.array(tap, { minLength: 3, maxLength: 14 }), play),
 			{ numRuns: 400, seed: 20261212 },
 		);
 	});
+
+	test.each(["weekly", "firstBusinessDay"] as const)(
+		"%s payments keep their amounts, status and deferrals across schedule or holiday edits",
+		(repeat) => {
+			fc.assert(
+				fc.property(
+					fc.nat(2),
+					fc.integer({ min: 200, max: 900 }),
+					fc.boolean(),
+					(which, price, twice) => changeSchedule(repeat, which, price, twice),
+				),
+				{ numRuns: 25, seed: 20261212 },
+			);
+		},
+	);
 });

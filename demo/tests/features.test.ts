@@ -59,19 +59,21 @@ describe("stored version", () => {
 
 	test("a series stored before it carried a version is read as this one", () => {
 		const { version: _, ...old } = internet.series;
-		const stored = JSON.stringify({
-			entries: [{ ...internet, series: old }],
-			lang: "en",
-			holidays: true,
-		});
-		expect(initialState(stored, today, "en")).toMatchObject({
-			entries: [internet],
-			past: [],
-		});
+		for (const series of [old, { ...old, version: null }]) {
+			const stored = JSON.stringify({
+				entries: [{ ...internet, series }],
+				lang: "en",
+				holidays: true,
+			});
+			expect(initialState(stored, today, "en")).toMatchObject({
+				entries: [internet],
+				past: [],
+			});
+		}
 	});
 
 	test("a damaged version is unreadable, not a newer app's", () => {
-		for (const version of ["1", 0, -1]) {
+		for (const version of ["1", 0, -1, 1.1, 2 ** 53]) {
 			const damaged = { ...internet, series: { ...internet.series, version } };
 			const stored = JSON.stringify({ entries: [damaged], lang: "en" });
 			expect(readLedger(stored, "en"), String(version)).toBe("unreadable");
@@ -80,6 +82,26 @@ describe("stored version", () => {
 		expect(
 			readLedger(JSON.stringify({ entries: [two], lang: "en" }), "en"),
 		).toBe("newer");
+	});
+
+	test("a deferral needs a real date, even if the plan no longer reaches it", () => {
+		const read = (deferredTo: unknown) => {
+			const series = {
+				...internet.series,
+				until: "2026-12-31",
+				exceptions: [
+					{ date: "2026-11-15", cancelled: true, patch: { deferredTo } },
+				],
+			};
+			return readLedger(
+				JSON.stringify({ entries: [{ ...internet, series }] }),
+				"en",
+			);
+		};
+		expect(read("2028-02-29")).toMatchObject({ entries: [{ id: "internet" }] });
+		for (const bad of [42, null, "bogus", "2027-02-29", "2027-01-15T10:00Z"]) {
+			expect(read(bad), String(bad)).toBe("unreadable");
+		}
 	});
 
 	test("a reminder the settings don't offer falls back to the default", () => {
@@ -111,11 +133,12 @@ describe("stored version", () => {
 			save(state);
 			save(reduce(state, { type: "lang", lang: "tr" }));
 			expect(setItem).not.toHaveBeenCalled();
-			// An edit is the person's choice to start over here.
 			const edited = reduce(state, { type: "put", entry: internet });
-			expect(edited.newer).toBe(false);
+			expect(edited.newer).toBe(true);
+			expect(edited.entries).toContain(internet);
 			save(edited);
-			expect(setItem).toHaveBeenCalledTimes(1);
+			save(reduce(edited, { type: "undo" }));
+			expect(setItem).not.toHaveBeenCalled();
 		} finally {
 			vi.unstubAllGlobals();
 		}

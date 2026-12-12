@@ -1,14 +1,16 @@
 // The app's state: the entries, three settings, and the versions before each edit for Undo.
 // A reducer over plain data; the browser's storage is read once and written after a change.
-import { SERIES_VERSION } from "payrule";
+import { isoDateAdapter, PayruleError, SERIES_VERSION } from "payrule";
 import type { Lang } from "./i18n.ts";
 import {
 	type Entry,
 	type Patch,
 	REPEATS,
 	type ReminderSetting,
+	changeCalendar,
 	makeEngine,
 	REMIND_BEFORE,
+	withCount,
 } from "./model.ts";
 import { seedEntries } from "./seed.ts";
 
@@ -18,11 +20,12 @@ export interface State {
 	holidays: boolean;
 	/** Null: no reminders. */
 	reminder: ReminderSetting | null;
-	past: Entry[][];
-	/** Do not overwrite an unreadable ledger on mount or when changing settings. */
+	past: Snapshot[];
+	/** Keep the sample in memory for the entire session if the stored ledger could not be read. */
 	unreadable?: boolean;
 	/** The stored ledger was written by a newer Mini Wageso, whose series this PayRule can't read. */
 	newer?: boolean;
+	calendarConflict?: "change" | "undo" | null;
 }
 
 export type Action =
@@ -36,12 +39,31 @@ export type Action =
 
 const HISTORY = 30;
 
+// Original dates belong to the calendar that produced them. Keep it with each
+// snapshot and translate just the one being restored, never the whole history.
+type Snapshot = Pick<State, "entries" | "holidays">;
+function onCalendar(snapshot: Snapshot, holidays: boolean): Entry[] | null {
+	if (snapshot.holidays === holidays) return snapshot.entries;
+	const before = makeEngine(snapshot.holidays);
+	const after = makeEngine(holidays);
+	try {
+		return snapshot.entries.map((entry) =>
+			changeCalendar(before, after, entry),
+		);
+	} catch (error) {
+		if (!(error instanceof PayruleError)) throw error;
+		return null;
+	}
+}
+
 const edited = (state: State, entries: Entry[]): State => ({
 	...state,
-	unreadable: false,
-	newer: false,
 	entries,
-	past: [...state.past, state.entries].slice(-HISTORY),
+	calendarConflict: null,
+	past: [
+		...state.past,
+		{ entries: state.entries, holidays: state.holidays },
+	].slice(-HISTORY),
 });
 
 export function reduce(state: State, action: Action): State {
@@ -64,14 +86,25 @@ export function reduce(state: State, action: Action): State {
 			return edited(state, action.entries);
 		case "undo": {
 			const previous = state.past.at(-1);
-			return previous
-				? { ...state, entries: previous, past: state.past.slice(0, -1) }
-				: state;
+			if (!previous) return state;
+			const entries = onCalendar(previous, state.holidays);
+			return {
+				...state,
+				past: state.past.slice(0, -1),
+				...(entries
+					? { entries, calendarConflict: null }
+					: { ...previous, calendarConflict: "undo" }),
+			};
 		}
 		case "lang":
 			return { ...state, lang: action.lang };
-		case "holidays":
-			return { ...state, holidays: action.on };
+		case "holidays": {
+			if (state.holidays === action.on) return state;
+			const entries = onCalendar(state, action.on);
+			return entries
+				? { ...state, holidays: action.on, entries, calendarConflict: null }
+				: { ...state, calendarConflict: "change" };
+		}
 		case "reminder":
 			return { ...state, reminder: action.reminder };
 	}
@@ -99,10 +132,14 @@ const validReminder = (r: unknown): r is ReminderSetting | null =>
 		REMIND_BEFORE.includes((r as ReminderSetting).before) &&
 		["days", "businessDays"].includes((r as ReminderSetting).unit));
 
-// PayRule validates the schedule. Only the app knows how a patch affects the total.
+// PayRule validates the schedule. The app owns its patches. A deferral may outlive its
+// added payment, but the date itself must still be safe to pass to occurrence().
 const validPatch = ({ patch }: { patch?: Patch | null }) =>
 	(patch?.amount === undefined || Number.isFinite(patch.amount)) &&
-	(patch?.paid === undefined || typeof patch.paid === "boolean");
+	(patch?.paid === undefined || typeof patch.paid === "boolean") &&
+	(patch?.deferredTo === undefined ||
+		isoDateAdapter.fromParts(isoDateAdapter.toParts(patch.deferredTo)) ===
+			patch.deferredTo);
 
 function validEntry(e: Entry, engine: ReturnType<typeof makeEngine>) {
 	return (
@@ -138,7 +175,7 @@ export function readLedger(
 		const engine = makeEngine(holidays);
 		const entries = data.entries.map((e) =>
 			e?.series && typeof e.series === "object" && e.series.version == null
-				? { ...e, series: { version: SERIES_VERSION, ...e.series } }
+				? { ...e, series: { ...e.series, version: SERIES_VERSION } }
 				: e,
 		);
 		// A version above this PayRule's is a newer app's data; any other version is damage.
@@ -146,6 +183,7 @@ export function readLedger(
 			entries.some(
 				(e) =>
 					typeof e?.series?.version === "number" &&
+					Number.isSafeInteger(e.series.version) &&
 					e.series.version > SERIES_VERSION,
 			)
 		)
@@ -156,7 +194,7 @@ export function readLedger(
 		)
 			return "unreadable";
 		return {
-			entries,
+			entries: entries.map((e) => (e.series.until ? withCount(engine, e) : e)),
 			lang: data.lang === "tr" || data.lang === "en" ? data.lang : fallbackLang,
 			holidays,
 			reminder:
@@ -199,7 +237,11 @@ export function load(today: string): State {
 	try {
 		stored = localStorage.getItem(KEY);
 	} catch {
-		// Storage can be blocked; the app then runs on the sample household.
+		// A failed read says nothing about what a write might replace.
+		return {
+			...initialState(null, today, navigator.language),
+			unreadable: true,
+		};
 	}
 	return initialState(stored, today, navigator.language);
 }

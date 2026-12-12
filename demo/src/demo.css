@@ -96,6 +96,10 @@ body {
 	text-decoration: none;
 }
 
+.mw-app > .mw-note {
+	margin: 4px var(--mw-gutter) 12px;
+}
+
 .mw-main {
 	flex: 1;
 	min-height: 0;

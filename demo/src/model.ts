@@ -12,6 +12,7 @@ import {
 	mergeException,
 	type Occurrence,
 	type PaymentPolicy,
+	PayruleError,
 	type Rule,
 	type Series,
 	SERIES_VERSION,
@@ -625,53 +626,138 @@ export const moveOccurrence = (
 		}),
 	);
 
-/** Cancels one occurrence, or ends the series before it. */
-export const cancelOccurrence = (
-	engine: Engine<string>,
-	entry: Entry,
-	date: string,
-	scope: Scope,
-): Entry =>
-	withSeries(
-		entry,
-		scope === "one"
-			? engine.editOccurrence(entry.series, date, { cancelled: true })
-			: engine.endBefore(entry.series, date),
-	);
+/** Follow successive deferrals, stopping at the last date still in this plan. */
+function lastPayment(plan: CompiledSeries<string, Patch>, date: string) {
+	let payment = plan.occurrence(date);
+	const seen = new Set<string>();
+	while (payment?.cancelled && payment.patch?.deferredTo) {
+		if (seen.has(payment.originalDate)) break;
+		seen.add(payment.originalDate);
+		const next = plan.occurrence(payment.patch.deferredTo);
+		if (!next) break;
+		payment = next;
+	}
+	return payment;
+}
 
-export const restoreOccurrence = (
-	engine: Engine<string>,
-	entry: Entry,
-	date: string,
-): Entry =>
-	withSeries(
-		entry,
-		// A deferral whose added payment is gone (`deferredTo` is null then) leaves its note.
-		engine.editOccurrence(entry.series, date, {
-			cancelled: null,
-			unset: ["deferredTo"],
-		}),
-	);
-
-/**
- * Where a payment put off to the end went, or null. Such a payment is cancelled because another
- * was added for it: bringing it back alone would leave the plan one payment longer, so the app
- * offers no restore or reset for it (Undo takes the whole deferral back).
- */
+/** The original date of the live replacement. Resolve its due date separately for display. */
 export function deferredTo(
 	engine: Engine<string>,
 	entry: Entry,
 	date: string,
 ): string | null {
-	const to = entry.series.exceptions?.find(
-		(e) => e.date === date && e.cancelled,
-	)?.patch?.deferredTo;
-	if (to == null) return null;
-	// Only while the added payment is still there to pay: ended before it, cancelled, or moved
-	// by a new schedule, the deferral is over and this payment can come back on its own.
-	const added = compiledOf(engine, entry.series).occurrence(to);
-	return added && !added.cancelled ? to : null;
+	const last = lastPayment(compiledOf(engine, entry.series), date);
+	return last && !last.cancelled && last.originalDate !== date
+		? last.originalDate
+		: null;
 }
+
+/** Keep the remaining dates of a single obligation linked when its last date goes away. */
+function detachEnded(
+	engine: Engine<string>,
+	before: EntrySeries,
+	ended: EntrySeries,
+): EntrySeries {
+	if (!ended.exceptions?.some((e) => e.patch?.deferredTo)) return ended;
+	const old = compiledOf(engine, before);
+	const after = compiledOf(engine, ended);
+	const kept = new Map<string, string>();
+	const exceptions = ended.exceptions
+		.map((e) => {
+			const to = e.patch?.deferredTo;
+			if (!to || after.isOriginal(to)) return e;
+			const last = lastPayment(old, e.date)?.originalDate;
+			const other = last && kept.get(last);
+			if (last && !other && after.isOriginal(e.date)) kept.set(last, e.date);
+			return mergeException<string, Patch>(
+				e.date,
+				e,
+				other ? { patch: { deferredTo: other } } : { unset: ["deferredTo"] },
+			);
+		})
+		.filter((e) => e !== null);
+	return { ...ended, exceptions };
+}
+
+/** Cancels one occurrence, or ends the series before it. */
+export function cancelOccurrence(
+	engine: Engine<string>,
+	entry: Entry,
+	date: string,
+	scope: Scope,
+): Entry {
+	if (scope === "one")
+		return withSeries(
+			entry,
+			engine.editOccurrence(entry.series, date, { cancelled: true }),
+		);
+	const ended = detachEnded(
+		engine,
+		entry.series,
+		engine.endBefore(entry.series, date),
+	);
+	return withCount(engine, entry, ended);
+}
+
+/** Keep the displayed count in sync with a plan that ended early, including older saves. */
+export function withCount(
+	engine: Engine<string>,
+	entry: Entry,
+	series: EntrySeries = entry.series,
+): Entry {
+	if (entry.plan.count === null) return withSeries(entry, series);
+	const count = compiledOf(engine, series).size();
+	if (count === null || count === 0) return withSeries(entry, series);
+	return { ...entry, series, plan: { ...entry.plan, count } };
+}
+
+/**
+ * When every date of a deferred payment is cancelled, any one can bring it back.
+ * Redirect the other cancelled dates to it so they cannot also be restored.
+ */
+function reinstate(
+	engine: Engine<string>,
+	entry: Entry,
+	date: string,
+	reset: boolean,
+): Entry {
+	const plan = compiledOf(engine, entry.series);
+	const last = lastPayment(plan, date);
+	if (last && !last.cancelled && last.originalDate !== date) return entry;
+	let series = entry.series;
+	if (last?.cancelled && last.originalDate !== date) {
+		const exceptions = (series.exceptions ?? []).map((e) =>
+			e.date !== date &&
+			e.cancelled &&
+			lastPayment(plan, e.date)?.originalDate === last.originalDate
+				? { ...e, patch: { ...e.patch, deferredTo: date } }
+				: e,
+		);
+		series = { ...series, exceptions };
+	}
+	return withSeries(
+		entry,
+		engine.editOccurrence(
+			series,
+			date,
+			reset
+				? { cancelled: null, moveTo: null, dueDate: null, patch: null }
+				: { cancelled: null, unset: ["deferredTo"] },
+		),
+	);
+}
+
+export const restoreOccurrence = (
+	engine: Engine<string>,
+	entry: Entry,
+	date: string,
+): Entry => reinstate(engine, entry, date, false);
+
+export const resetOccurrence = (
+	engine: Engine<string>,
+	entry: Entry,
+	date: string,
+): Entry => reinstate(engine, entry, date, true);
 
 /**
  * Whether a payment can be put off to the end of its entry: one of a series with an end (a
@@ -693,7 +779,8 @@ export function canDefer(engine: Engine<string>, row: Row): boolean {
 	try {
 		deferPayment(engine, row.entry, row.occurrence.originalDate);
 		return true;
-	} catch {
+	} catch (error) {
+		if (!(error instanceof PayruleError)) throw error;
 		return false;
 	}
 }
@@ -708,12 +795,19 @@ export function deferPayment(
 	entry: Entry,
 	date: string,
 ): Entry {
-	let series = engine.deferOccurrence(entry.series, date, {
-		defaults: { amount: entry.amount },
-		carry: ["amount"],
-	});
-	// The added date: the one original the old series doesn't have, after the last it had.
 	const before = compiledOf(engine, entry.series);
+	if (before.occurrence(date)?.patch?.paid)
+		throw new PayruleError("Cannot defer a paid payment");
+	// An older saved plan may still point to a date removed by an early end.
+	let series = engine.deferOccurrence(
+		detachEnded(engine, entry.series, entry.series),
+		date,
+		{
+			defaults: { amount: entry.amount },
+			carry: ["amount"],
+		},
+	);
+	// The added date: the one original the old series doesn't have, after the last it had.
 	let added: string | null = null;
 	for (const original of compiledOf(engine, series).originals(date))
 		if (!before.isOriginal(original)) {
@@ -724,14 +818,7 @@ export function deferPayment(
 	series = engine.editOccurrence(series, date, {
 		patch: { deferredTo: added },
 	});
-	return {
-		...withSeries(entry, series),
-		// A loan of ten that put one off has eleven dates, one of them cancelled: the caption
-		// counts them as the installment numbers do (5/11).
-		...(entry.plan.count != null && {
-			plan: { ...entry.plan, count: entry.plan.count + 1 },
-		}),
-	};
+	return withCount(engine, entry, series);
 }
 
 /** The payment a deferral adds at the end: for the sheet to say where it goes. */
@@ -744,28 +831,13 @@ export function previewDefer(
 	let deferred: Entry;
 	try {
 		deferred = deferPayment(engine, entry, date);
-	} catch {
+	} catch (error) {
+		if (!(error instanceof PayruleError)) throw error;
 		return null;
 	}
 	const to = deferredTo(engine, deferred, date);
 	return to === null ? null : rowOf(engine, deferred, to, today);
 }
-
-/** Takes every edit off one occurrence: it is what the rule says again. */
-export const resetOccurrence = (
-	engine: Engine<string>,
-	entry: Entry,
-	date: string,
-): Entry =>
-	withSeries(
-		entry,
-		engine.editOccurrence(entry.series, date, {
-			cancelled: null,
-			moveTo: null,
-			dueDate: null,
-			patch: null,
-		}),
-	);
 
 /** Walk the edited stretches together. Each replacement can receive one payment's history. */
 function carryOrphans(
@@ -820,46 +892,106 @@ function carryOrphans(
 }
 
 /**
- * A new schedule gives the payments from `from` on new dates, paired one to one in order (as
- * `carryOrphans` pairs their histories). A payment put off to the end points at the date added
- * for it (`deferredTo`); that date moves with its pair, so the pointer does too.
+ * A deferral's cancellation and its replacement must travel together. Pair the
+ * original dates first, then move every affected record in one batch. A target
+ * that is itself moving is free, but an unrelated saved edit must never be taken.
  */
-function remapDeferrals(
-	engine: Engine<string>,
-	old: EntrySeries,
+function carryInstallments(
+	beforeEngine: Engine<string>,
+	afterEngine: Engine<string>,
+	entry: Entry,
 	series: EntrySeries,
 	from: string,
 	at: string,
+	keepAmounts: boolean,
 ): EntrySeries {
-	const after = compiledOf(engine, series);
-	const stale = new Set(
-		(series.exceptions ?? []).flatMap((e) => {
-			const to = e.patch?.deferredTo;
-			return to !== undefined && to >= from && !after.isOriginal(to)
-				? [to]
-				: [];
-		}),
-	);
-	if (stale.size === 0) return series;
-	const last = [...stale].sort().at(-1) ?? "";
-	const paired = new Map<string, string>();
-	const replacements = after.originals(at);
-	for (const original of compiledOf(engine, old).originals(from)) {
-		if (original > last) break;
-		const target = replacements.next();
-		if (target.done) break;
-		paired.set(original, target.value);
+	const before = compiledOf(beforeEngine, entry.series);
+	const after = compiledOf(afterEngine, series);
+	const size = before.size();
+	if (size !== after.size())
+		throw new PayruleError("The number of installments would change");
+	// Open-ended entries can change calendars too. Only walk through the last edit.
+	let lastEdit = "";
+	const exceptions =
+		detachEnded(beforeEngine, entry.series, entry.series).exceptions ?? [];
+	for (const e of exceptions) {
+		if (e.date > lastEdit) lastEdit = e.date;
+		if (!before.isOriginal(e.date) && after.isOriginal(e.date))
+			throw new PayruleError("A new payment would take an unrelated edit");
 	}
+	let hasRaise = false;
+	for (const change of series.changes ?? []) {
+		if (!keepAmounts || change.patch?.amount == null) continue;
+		hasRaise = true;
+		if (change.from > lastEdit) lastEdit = change.from;
+	}
+	if (!lastEdit) return series;
+	const pairs = new Map<string, string>();
+	const next = after.originals(at);
+	for (const old of before.originals(from)) {
+		if (size === null && old > lastEdit) break;
+		const replacement = next.next();
+		if (replacement.done) throw new PayruleError("Missing replacement payment");
+		pairs.set(old, replacement.value);
+	}
+	if (size !== null && !next.next().done)
+		throw new PayruleError("Extra replacement payment");
+
+	const records = new Map<string, Exception<string, Patch>>();
+	for (const e of exceptions) {
+		const date = pairs.get(e.date) ?? e.date;
+		const to = e.patch?.deferredTo;
+		const target = to && pairs.get(to);
+		const prior = records.get(date);
+		const moved = mergeException<string, Patch>(
+			date,
+			prior ? [prior, e] : e,
+			target ? { patch: { deferredTo: target } } : {},
+		);
+		if (moved) records.set(date, moved);
+	}
+	// A dated raise stays on its date. If a new cadence crosses it, preserve
+	// the agreed installment price on just the payments that crossed it.
+	if (hasRaise) {
+		const schedule = compiledOf(afterEngine, { ...series, exceptions: [] });
+		for (const [old, date] of pairs) {
+			const row = records.get(date);
+			if (row?.patch?.amount !== undefined) continue;
+			const amount = before.occurrence(old)?.patch?.amount ?? entry.amount;
+			if (amount !== (schedule.occurrence(date)?.patch?.amount ?? entry.amount))
+				records.set(date, { ...row, date, patch: { ...row?.patch, amount } });
+		}
+	}
+	if (!records.size && !series.exceptions?.length) return series;
 	return {
 		...series,
-		exceptions: (series.exceptions ?? []).map((e) => {
-			const to = e.patch?.deferredTo;
-			const now = to === undefined ? undefined : paired.get(to);
-			return now === undefined
-				? e
-				: { ...e, patch: { ...e.patch, deferredTo: now } };
-		}),
+		exceptions: [...records.values()].sort((a, b) =>
+			a.date.localeCompare(b.date),
+		),
 	};
+}
+
+export function changeCalendar(
+	before: Engine<string>,
+	after: Engine<string>,
+	entry: Entry,
+): Entry {
+	const { series } = entry;
+	if (
+		series.rule?.byDayType !== "businessDay" &&
+		!series.changes?.some((c) => c.rule?.byDayType === "businessDay")
+	)
+		return entry;
+	const saved = carryInstallments(
+		before,
+		after,
+		entry,
+		series,
+		series.start,
+		series.start,
+		true,
+	);
+	return withSeries(entry, saved);
 }
 
 /**
@@ -936,11 +1068,22 @@ export function updateEntry(
 			if (change.rule !== undefined) replacement = change;
 		}
 		at = replacement?.from ?? from;
-		series = carryOrphans(engine, entry.series, series, from, at);
-		series = remapDeferrals(engine, entry.series, series, from, at);
+		const deferred = entry.series.exceptions?.some((e) => e.patch?.deferredTo);
+		series = deferred
+			? carryInstallments(
+					engine,
+					engine,
+					entry,
+					series,
+					from,
+					at,
+					!amountChanged,
+				)
+			: carryOrphans(engine, entry.series, series, from, at);
 		// The form shows the selected payment's price. Its new date can precede
 		// a dated raise. Check after carrying any one-off amount to that date.
 		if (
+			!deferred &&
 			replacement?.rule &&
 			at < from &&
 			!amountChanged &&

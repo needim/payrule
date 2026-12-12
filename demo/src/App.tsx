@@ -105,7 +105,13 @@ export function App({
 	}, [state.lang]);
 
 	const engine = useMemo(() => makeEngine(state.holidays), [state.holidays]);
-	const f = useMemo(() => formatters(state.lang), [state.lang]);
+	const f = useMemo(
+		() => formatters(state.lang, state.unreadable),
+		[state.lang, state.unreadable],
+	);
+	useEffect(() => {
+		if (state.calendarConflict === "undo") toast(f.t.calendarRestored);
+	}, [state.calendarConflict, f.t.calendarRestored]);
 
 	const [tab, setTab] = useState<Tab>(tabFromHash);
 	const [month, setMonth] = useState(() => monthOf(today));
@@ -208,6 +214,11 @@ export function App({
 							</Button>
 						</header>
 
+						{state.unreadable && (
+							<p className="mw-note" role="status">
+								{state.newer ? t.newer : t.unreadable} {t.temporary}
+							</p>
+						)}
 						<main className="mw-main">
 							<TabsPanel value="month">
 								<MonthView />
