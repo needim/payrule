@@ -3,11 +3,13 @@
 import { SERIES_VERSION } from "payrule";
 import { describe, expect, test, vi } from "vite-plus/test";
 import {
+	cancelOccurrence,
 	canDefer,
 	changeAmount,
 	createEntry,
 	daysUntil,
 	deferPayment,
+	deferredTo,
 	type Draft,
 	type Entry,
 	installment,
@@ -19,7 +21,13 @@ import {
 	rowOf,
 	scheduleOf,
 } from "../src/model.ts";
-import { initialState, readLedger, reduce, save } from "../src/store.ts";
+import {
+	DEFAULT_REMINDER,
+	initialState,
+	readLedger,
+	reduce,
+	save,
+} from "../src/store.ts";
 
 const engine = makeEngine(true);
 // A Friday; the 14th is a Monday and the 15th a Tuesday, with no holiday in between.
@@ -57,6 +65,34 @@ describe("stored version", () => {
 			entries: [internet],
 			past: [],
 		});
+	});
+
+	test("a damaged version is unreadable, not a newer app's", () => {
+		for (const version of ["1", 0, -1]) {
+			const damaged = { ...internet, series: { ...internet.series, version } };
+			const stored = JSON.stringify({ entries: [damaged], lang: "en" });
+			expect(readLedger(stored, "en"), String(version)).toBe("unreadable");
+		}
+		const two = { ...internet, series: { ...internet.series, version: 2 } };
+		expect(
+			readLedger(JSON.stringify({ entries: [two], lang: "en" }), "en"),
+		).toBe("newer");
+	});
+
+	test("a reminder the settings don't offer falls back to the default", () => {
+		const stored = (before: number) =>
+			JSON.stringify({
+				entries: [internet],
+				lang: "en",
+				reminder: { before, unit: "days" },
+			});
+		const read = (before: number) => {
+			const ledger = readLedger(stored(before), "en");
+			if (typeof ledger !== "object") throw new Error("unreadable");
+			return ledger.reminder;
+		};
+		expect(read(5)).toEqual({ before: 5, unit: "days" });
+		expect(read(4)).toEqual(DEFAULT_REMINDER);
 	});
 
 	test("a newer stored shape opens the sample and is not written over", () => {
@@ -156,8 +192,19 @@ describe("reminders", () => {
 	});
 
 	test("days until a due date, as the reminders count them", () => {
-		expect(daysUntil(engine, today, "2026-12-15", "businessDays")).toBe(2);
-		expect(daysUntil(engine, today, "2026-12-15", "days")).toBe(4);
+		expect(daysUntil(engine, today, "2026-12-15", "businessDays")).toEqual({
+			count: 2,
+			unit: "businessDays",
+		});
+		expect(daysUntil(engine, today, "2026-12-15", "days")).toEqual({
+			count: 4,
+			unit: "days",
+		});
+		// Due on Saturday: not a business day itself, so tomorrow isn't "0 business days".
+		expect(daysUntil(engine, today, "2026-12-12", "businessDays")).toEqual({
+			count: 1,
+			unit: "days",
+		});
 	});
 
 	test("the next payment to pay, across entries, skipping paid ones", () => {
@@ -238,5 +285,44 @@ describe("paying at the end", () => {
 			entry: deferPayment(engine, loan, "2026-10-05"),
 		});
 		expect(reduce(deferred, { type: "undo" }).entries).toEqual([loan]);
+	});
+
+	test("a plan ended early with an edit after its end can't defer, and doesn't throw", () => {
+		// A year's loan: October priced on its own, then cancelled from October on (ended early).
+		// The October edit stays stored past the end, on the date a deferral would add.
+		const year = createEntry(
+			"year",
+			draft({
+				name: "Year",
+				amount: 500,
+				start: "2026-01-05",
+				plan: { repeat: "monthly", roll: "none", count: 12 },
+			}),
+		);
+		const priced = changeAmount(engine, year, "2026-10-05", 700, "one");
+		const ended = cancelOccurrence(engine, priced, "2026-10-05", "following");
+		const may = rowOf(engine, ended, "2026-05-05", "2026-04-01");
+		if (!may) throw new Error("no row");
+		expect(canDefer(engine, may)).toBe(false);
+		expect(previewDefer(engine, ended, "2026-05-05", "2026-04-01")).toBeNull();
+		// Without that edit the same plan defers onto October.
+		const plain = cancelOccurrence(engine, year, "2026-10-05", "following");
+		const row2 = rowOf(engine, plain, "2026-05-05", "2026-04-01");
+		if (!row2) throw new Error("no row");
+		expect(canDefer(engine, row2)).toBe(true);
+		expect(
+			previewDefer(engine, plain, "2026-05-05", "2026-04-01")?.occurrence
+				.originalDate,
+		).toBe("2026-10-05");
+	});
+
+	test("a deferred payment records where it went and can't be restored alone", () => {
+		const deferred = deferPayment(engine, loan, "2026-11-05");
+		expect(deferredTo(deferred, "2026-11-05")).toBe("2027-01-05");
+		expect(deferredTo(deferred, "2026-10-05")).toBeNull();
+		expect(deferredTo(loan, "2026-11-05")).toBeNull();
+		// Its row is cancelled, so the totals leave it out; the added payment is the active one.
+		expect(row(deferred, "2026-11-05").status).toBe("cancelled");
+		expect(row(deferred, "2027-01-05").amount).toBe(1200);
 	});
 });

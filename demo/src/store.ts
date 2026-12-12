@@ -8,6 +8,7 @@ import {
 	REPEATS,
 	type ReminderSetting,
 	makeEngine,
+	REMIND_BEFORE,
 } from "./model.ts";
 import { seedEntries } from "./seed.ts";
 
@@ -91,12 +92,11 @@ export const DEFAULT_REMINDER: ReminderSetting = {
 	unit: "businessDays",
 };
 
+/** One of the choices Settings offers, so the picker always shows what is in effect. */
 const validReminder = (r: unknown): r is ReminderSetting | null =>
 	r === null ||
 	(typeof r === "object" &&
-		Number.isSafeInteger((r as ReminderSetting).before) &&
-		(r as ReminderSetting).before >= 0 &&
-		(r as ReminderSetting).before <= 31 &&
+		REMIND_BEFORE.includes((r as ReminderSetting).before) &&
 		["days", "businessDays"].includes((r as ReminderSetting).unit));
 
 // PayRule validates the schedule. Only the app knows how a patch affects the total.
@@ -141,11 +141,12 @@ export function readLedger(
 				? { ...e, series: { version: SERIES_VERSION, ...e.series } }
 				: e,
 		);
+		// A version above this PayRule's is a newer app's data; any other version is damage.
 		if (
 			entries.some(
 				(e) =>
-					e?.series &&
-					engine.issues(e.series).some((issue) => issue.code === "version"),
+					typeof e?.series?.version === "number" &&
+					e.series.version > SERIES_VERSION,
 			)
 		)
 			return "newer";

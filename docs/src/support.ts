@@ -1,7 +1,9 @@
 import type {
 	CalendarSpec,
 	CompiledSeries,
+	Engine,
 	HolidayRule,
+	KeyedSeries,
 	Occurrence,
 } from "../../src";
 import type { PlaygroundState, Patch } from "./model";
@@ -294,3 +296,23 @@ const currency = new Intl.NumberFormat("tr-TR", {
 });
 
 export const formatMoney = (amount: number) => currency.format(amount);
+
+/**
+ * The next `count` payments still to pay across keyed series, by due date. Payments marked paid
+ * ahead take places in `engine.upcoming`'s answer, so it asks for more until enough are unpaid
+ * or the series run out.
+ */
+export function nextUnpaid<K>(
+	engine: Engine<string>,
+	items: readonly KeyedSeries<K, string, Patch>[],
+	today: string,
+	isUnpaid: (o: Occurrence<string, Patch> & { key: K }) => boolean,
+	count = 4,
+): (Occurrence<string, Patch> & { key: K })[] {
+	for (let ask = count * 3; ; ask *= 4) {
+		const ahead = engine.upcoming(items, today, ask, { by: "dueDate" });
+		const found = ahead.filter(isUnpaid).slice(0, count);
+		if (found.length === count || ahead.length < ask || ask >= 1024)
+			return found;
+	}
+}

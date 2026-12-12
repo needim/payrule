@@ -41,6 +41,8 @@ import {
 	createEntry,
 	daysUntil,
 	deferPayment,
+	deferredTo,
+	REMIND_BEFORE,
 	type Draft,
 	draftOf,
 	type Entry,
@@ -450,6 +452,8 @@ function OccurrenceView({
 		row.status === "upcoming"
 			? daysUntil(engine, today, occurrence.dueDate, unit)
 			: null;
+	// Put off to the end: restoring it alone would leave the plan a payment longer.
+	const movedTo = deferredTo(entry, date);
 	const recurring = entry.plan.repeat !== "once";
 	const cancelled = row.status === "cancelled";
 	const paid = row.status === "paid";
@@ -494,14 +498,22 @@ function OccurrenceView({
 
 			<Group
 				note={
-					!cancelled && provisional(engine, entry, date) ? t.provisional : null
+					movedTo !== null
+						? t.deferredNote
+						: !cancelled && provisional(engine, entry, date)
+							? t.provisional
+							: null
 				}
 			>
 				<Fact label={t.dueDate}>{f.fullDay(occurrence.dueDate)}</Fact>
 				{left !== null && (
 					<Fact label={t.dueIn}>
-						<span className="mw-mono">{left}</span> {unitWord(t, unit, left)}
+						<span className="mw-mono">{left.count}</span>{" "}
+						{unitWord(t, left.unit, left.count)}
 					</Fact>
+				)}
+				{movedTo !== null && (
+					<Fact label={t.deferred}>{f.fullDay(movedTo)}</Fact>
 				)}
 				{occurrence.date !== occurrence.dueDate && (
 					<Fact label={t.date}>{f.fullDay(occurrence.date)}</Fact>
@@ -516,6 +528,7 @@ function OccurrenceView({
 			<Button
 				className="mw-primary"
 				{...(!paid && { "data-variant": "solid" })}
+				disabled={movedTo !== null}
 				onClick={() =>
 					cancelled
 						? apply(restoreOccurrence(engine, entry, date), t.restored)
@@ -553,7 +566,7 @@ function OccurrenceView({
 				</ActionRow>
 				<ActionRow
 					icon={RotateCcw}
-					disabled={!hasEdits}
+					disabled={!hasEdits || movedTo !== null}
 					onPress={() =>
 						apply(resetOccurrence(engine, entry, date), t.restored)
 					}
@@ -900,9 +913,6 @@ function EntryForm({
 		</>
 	);
 }
-
-/** The reminder choices, in days (or business days) before the due date. */
-const REMIND_BEFORE = [0, 1, 2, 3, 5, 7] as const;
 
 function download(name: string, text: string) {
 	const url = URL.createObjectURL(new Blob([text], { type: "text/calendar" }));

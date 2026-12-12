@@ -14,6 +14,7 @@ import {
 	HOLIDAY_NAMES as NAMES,
 	holidayName,
 	indexWidth,
+	nextUnpaid,
 	type Row,
 } from "./support";
 
@@ -613,10 +614,7 @@ export function CashFlow({
 	let next: (Occurrence<string, Patch> & { key: string })[] = [];
 	let reminders: (Reminder<string, Patch> & { key: string })[] = [];
 	try {
-		next = engine
-			.upcoming(items, today, 12, { by: "dueDate" })
-			.filter(unpaid)
-			.slice(0, 4);
+		next = nextUnpaid(engine, items, today, unpaid);
 		reminders = engine
 			.remindersBetween(items, today, addDays(today, 13), REMINDERS)
 			.filter(unpaid)

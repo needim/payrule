@@ -2478,6 +2478,8 @@ function StoryComposer({
 			case "schedule":
 				return { text: `Opens the schedule form, changing it from ${at} on` };
 			case "defer":
+				if (row.cancelled)
+					return { text: `${at} is already cancelled`, noop: true };
 				return ends
 					? {
 							text: (

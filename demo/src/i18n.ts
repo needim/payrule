@@ -163,6 +163,8 @@ const en = {
 	deferAdded: "Added payment",
 	confirmDefer: "Move it to the end",
 	deferred: "Moved to the end",
+	deferredNote:
+		"This payment was put off to the end, so it can't be restored on its own: that would leave the plan one payment longer. Undo takes the whole change back.",
 	newer:
 		"The data saved in this browser is from a newer Mini Wageso, so this is the sample household. Your first edit here replaces that data.",
 };
@@ -325,6 +327,8 @@ const tr: Strings = {
 	deferAdded: "Eklenen ödeme",
 	confirmDefer: "Sona ertele",
 	deferred: "Sona ertelendi",
+	deferredNote:
+		"Bu ödeme sona ertelendi, bu yüzden tek başına geri alınamaz: plan bir ödeme uzamış olurdu. Geri Al değişikliğin tamamını geri alır.",
 	newer:
 		"Bu tarayıcıda kayıtlı veri daha yeni bir Mini Wageso'dan, bu yüzden örnek hane gösteriliyor. Burada yapacağın ilk düzenleme o verinin yerine geçer.",
 };

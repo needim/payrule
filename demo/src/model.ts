@@ -34,6 +34,8 @@ export const PEOPLE = ["Zeynep", "Can"] as const;
 export interface Patch {
 	amount?: number;
 	paid?: boolean;
+	/** On a payment put off to the end (it is cancelled): the date of the one added for it. */
+	deferredTo?: string;
 }
 
 export type EntrySeries = Series<string, Patch>;
@@ -371,6 +373,9 @@ export interface ReminderSetting {
 	unit: "days" | "businessDays";
 }
 
+/** The reminder choices, in days (or business days) before the due date. */
+export const REMIND_BEFORE: readonly number[] = [0, 1, 2, 3, 5, 7];
+
 const reminderOptions = ({ before, unit }: ReminderSetting) => ({
 	before: [before],
 	unit,
@@ -412,15 +417,19 @@ export function remindersDue(
 }
 
 /** How many days, or business days, from today until a due date. */
-export const daysUntil = (
+export function daysUntil(
 	engine: Engine<string>,
 	today: string,
 	dueDate: string,
 	unit: ReminderSetting["unit"],
-): number =>
-	unit === "businessDays"
-		? calendarOf(engine).businessDaysBetween(today, dueDate)
-		: dayDiff(today, dueDate);
+): { count: number; unit: ReminderSetting["unit"] } {
+	// A due date on a weekend or holiday (a payment that doesn't roll) isn't a business day
+	// itself: counted in business days, tomorrow's would read 0. Count it in days.
+	const calendar = calendarOf(engine);
+	return unit === "businessDays" && calendar.isBusinessDay(dueDate)
+		? { count: calendar.businessDaysBetween(today, dueDate), unit }
+		: { count: dayDiff(today, dueDate), unit: "days" };
+}
 
 /** The next payment still to pay from today on, whichever entry it belongs to. */
 export function nextDue(
@@ -641,52 +650,90 @@ export const restoreOccurrence = (
 	);
 
 /**
- * Whether a payment can be put off to the end of its entry: one of a series with an end (a
- * loan, an installment plan) that is still to pay.
+ * Where a payment put off to the end went, or null. Such a payment is cancelled because another
+ * was added for it: bringing it back alone would leave the plan one payment longer, so the app
+ * offers no restore or reset for it (Undo takes the whole deferral back).
  */
-export const canDefer = (engine: Engine<string>, row: Row): boolean =>
-	row.entry.plan.repeat !== "once" &&
-	(row.status === "upcoming" ||
-		row.status === "today" ||
-		row.status === "overdue") &&
-	compiledOf(engine, row.entry.series).size() !== null;
+export const deferredTo = (entry: Entry, date: string): string | null =>
+	entry.series.exceptions?.find((e) => e.date === date && e.cancelled)?.patch
+		?.deferredTo ?? null;
+
+/**
+ * Whether a payment can be put off to the end of its entry: one of a series with an end (a
+ * loan, an installment plan) that is still to pay, and whose next date after the last is free.
+ * (A plan ended early keeps the edits of the payments it no longer has; one of those on that
+ * date would stop the deferral.)
+ */
+export function canDefer(engine: Engine<string>, row: Row): boolean {
+	if (
+		row.entry.plan.repeat === "once" ||
+		!(
+			row.status === "upcoming" ||
+			row.status === "today" ||
+			row.status === "overdue"
+		) ||
+		compiledOf(engine, row.entry.series).size() === null
+	)
+		return false;
+	try {
+		deferPayment(engine, row.entry, row.occurrence.originalDate);
+		return true;
+	} catch {
+		return false;
+	}
+}
 
 /**
  * "Skip this one, pay it at the end": the payment is cancelled and the series gets one more,
  * after its last. The added payment keeps this one's amount, even past a raise; whether it is
  * paid is the new date's own.
  */
-export const deferPayment = (
+export function deferPayment(
 	engine: Engine<string>,
 	entry: Entry,
 	date: string,
-): Entry => ({
-	...withSeries(
-		entry,
-		engine.deferOccurrence(entry.series, date, {
-			defaults: { amount: entry.amount },
-			carry: ["amount"],
+): Entry {
+	let series = engine.deferOccurrence(entry.series, date, {
+		defaults: { amount: entry.amount },
+		carry: ["amount"],
+	});
+	// The added date: the one original the old series doesn't have, after the last it had.
+	const before = compiledOf(engine, entry.series);
+	let added: string | null = null;
+	for (const original of compiledOf(engine, series).originals(date))
+		if (!before.isOriginal(original)) {
+			added = original;
+			break;
+		}
+	if (added === null) throw new Error(`Deferring ${date} added no payment`);
+	series = engine.editOccurrence(series, date, {
+		patch: { deferredTo: added },
+	});
+	return {
+		...withSeries(entry, series),
+		// A loan of ten that put one off has eleven dates, one of them cancelled: the caption
+		// counts them as the installment numbers do (5/11).
+		...(entry.plan.count != null && {
+			plan: { ...entry.plan, count: entry.plan.count + 1 },
 		}),
-	),
-	// A loan of ten that put one off has eleven dates, one of them cancelled: the caption counts
-	// them as the installment numbers do (5/11).
-	...(entry.plan.count != null && {
-		plan: { ...entry.plan, count: entry.plan.count + 1 },
-	}),
-});
+	};
+}
 
-/** The payment a deferral adds at the end, as `diff` finds it: for the sheet to say where it goes. */
+/** The payment a deferral adds at the end: for the sheet to say where it goes. */
 export function previewDefer(
 	engine: Engine<string>,
 	entry: Entry,
 	date: string,
 	today: string,
 ): Row | null {
-	const deferred = deferPayment(engine, entry, date);
-	const end = compiledOf(engine, deferred.series).bounds().to;
-	if (end === null) return null;
-	const [added] = engine.diff(entry.series, deferred.series, date, end).added;
-	return added ? toRow(deferred, added, today) : null;
+	let deferred: Entry;
+	try {
+		deferred = deferPayment(engine, entry, date);
+	} catch {
+		return null;
+	}
+	const to = deferredTo(deferred, date);
+	return to === null ? null : rowOf(engine, deferred, to, today);
 }
 
 /** Takes every edit off one occurrence: it is what the rule says again. */

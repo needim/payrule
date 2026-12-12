@@ -12,6 +12,7 @@ import {
 	calendarSpec,
 	holidayName,
 	holidaysBetween,
+	nextUnpaid,
 } from "./support";
 
 const withHolidays = createEngine({
@@ -193,5 +194,48 @@ describe("the week start in the schedule form", () => {
 		expect(
 			fromForm({ ...form, freq: "monthly", weekStart: "SU" }).rule?.weekStart,
 		).toBeUndefined();
+	});
+});
+
+describe("the cash flow's next payments", () => {
+	it("looks past payments marked paid ahead", () => {
+		const plan = entry({ start: "2026-01-15", rule: { freq: "monthly" } });
+		// The next twelve paid in advance: the four unpaid ones come after them.
+		let state = plan;
+		for (let n = 0; n < 12; n++)
+			state = applyOp(
+				state,
+				{
+					type: "paid",
+					date: `2026-${String(n + 1).padStart(2, "0")}-15`,
+					paid: true,
+				},
+				without,
+			);
+		const next = nextUnpaid(
+			without,
+			[{ key: "rent", series: state.series }],
+			"2026-01-01",
+			(o) => !o.patch?.paid,
+		);
+		expect(next.map((o) => o.originalDate)).toEqual([
+			"2027-01-15",
+			"2027-02-15",
+			"2027-03-15",
+			"2027-04-15",
+		]);
+		// A series that ends sooner gives what it has.
+		const short = entry({
+			start: "2026-01-15",
+			rule: { freq: "monthly", count: 2 },
+		});
+		expect(
+			nextUnpaid(
+				without,
+				[{ key: "x", series: short.series }],
+				"2026-01-01",
+				() => true,
+			),
+		).toHaveLength(2);
 	});
 });

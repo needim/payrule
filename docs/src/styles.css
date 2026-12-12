@@ -2332,6 +2332,22 @@ tr.divider .from {
 	}
 }
 
+/* Phone width for the tables outside the ledger pane: the docs' examples (one marker per row)
+   and the cash flow (tighter cells). The ledger itself follows its pane, above. */
+@media (max-width: 560px) {
+	.row-marks .mark-dot:not(:first-child) {
+		display: none;
+	}
+	:where(table.ledger-table) td,
+	:where(table.ledger-table) th {
+		padding-inline: 8px;
+	}
+	:where(table.ledger-table) td:first-child,
+	:where(table.ledger-table) th:first-child {
+		padding-left: 12px;
+	}
+}
+
 @media (max-width: 560px) {
 	.grid2,
 	.action-grid {
@@ -3825,8 +3841,6 @@ table.flow .running {
 	cursor: help;
 }
 
-/* A provisional due date: it depends on days the calendar's holidays aren't known for yet. The
-   holiday mark (a fact of the calendar), dashed because it isn't settled. */
 /* A due date that may still move: a small calendar-clock after it, in the holiday mark. The status
    cell has no room for a word beside the paid toggle, and the doubt is the due date's. */
 .provisional-mark {
