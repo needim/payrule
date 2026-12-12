@@ -144,13 +144,10 @@ describe("postponing to the end", () => {
 			{ type: "defer", date: "2026-01-15" },
 			without,
 		);
-		const { rows } = buildRows(state, without.compile(state.series), 5);
-		const amounts = rows.map((r) => [
-			r.original,
-			r.cancelled,
-			r.occurrence.patch?.amount,
-		]);
-		expect(amounts).toEqual([
+		const rows = buildRows(state, without.compile(state.series), 5).rows;
+		expect(
+			rows.map((r) => [r.original, r.cancelled, r.occurrence.patch?.amount]),
+		).toEqual([
 			["2026-01-15", true, undefined],
 			["2026-02-15", false, 400],
 			["2026-03-15", false, 400],
