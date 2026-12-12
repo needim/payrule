@@ -9,6 +9,7 @@ import {
 	editAll,
 	editOnly,
 	initialState,
+	keepPostponements,
 	type Patch,
 	removeEntry,
 	restore,
@@ -209,17 +210,18 @@ export function applyOp(
 		case "resume":
 			return resumeSeries(state);
 		case "setSchedule":
-			return setSchedule(state, op.start, op.rule, op.payment);
+			return keepPostponements(
+				engine,
+				state,
+				setSchedule(state, op.start, op.rule, op.payment),
+			);
 		case "scheduleFrom":
 			if (op.date < state.series.start)
 				throw new Error("it starts before the series");
-			return scheduleFrom(
-				state,
-				op.date,
-				op.start,
-				op.rule,
-				op.payment,
+			return keepPostponements(
 				engine,
+				state,
+				scheduleFrom(state, op.date, op.start, op.rule, op.payment, engine),
 			);
 		case "removeOrphans": {
 			const compiled = engine.compile(state.series);

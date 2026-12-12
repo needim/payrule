@@ -6,7 +6,7 @@ import type {
 	KeyedSeries,
 	Occurrence,
 } from "../../src";
-import type { PlaygroundState, Patch } from "./model";
+import { isPostponed, type PlaygroundState, type Patch } from "./model";
 
 /**
  * Turkish public holidays. The fixed ones are rules, so they hold every year; the religious
@@ -194,6 +194,7 @@ export interface Row {
 	original: string;
 	occurrence: Occurrence<string, Patch>;
 	cancelled: boolean;
+	postponed?: boolean;
 	/** Data after patches. */
 	data: PlaygroundState["data"];
 	/** Fields whose value differs from the entry's own data. */
@@ -281,6 +282,7 @@ export function ledgerRow(
 		original,
 		occurrence,
 		cancelled: occurrence.cancelled,
+		...(isPostponed(state, original) && { postponed: true }),
 		data,
 		changed,
 		changeStarts,

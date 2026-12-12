@@ -117,6 +117,146 @@ describe("postponing to the end", () => {
 		tone: "edit",
 	};
 
+	it("doesn't turn a paid installment into an unpaid one, even on replay", () => {
+		const paid = applyOp(
+			plan,
+			{ type: "paid", date: "2026-02-15", paid: true },
+			without,
+		);
+		expect(deferCheck(without, paid, "2026-02-15")).not.toBe("ok");
+		expect(() => applyOp(paid, defer.op, without)).toThrow(/paid/);
+		const unpaid = applyOp(
+			paid,
+			{ type: "paid", date: "2026-02-15", paid: false },
+			without,
+		);
+		expect(deferCheck(without, unpaid, "2026-02-15")).toBe("ok");
+	});
+
+	it("distinguishes a one-off payment from an occupied next date", () => {
+		const once = entry({ start: "2026-01-15" });
+		expect(deferCheck(without, once, once.series.start)).toBe("once");
+	});
+
+	it("keeps both ends of a postponement together through edits and a shared story", async () => {
+		const edit: Step = {
+			op: { type: "editOnly", date: "2026-03-15", patch: { amount: 400 } },
+			text: "another installment changed",
+			tone: "edit",
+		};
+		const restore: Step = {
+			op: { type: "restore", date: "2026-02-15" },
+			text: "restore",
+			tone: "edit",
+		};
+		const shared = await decodeShared(
+			await encodeShared({
+				steps: [created, defer, edit, restore],
+				selected: 3,
+				weekendDays: [6, 7],
+				useHolidays: false,
+			}),
+		);
+		if (!shared) throw new Error("shared story didn't decode");
+		const result = replay(shared.steps, without);
+		expect(result[3].skipped).toMatch(/postponement/);
+		const { state } = result[3];
+		const rows = buildRows(state, without.compile(state.series), 4).rows;
+		expect(rows.filter((r) => r.postponed).map((r) => r.original)).toEqual([
+			"2026-02-15",
+		]);
+		expect(JSON.parse(JSON.stringify(state))).toEqual({
+			data: state.data,
+			series: state.series,
+		});
+		const payments = (state: PlaygroundState) =>
+			without
+				.compile(state.series)
+				.between("2026-01-01", "2026-12-31")
+				.map((o) => [o.originalDate, o.patch?.amount ?? state.data.amount]);
+		expect(payments(result[3].state)).toEqual([
+			["2026-01-15", 300],
+			["2026-03-15", 400],
+			["2026-04-15", 300],
+		]);
+		const recovered = replay([created, edit], without);
+		expect(payments(recovered[1].state)).toEqual([
+			["2026-01-15", 300],
+			["2026-02-15", 300],
+			["2026-03-15", 400],
+		]);
+	});
+
+	it("keeps a postponed cancellation when a temporary end hides it", () => {
+		const postponed = applyOp(plan, defer.op, without);
+		const shortened = applyOp(
+			postponed,
+			{ type: "deleteFollowing", date: "2026-02-15" },
+			without,
+		);
+		expect(() =>
+			applyOp(shortened, { type: "removeOrphans" }, without),
+		).toThrow(/postponement/);
+		const resumed = applyOp(shortened, { type: "resume" }, without);
+		expect(resumed.series).toEqual(postponed.series);
+		expect(() =>
+			applyOp(resumed, { type: "restore", date: "2026-02-15" }, without),
+		).toThrow(/postponement/);
+	});
+
+	it("guards every postponed date in a chain and still restores ordinary cancellations", () => {
+		const once = applyOp(plan, defer.op, without);
+		const twice = applyOp(once, { type: "defer", date: "2026-04-15" }, without);
+		for (const date of ["2026-02-15", "2026-04-15"]) {
+			for (const type of ["restore", "undo"] as const)
+				expect(() => applyOp(twice, { type, date }, without)).toThrow(
+					/postponement/,
+				);
+		}
+		const date = "2026-05-15";
+		const cancelled = applyOp(twice, { type: "deleteOnly", date }, without);
+		const restored = applyOp(cancelled, { type: "restore", date }, without);
+		expect(restored.series).toEqual(twice.series);
+		expect(() =>
+			applyOp(restored, { type: "restore", date: "2026-02-15" }, without),
+		).toThrow(/postponement/);
+	});
+
+	it("keeps a hidden replacement's price and allows edits that keep both dates", () => {
+		const priced = applyOp(
+			plan,
+			{
+				type: "editOnly",
+				date: "2026-02-15",
+				patch: { amount: 175 },
+			},
+			without,
+		);
+		const postponed = applyOp(priced, defer.op, without);
+		const rerolled = applyOp(
+			postponed,
+			{
+				type: "setSchedule",
+				start: "2026-01-15",
+				rule: { freq: "monthly", count: 4 },
+				payment: { roll: "following" },
+			},
+			without,
+		);
+		const ended = applyOp(
+			rerolled,
+			{ type: "deleteFollowing", date: "2026-04-15" },
+			without,
+		);
+		expect(() => applyOp(ended, { type: "removeOrphans" }, without)).toThrow(
+			/postponement/,
+		);
+		const resumed = applyOp(ended, { type: "resume" }, without);
+		expect(
+			without.compile(resumed.series).occurrence("2026-04-15")?.patch?.amount,
+		).toBe(175);
+	});
+
 	it("cancels the payment and adds one after the last", () => {
 		const state = applyOp(plan, defer.op, without);
 		expect(state.series).toEqual({

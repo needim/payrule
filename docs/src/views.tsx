@@ -610,7 +610,8 @@ export function CashFlow({
 		};
 		return data.type === "expense" ? -data.amount : data.amount;
 	};
-	const nameOf = (key: string) => live.find((e) => e.key === key)?.name ?? key;
+	const nameOf = (o: Occurrence<string, Patch> & { key: string }) =>
+		o.patch?.name ?? live.find((e) => e.key === o.key)?.name ?? o.key;
 	let next: (Occurrence<string, Patch> & { key: string })[] = [];
 	let reminders: (Reminder<string, Patch> & { key: string })[] = [];
 	try {
@@ -619,8 +620,10 @@ export function CashFlow({
 			.remindersBetween(items, today, addDays(today, 13), REMINDERS)
 			.filter(unpaid)
 			.slice(0, 4);
-	} catch {
-		// the table above already shows a series that doesn't compile
+	} catch (e) {
+		return (
+			<p className="error">{e instanceof Error ? e.message : String(e)}</p>
+		);
 	}
 
 	let running = 0;
@@ -646,12 +649,12 @@ export function CashFlow({
 				<section aria-label="Next due">
 					<p className="label">Next due</p>
 					{next.length === 0 ? (
-						<p className="muted small">Nothing left to pay.</p>
+						<p className="muted small">No upcoming payments.</p>
 					) : (
 						<ul className="flow-shares">
 							{next.map((o) => (
 								<li key={`${o.key}-${o.originalDate}`}>
-									<span>{nameOf(o.key)}</span>
+									<span>{nameOf(o)}</span>
 									<span className="muted">{formatDate(o.dueDate)}</span>
 									<span className={tone(amountOf(o))}>
 										{signed(amountOf(o))}
@@ -670,7 +673,7 @@ export function CashFlow({
 							{reminders.map((r) => (
 								<li key={`${r.key}-${r.originalDate}-${r.before}`}>
 									<span>
-										{nameOf(r.key)}
+										{nameOf(r)}
 										<span className="muted small">
 											{" "}
 											· due {formatDate(r.dueDate)}

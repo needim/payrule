@@ -86,6 +86,8 @@ import {
 	type EntryData,
 	type Patch,
 	deferCheck,
+	partOfPostponement,
+	POSTPONED_HINT,
 	patchesTouching,
 	scheduleAt,
 } from "./model";
@@ -1127,20 +1129,27 @@ export function App() {
 											);
 										})}
 									</ul>
-									<div className="actions">
-										<Button
-											disabled={viewingPast}
-											onClick={() =>
-												run(
-													{ type: "removeOrphans" },
-													"Removed unused exceptions",
-													"delete",
-												)
-											}
-										>
-											Remove them
-										</Button>
-									</div>
+									{orphans.some((e) => partOfPostponement(state, e.date)) ? (
+										<p className="hint">
+											Remove the postponement step from the story before
+											clearing these edits.
+										</p>
+									) : (
+										<div className="actions">
+											<Button
+												disabled={viewingPast}
+												onClick={() =>
+													run(
+														{ type: "removeOrphans" },
+														"Removed unused exceptions",
+														"delete",
+													)
+												}
+											>
+												Remove them
+											</Button>
+										</div>
+									)}
 								</div>
 							)}
 						</div>
@@ -2139,7 +2148,9 @@ function DetailsDialog({
 					</>
 				)}
 			</div>
-			{row.cancelled ? (
+			{row.postponed ? (
+				<p className="hint">{POSTPONED_HINT}</p>
+			) : row.cancelled ? (
 				<div className="choices">
 					<Button onClick={onRestore}>
 						<strong>Restore</strong>
@@ -2352,7 +2363,7 @@ function StoryComposer({
 	rows: Row[];
 	disabled: boolean;
 	/** Whether an occurrence can be postponed to the end (`deferCheck`). */
-	deferrable: (original: string) => "ok" | "noEnd" | "blocked";
+	deferrable: (original: string) => ReturnType<typeof deferCheck>;
 	/** Steps after the selected one, which a new step replaces. */
 	replaces: number;
 	onAdd: (action: ComposerAction) => void;
@@ -2394,7 +2405,7 @@ function StoryComposer({
 	if (!row) return null;
 	const kinds = row.cancelled
 		? [{ value: "restore" as const, label: "Restore" }]
-		: KINDS;
+		: KINDS.filter((k) => !row.data.paid || k.value !== "defer");
 	const current = kinds.find((k) => k.value === kind) ?? kinds[0];
 	const scopes = "scopes" in current ? current.scopes : undefined;
 	const effectiveScope = scopes && !scopes.includes(scope) ? scopes[0] : scope;
@@ -2413,6 +2424,7 @@ function StoryComposer({
 				: "Every occurrence";
 	const rowDate = row.occurrence?.date ?? row.original;
 	const outcome = ((): { text: ReactNode; noop?: boolean } => {
+		if (row.postponed) return { text: POSTPONED_HINT, noop: true };
 		switch (current.value) {
 			case "amount":
 				return amount === row.data.amount
@@ -2481,9 +2493,12 @@ function StoryComposer({
 			case "schedule":
 				return { text: `Opens the schedule form, changing it from ${at} on` };
 			case "defer": {
-				if (row.cancelled)
-					return { text: `${at} is already cancelled`, noop: true };
 				const check = deferrable(row.original);
+				if (check === "once")
+					return {
+						text: "A one-off payment has no later installment. Use Move date instead.",
+						noop: true,
+					};
 				return check === "ok"
 					? {
 							text: (
@@ -2498,7 +2513,7 @@ function StoryComposer({
 								noop: true,
 							}
 						: {
-								text: "The date after the last still holds edits of a payment the end cancelled, so nothing can be added there",
+								text: "This schedule has no free date for another payment.",
 								noop: true,
 							};
 			}
@@ -2531,6 +2546,7 @@ function StoryComposer({
 			className="sheet composer"
 			onSubmit={(e) => {
 				e.preventDefault();
+				if (disabled || outcome.noop) return;
 				onAdd({
 					n: row.n,
 					kind: current.value,
@@ -2562,14 +2578,16 @@ function StoryComposer({
 						onChange={(v) => pickRow(Number(v))}
 					/>
 				</FieldRow>
-				<FieldRow label="Action">
-					<Choice<ComposerKind>
-						label="Action"
-						value={current.value}
-						options={kinds.map((k) => ({ ...k, mark: ACTION_MARK[k.value] }))}
-						onChange={setKind}
-					/>
-				</FieldRow>
+				{!row.postponed && (
+					<FieldRow label="Action">
+						<Choice<ComposerKind>
+							label="Action"
+							value={current.value}
+							options={kinds.map((k) => ({ ...k, mark: ACTION_MARK[k.value] }))}
+							onChange={setKind}
+						/>
+					</FieldRow>
+				)}
 				{current.value === "amount" && (
 					<FieldRow label="Amount">
 						<NumberField

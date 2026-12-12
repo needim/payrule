@@ -24,11 +24,49 @@ export interface EntryData {
 export type Patch = Partial<EntryData>;
 export type PlaygroundSeries = Series<string, Patch>;
 
+// Replay rebuilds this from the story. A symbol survives edits by spread but stays out of the
+// stored JSON, the shared link and PayRule's series.
+const postponed = Symbol("postponed");
+
 export interface PlaygroundState {
 	data: EntryData;
 	series: PlaygroundSeries;
+	[postponed]?: ReadonlyMap<string, string>;
 	/** The whole entry was deleted. */
 	removed?: boolean;
+}
+
+export const isPostponed = (
+	state: PlaygroundState,
+	original: string,
+): boolean => state[postponed]?.has(original) ?? false;
+
+export const POSTPONED_HINT =
+	"Remove the postponement step from the story to restore this payment.";
+
+export function partOfPostponement(state: PlaygroundState, date: string) {
+	const pairs = state[postponed];
+	if (!pairs) return false;
+	return pairs.has(date) || Array.from(pairs.values()).includes(date);
+}
+
+/** Ordinary edits may become orphans. A postponement needs both of its original dates. */
+export function keepPostponements(
+	engine: Engine<string>,
+	before: PlaygroundState,
+	after: PlaygroundState,
+): PlaygroundState {
+	const pairs = before[postponed];
+	if (!pairs) return after;
+	const old = engine.compile(before.series);
+	const next = engine.compile(after.series);
+	for (const pair of pairs) {
+		if (pair.some((date) => old.isOriginal(date) && !next.isOriginal(date)))
+			throw new Error(
+				"This schedule separates a payment from its replacement. Remove the postponement step first.",
+			);
+	}
+	return after;
 }
 
 export const initialState: PlaygroundState = {
@@ -104,11 +142,18 @@ const editException = (
 	original: string,
 	edit: OccurrenceEdit<string, Patch>,
 	allowOrphan = false,
-) =>
-	withSeries(
+) => {
+	if (allowOrphan && partOfPostponement(state, original))
+		throw new Error(
+			"Remove the postponement step before clearing these edits.",
+		);
+	if (edit.cancelled === null && isPostponed(state, original))
+		throw new Error(POSTPONED_HINT);
+	return withSeries(
 		state,
 		engine.editOccurrence(state.series, original, edit, { allowOrphan }),
 	);
+};
 
 function addChange(
 	engine: Engine<string>,
@@ -235,38 +280,52 @@ export const restore = (
  * "Pay it at the end": PayRule's `deferOccurrence` cancels this occurrence and lengthens the
  * series by one, and the added payment takes its data. Whether it was paid stays with the date.
  */
-export const deferOccurrence = (
+const deferredSeries = (
 	engine: Engine<string>,
 	state: PlaygroundState,
 	original: string,
 ) => {
+	const payment = engine.compile(state.series).occurrence(original);
+	if (payment?.patch?.paid ?? state.data.paid)
+		throw new Error("This payment is already paid.");
 	// Everything but whether it was paid goes with the payment: its own amount, name or note.
 	// The entry's values stand in where the payment inherits them (a later "this and following"
 	// raise doesn't leave the added payment without its amount), and no note is an empty one.
 	const { paid: _, ...data } = state.data;
 	const defaults: Patch = { ...data, note: data.note ?? "" };
-	return withSeries(
-		state,
-		engine.deferOccurrence(state.series, original, {
-			defaults,
-			carry: Object.keys(defaults) as (keyof Patch)[],
-		}),
-	);
+	return engine.deferOccurrence(state.series, original, {
+		defaults,
+		carry: Object.keys(defaults) as (keyof Patch)[],
+	});
 };
 
-/**
- * Whether an occurrence can be postponed to the end: the series needs an end ("noEnd"), and the
- * date after its last must be free ("blocked" when a payment cancelled with the end left its
- * edits there, or the occurrence is already cancelled).
- */
+export function deferOccurrence(
+	engine: Engine<string>,
+	state: PlaygroundState,
+	original: string,
+): PlaygroundState {
+	const series = deferredSeries(engine, state, original);
+	// The added payment is the last original, even if it is moved or rolls to a different day.
+	let added: string | undefined;
+	for (const date of engine.compile(series).originals(original)) added = date;
+	if (!added || added === original)
+		throw new Error("No replacement payment was added.");
+	return {
+		...withSeries(state, series),
+		[postponed]: new Map(state[postponed]).set(original, added),
+	};
+}
+
 export function deferCheck(
 	engine: Engine<string>,
 	state: PlaygroundState,
 	original: string,
-): "ok" | "noEnd" | "blocked" {
+): "ok" | "noEnd" | "once" | "blocked" {
+	if (!state.series.rule && !state.series.changes?.some((c) => c.rule))
+		return "once";
 	if (engine.compile(state.series).size() === null) return "noEnd";
 	try {
-		deferOccurrence(engine, state, original);
+		deferredSeries(engine, state, original);
 		return "ok";
 	} catch {
 		return "blocked";
