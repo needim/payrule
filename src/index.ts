@@ -6,7 +6,12 @@ export {
 	temporalAdapter,
 	utcDateAdapter,
 } from "./adapters";
-export type { CalendarSpec, PaymentPolicy } from "./business";
+export type {
+	Calendar,
+	CalendarSpec,
+	PaymentPolicy,
+	ReminderOptions,
+} from "./business";
 export type { CivilDate } from "./calendar";
 export {
 	describeRule,
@@ -18,6 +23,7 @@ export {
 	createEngine,
 	type Engine,
 	type EngineOptions,
+	type KeyedReminderSeries,
 	type KeyedSeries,
 	type MergeConflict,
 	type SeriesDiff,
@@ -50,6 +56,8 @@ export {
 	mergePatch,
 	type Occurrence,
 	type Orphan,
+	type Reminder,
+	type ReminderSchedule,
 	type Series,
 	SERIES_VERSION,
 } from "./series";

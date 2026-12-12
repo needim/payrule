@@ -29,6 +29,36 @@ export interface CalendarSpec<D> {
 	covers?: { from: D; to: D } | null;
 }
 
+/** A calendar from `engine.calendar()`, usable without a payment series. */
+export interface Calendar<D = string> {
+	/** Whether the weekday belongs to this calendar's weekend. */
+	isWeekend(date: D): boolean;
+	/** Whether the date is a holiday, including substitute days. */
+	isHoliday(date: D): boolean;
+	/** Whether the date is open for business, taking weekends and holidays into account. */
+	isBusinessDay(date: D): boolean;
+	/**
+	 * Count business days from the day after `date`, or backwards from the day before
+	 * for a negative count. Zero keeps the date even on a day off. Up to 366,000 steps.
+	 */
+	addBusinessDays(date: D, count: number): D;
+	/**
+	 * Business days after `from` through `to`, inclusive of `to`.
+	 * Swapping the dates negates the result.
+	 */
+	businessDaysBetween(from: D, to: D): number;
+	/** Reminder dates for one known due date, earliest first. */
+	reminderDates(dueDate: D, options: ReminderOptions): D[];
+}
+
+/** When to remind someone about a payment, counted back from its final due date. */
+export interface ReminderOptions {
+	/** Distinct offsets from 0 (the due date) to 3,660. Repeats count once and an empty list turns reminders off. */
+	before: readonly number[];
+	/** Defaults to calendar days. Business days use the payment's calendar. */
+	unit?: "days" | "businessDays";
+}
+
 export interface BusinessCalendar {
 	isWeekend(day: EpochDay): boolean;
 	isHoliday(day: EpochDay): boolean;
@@ -243,8 +273,8 @@ export function validatePolicy(policy: PaymentPolicy): string[] {
 	const { grace, graceUnit, roll } = policy;
 	if (grace != null && !(Number.isInteger(grace) && grace >= 0)) {
 		issues.push(`grace must be a non-negative integer, got ${String(grace)}`);
-	} else if (grace != null && grace > MAX_GRACE) {
-		issues.push(`grace must be at most ${MAX_GRACE}, got ${grace}`);
+	} else if (grace != null && grace > MAX_PAYMENT_OFFSET) {
+		issues.push(`grace must be at most ${MAX_PAYMENT_OFFSET}, got ${grace}`);
 	}
 	if (
 		graceUnit != null &&
@@ -263,8 +293,8 @@ export function validatePolicy(policy: PaymentPolicy): string[] {
 	return issues;
 }
 
-/** Ten years of days: more grace than a payment has, and a bound on the work a due date takes. */
-const MAX_GRACE = 3660;
+/** Bound the work for each grace period or reminder to ten years of days. */
+const MAX_PAYMENT_OFFSET = 3660;
 
 /** Longest run of non-business days a roll steps over. */
 const MAX_RUN = 366;
@@ -282,6 +312,78 @@ function step(
 	throw new PayruleError(
 		`No business day within ${MAX_RUN} days of ${isoDateAdapter.fromParts(fromEpochDay(day))}; check the holidays`,
 	);
+}
+
+/** A signed offset, excluding the starting day in either direction. */
+export function addBusinessDays(
+	day: EpochDay,
+	count: number,
+	calendar: BusinessCalendar,
+): EpochDay {
+	const direction = count < 0 ? -1 : 1;
+	for (let remaining = Math.abs(count); remaining > 0; remaining--)
+		day = step(day + direction, direction, calendar);
+	return day;
+}
+
+/** Walk in reverse to bound a query. An endpoint can be synthetic, so stop at the
+ * maximum possible travel instead of throwing inside an extended closure. */
+function businessDayBound(
+	day: EpochDay,
+	count: number,
+	direction: 1 | -1,
+	calendar: BusinessCalendar,
+	limit = day + direction * count * MAX_RUN,
+): EpochDay {
+	while (count && day !== limit) {
+		day += direction;
+		if (calendar.isBusinessDay(day)) count--;
+	}
+	return day;
+}
+
+/** Copy the offsets once so a prepared query is independent of later edits. */
+export function prepareReminders(
+	options: ReminderOptions,
+	calendar: BusinessCalendar,
+): {
+	before: number[];
+	unit: "days" | "businessDays";
+	day(due: EpochDay, before: number): EpochDay;
+	window(
+		lo: EpochDay,
+		hi: EpochDay,
+		before: number,
+	): { first: EpochDay; last: EpochDay };
+} {
+	if (!Array.isArray(options?.before))
+		throw new PayruleError("before must be an array of reminder offsets");
+	const { unit = "days" } = options;
+	if (unit !== "days" && unit !== "businessDays")
+		throw new PayruleError("Reminder unit must be days or businessDays");
+	const before = [...new Set(options.before)];
+	for (const offset of before)
+		if (!Number.isInteger(offset) || offset < 0 || offset > MAX_PAYMENT_OFFSET)
+			throw new PayruleError(
+				`Reminder offsets must be integers from 0 to ${MAX_PAYMENT_OFFSET}`,
+			);
+	return {
+		before: before.sort((a, b) => b - a),
+		unit,
+		day: (due, n) =>
+			unit === "days" ? due - n : addBusinessDays(due, -n, calendar),
+		window(lo, hi, n) {
+			if (unit === "days" || !n) return { first: lo + n, last: hi + n };
+			// The nth open day counted back excludes the due day itself. At least n open
+			// days must have elapsed since lo, but fewer than n since the end of hi.
+			// A Friday reminder can therefore cover Saturday, Sunday and Monday dues.
+			const last = businessDayBound(hi, n, 1, calendar);
+			// Use the same cutoff on both sides. A closed range cannot have a
+			// reminder even when the forward search runs out of days.
+			const first = businessDayBound(lo - 1, n, 1, calendar, last) + 1;
+			return { first, last };
+		},
+	};
 }
 
 /**
@@ -312,15 +414,10 @@ export function dueWindow(
 	while (first > left && !calendar.isBusinessDay(first - 1)) first--;
 	while (last < right && !calendar.isBusinessDay(last + 1)) last++;
 	if (!business) return { first: first - grace, last: last - grace };
-	const retreat = (end: EpochDay) => {
-		let d = end;
-		const limit = end - grace * MAX_RUN;
-		for (let remaining = grace; remaining && d > limit;) {
-			if (calendar.isBusinessDay(--d)) remaining--;
-		}
-		return d;
+	return {
+		first: businessDayBound(first, grace, -1, calendar),
+		last: businessDayBound(last + 1, grace, -1, calendar) - 1,
 	};
-	return { first: retreat(first), last: retreat(last + 1) - 1 };
 }
 
 /** Whether two days are in the same month of the same year. */
@@ -335,13 +432,11 @@ export function dueDay(
 	policy: PaymentPolicy,
 	calendar: BusinessCalendar,
 ): EpochDay {
-	let result = day;
 	const grace = policy.grace ?? 0;
-	if (policy.graceUnit === "businessDays") {
-		for (let i = 0; i < grace; i++) result = step(result + 1, 1, calendar);
-	} else {
-		result += grace;
-	}
+	const result =
+		policy.graceUnit === "businessDays"
+			? addBusinessDays(day, grace, calendar)
+			: day + grace;
 	switch (policy.roll ?? "none") {
 		case "following":
 			return step(result, 1, calendar);

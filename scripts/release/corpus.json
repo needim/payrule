@@ -1527,6 +1527,22 @@
 				]
 			},
 			"query": { "from": "2026-01-01", "to": "2036-12-31" }
+		},
+		{
+			"name": "Friday reminders cover weekend overrides and Monday dues after business-day grace",
+			"calendar": { "holidays": ["2026-10-29"] },
+			"series": {
+				"start": "2026-10-28",
+				"rule": { "freq": "daily", "count": 6 },
+				"payment": { "grace": 1, "graceUnit": "businessDays" },
+				"exceptions": [
+					{ "date": "2026-10-28", "moveTo": "2026-10-31" },
+					{ "date": "2026-10-29", "dueDate": "2026-10-31" },
+					{ "date": "2026-10-30", "cancelled": true },
+					{ "date": "2026-11-01", "dueDate": "2026-11-01" }
+				]
+			},
+			"query": { "from": "2026-10-31", "to": "2026-11-02", "by": "dueDate" }
 		}
 	]
 }

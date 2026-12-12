@@ -1,0 +1,339 @@
+import fc from "fast-check";
+import { Temporal } from "temporal-polyfill";
+import { describe, expect, it } from "vite-plus/test";
+import { cases } from "../scripts/release/corpus";
+import {
+	createEngine,
+	type Reminder,
+	type ReminderOptions,
+	type Series,
+	utcDateAdapter,
+} from "../src";
+
+const working = { before: [7, 3, 1], unit: "businessDays" } as const;
+const due = "2026-11-02";
+const holiday = "2026-10-29";
+
+describe("reminders counted back from the final due date", () => {
+	const engine = createEngine({ calendars: { tr: { holidays: [holiday] } } });
+
+	it("counts calendar days or business days and snapshots the offsets without editing them", () => {
+		const calendar = engine.calendar("tr");
+		expect(calendar.reminderDates(due, { before: [1, 7, 3, 1] })).toEqual([
+			"2026-10-26",
+			"2026-10-30",
+			"2026-11-01",
+		]);
+		const dates = ["2026-10-21", "2026-10-27", "2026-10-30"];
+		expect(calendar.reminderDates(due, working)).toEqual(dates);
+		const before = [1, 3, 1, 7];
+		const series = engine.compile({
+			start: "2026-10-31",
+			calendar: "tr",
+			payment: { roll: "following" },
+		});
+		const schedule = series.reminders({ before, unit: "businessDays" });
+		expect(before).toEqual([1, 3, 1, 7]);
+		before.length = 0;
+		const october = schedule.between("2026-10-01", "2026-10-31");
+		expect(october.map((r) => r.reminderDate)).toEqual(dates);
+		expect(october.map((r) => r.dueDate)).toEqual([due, due, due]);
+		expect(october.map((r) => r.before)).toEqual([7, 3, 1]);
+		expect(schedule.between("2026-11-01", "2026-11-30")).toEqual([]);
+		expect(schedule.between(due, holiday)).toEqual([]);
+		expect(calendar.reminderDates(due, { before: [] })).toEqual([]);
+	});
+
+	it("finds every payment sharing a Friday reminder, ordered by original date", () => {
+		const entry = cases.find((c) => c.name.startsWith("Friday reminders"));
+		expect.assert(entry?.calendar);
+		const series = createEngine({
+			calendars: { default: entry.calendar },
+		}).compile(entry.series);
+		const schedule = series.reminders({ before: [1], unit: "businessDays" });
+		const friday = "2026-10-30";
+		const read = () =>
+			schedule
+				.between(friday, friday)
+				.map((r) => [r.originalDate, r.date, r.dueDate, r.moved]);
+		const expected = [
+			["2026-10-28", "2026-10-31", due, true],
+			[holiday, holiday, "2026-10-31", false],
+			["2026-10-31", "2026-10-31", due, false],
+			["2026-11-01", "2026-11-01", "2026-11-01", false],
+		];
+		expect(read()).toEqual(expected);
+		expect(schedule.between("2026-10-31", "2026-11-01")).toEqual([]);
+		series.between("2026-10-01", due, {
+			by: "dueDate",
+			includeCancelled: true,
+		});
+		expect(read()).toEqual(expected);
+	});
+
+	it("keeps a zero offset on a day off and follows distant moves, overrides and changes", () => {
+		const start = "2010-01-01";
+		const series = engine.compile({
+			start,
+			rule: { freq: "yearly" },
+			changes: [
+				{
+					from: "2011-01-01",
+					shift: 1,
+					payment: { grace: 2 },
+					patch: { amount: 45 },
+				},
+			],
+			exceptions: [
+				{ date: start, moveTo: "2026-01-04" },
+				{ date: "2040-01-01", dueDate: "2026-01-04", patch: { paid: true } },
+				{ date: "2041-01-01", moveTo: "2026-01-02", cancelled: true },
+			],
+		});
+		const plan = series.reminders({ before: [0, 1], unit: "businessDays" });
+		const result = plan.between("2026-01-02", "2026-01-04");
+		const originals = [start, "2026-01-01", "2040-01-01"];
+		expect(result.map((r) => r.originalDate)).toEqual([
+			...originals,
+			...originals,
+		]);
+		expect(result.map((r) => r.before)).toEqual([1, 1, 1, 0, 0, 0]);
+		expect(result[1]).toMatchObject({
+			date: "2026-01-02",
+			dueDate: "2026-01-04",
+			reminderDate: "2026-01-02",
+		});
+		expect(result[5]).toMatchObject({
+			dueDate: "2026-01-04",
+			reminderDate: "2026-01-04",
+			patch: { amount: 45, paid: true },
+		});
+	});
+
+	it("avoids evaluating an impossible reminder for a window entirely inside a closure", () => {
+		const january = Temporal.PlainDate.from("2024-01-01");
+		const holidays = Array.from({ length: 366 }, (_, days) =>
+			january.add({ days }).toString(),
+		);
+		const closed = createEngine({
+			calendars: { default: { holidays, weekendDays: [] } },
+		});
+		const options = { before: [1], unit: "businessDays" } as const;
+		const start = "2025-01-01";
+		const schedule = closed.compile({ start }).reminders(options);
+		expect(schedule.between("2024-01-01", "2024-01-01")).toEqual([]);
+		expect(() => closed.calendar().reminderDates(start, options)).toThrow(
+			/No business day within 366 days/,
+		);
+		const edge = closed.compile({ start: "2024-12-31" }).reminders(options);
+		expect(
+			edge.between("2023-12-31", "2023-12-31").map((r) => r.reminderDate),
+		).toEqual(["2023-12-31"]);
+	});
+
+	it("merges definitions and compiled series with their own calendars, defaults and overrides", () => {
+		const items = [
+			{ key: "first", series: engine.compile({ start: due, calendar: "tr" }) },
+			{ key: "second", series: { start: due } },
+			{
+				key: "third",
+				series: { start: "2026-10-28" },
+				reminders: { before: [1] },
+			},
+			{ key: "off", series: { start: due }, reminders: { before: [] } },
+		];
+		const all = engine.remindersBetween(items, "2026-10-01", due, working);
+		expect(all.map((r) => [r.reminderDate, r.key])).toEqual([
+			["2026-10-21", "first"],
+			["2026-10-22", "second"],
+			["2026-10-27", "first"],
+			["2026-10-27", "third"],
+			["2026-10-28", "second"],
+			["2026-10-30", "first"],
+			["2026-10-30", "second"],
+		]);
+		expect(engine.remindersBetween(items, due, due).map((r) => r.key)).toEqual([
+			"first",
+			"second",
+		]);
+		expect(engine.remindersBetween(items, due, holiday)).toEqual([]);
+		expect(() => engine.remindersBetween([], "invalid", due)).toThrow(
+			/Invalid from/,
+		);
+	});
+
+	it("gives each reminder a fresh mutable date even when tied with its due date", () => {
+		const utc = createEngine({ adapter: utcDateAdapter });
+		const start = new Date("2026-11-02T00:00Z");
+		const plan = utc.compile({ start }).reminders({ before: [0, 1] });
+		const read = () => plan.between(new Date("2026-11-01T00:00Z"), start);
+		const [early, same] = read();
+		expect.assert(early && same);
+		early.dueDate.setUTCDate(9);
+		same.reminderDate.setUTCDate(10);
+		expect(same.dueDate.getUTCDate()).toBe(2);
+		expect(read().map((r) => r.reminderDate.getUTCDate())).toEqual([1, 2]);
+		expect(start.getUTCDate()).toBe(2);
+	});
+
+	it("visits only the years around the requested reminders on an unbounded series", () => {
+		const years = new Set<number>();
+		const engine = createEngine({
+			calendars: {
+				default: {
+					holidays(year) {
+						years.add(year);
+						return [`${year}-10-29`];
+					},
+				},
+			},
+		});
+		const rent = engine.compile({
+			start: "1900-11-02",
+			rule: { freq: "monthly" },
+		});
+		const entries = [{ key: "rent", series: rent, reminders: working }];
+		const rows = createEngine().remindersBetween(
+			entries,
+			"2026-10-27",
+			"2026-10-27",
+		);
+		expect(rows.map((r) => [r.dueDate, r.before])).toEqual([[due, 3]]);
+		expect(years).toEqual(new Set([2025, 2026, 2027]));
+	});
+
+	it("rejects invalid offsets and units when preparing a schedule", () => {
+		const series = engine.compile({ start: due });
+		for (const options of [
+			null,
+			{},
+			{ before: 1 },
+			{ before: [1], unit: "weeks" },
+			{ before: [null] },
+		])
+			expect(() => series.reminders(options as never)).toThrow(
+				/before|unit|offsets/,
+			);
+		for (const offset of [-1, 1.1, NaN, Infinity, 3661])
+			expect(() => series.reminders({ before: [offset] })).toThrow(
+				/integers from 0 to 3660/,
+			);
+		expect(() => engine.calendar().reminderDates("bad", working)).toThrow(
+			/Invalid dueDate/,
+		);
+		expect(() => series.reminders(working).between(due, "bad")).toThrow(
+			/Invalid to/,
+		);
+	});
+});
+
+// Walk actual originals and count back on Temporal dates independently of the
+// query's inverse window, even when a later payment moves into the test range.
+function walk(
+	series: Series,
+	options: ReminderOptions,
+	weekendDays: number[],
+	holidays: string[],
+	from: string,
+	to: string,
+) {
+	const compiled = createEngine({
+		calendars: { default: { weekendDays, holidays } },
+	}).compile(series);
+	const expected: Reminder[] = [];
+	const unit = options.unit ?? "days";
+	for (const original of compiled.originals()) {
+		const payment = compiled.occurrence(original);
+		expect.assert(payment);
+		if (payment.cancelled) continue;
+		for (const before of new Set(options.before)) {
+			let day = Temporal.PlainDate.from(payment.dueDate);
+			for (let remaining = before; remaining > 0;) {
+				day = day.subtract({ days: 1 });
+				if (
+					unit === "days" ||
+					(!weekendDays.includes(day.dayOfWeek) &&
+						!holidays.includes(day.toString()))
+				)
+					remaining--;
+			}
+			const reminderDate = day.toString();
+			if (reminderDate >= from && reminderDate <= to)
+				expected.push({ ...payment, reminderDate, before, unit });
+		}
+	}
+	return expected.sort(
+		(a, b) =>
+			a.reminderDate.localeCompare(b.reminderDate) ||
+			a.originalDate.localeCompare(b.originalDate),
+	);
+}
+
+it(
+	"matches a full walk with a fresh and a previously queried calendar",
+	{ timeout: 30_000 },
+	() => {
+		const start = "2026-10-20";
+		const date = (n: number) =>
+			Temporal.PlainDate.from(start).add({ days: n }).toString();
+		const day = fc.integer({ min: -10, max: 30 }).map(date);
+		fc.assert(
+			fc.property(
+				fc.record({
+					weekendDays: fc.subarray([1, 2, 3, 4, 5, 6, 7], { maxLength: 6 }),
+					holidays: fc.array(day, { maxLength: 8 }),
+					before: fc.array(fc.integer({ min: 0, max: 8 }), {
+						minLength: 1,
+						maxLength: 4,
+					}),
+					unit: fc.constantFrom("businessDays" as const, "days" as const),
+					a: day,
+					b: day,
+					moveTo: day,
+					dueDate: day,
+				}),
+				({ weekendDays, holidays, before, unit, a, b, moveTo, dueDate }) => {
+					const [from, to] = a < b ? [a, b] : [b, a];
+					const options = { before, unit };
+					const definition: Series = {
+						start,
+						rule: { freq: "daily", count: 20 },
+						payment: { roll: "modifiedFollowing" },
+						changes: [
+							{
+								from: date(9),
+								shift: -2,
+								payment: { graceUnit: "businessDays", grace: 2 },
+							},
+						],
+						exceptions: [
+							{ date: date(2), dueDate },
+							{ date: date(12), cancelled: true, moveTo },
+							{ date: date(19), moveTo },
+						],
+					};
+					const expected = walk(
+						definition,
+						options,
+						weekendDays,
+						holidays,
+						from,
+						to,
+					);
+					const engine = createEngine({
+						calendars: { default: { weekendDays, holidays } },
+					});
+					const compiled = engine.compile(definition);
+					const schedule = compiled.reminders(options);
+					expect(schedule.between(from, to)).toEqual(expected);
+					compiled.between(start, date(35), {
+						by: "dueDate",
+						includeCancelled: true,
+					});
+					expect(schedule.between(from, to)).toEqual(expected);
+				},
+			),
+			{ numRuns: 160 },
+		);
+	},
+);

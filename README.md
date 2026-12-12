@@ -101,7 +101,7 @@ const payments = engine.between(
 - **Business days.** Named calendars with weekend days and holidays (as dates, or by rule: fixed dates, weekdays of a month, days from Easter, observed off weekends), and the standard conventions: following, preceding, modified following, modified preceding, with grace periods in calendar or business days. `covers` says how far the holidays are known, and `provisional` which due dates may still move.
 - **Edits as functions.** `engine.editOccurrence`, `editFollowing`, `rescheduleFrom`, `endBefore`, `deferOccurrence` and `moveException` return a new series with "only this one", "this and following", "cancel this and following" or "pay this one at the end" merged in; `orphans()` lists the edits a schedule change left without a date. `engine.merge` merges two offline edits of one series, and `compact` stores the same series in fewer records.
 - **For rows and for text.** `mergeException` and `mergeChange` edit one stored record for apps that keep a row per edit; `parseRRule` and `formatRRule` read and write iCalendar `RRULE` text, `formatICS` writes calendar files; `engine.validate` lists every problem of a series without throwing; `engine.diff` previews what an edit changes; `describeRule` puts a rule in words, in English, Turkish or a language of your own.
-- **Fast range queries.** Queries jump straight to the range instead of walking from the first occurrence; `next`, `previous`, `upcoming` (for one series or many) and `isOriginal` answer reminders and validation, and `ordinal`/`size` number installments.
+- **Fast range queries.** Jump to a range by date, due date or reminder date. Use `next`, `previous` and `upcoming` to find payments, `isOriginal` to check dates and `ordinal`/`size` to number installments.
 - **Any date type, no dependencies.** ISO strings by default; adapters for Temporal, `Date`, or your own. The same input always gives the same output.
 
 ## Playground
@@ -247,16 +247,28 @@ The usual choices are to carry the edits over (copy each one with `date` replace
 
 ## Business days
 
+Use a calendar on its own or share it with a payment series.
+
 ```ts
-createEngine({
-  calendars: {
-    default: { weekendDays: [6, 7], holidays: trHolidays },
-    ae: { weekendDays: [6, 7], holidays: aeHolidays },
-  },
+const engine = createEngine({
+	calendars: {
+		tr: { holidays: ["2026-10-29"] },
+	},
 });
 
-payment: { grace: 3, graceUnit: "businessDays", roll: "modifiedFollowing" }
+const calendar = engine.calendar("tr"); // omit the name for the default calendar
+calendar.isBusinessDay("2026-10-29"); // false
+calendar.addBusinessDays("2026-10-28", 3); // "2026-11-03"
+calendar.businessDaysBetween("2026-10-28", "2026-11-03"); // 3
+
+engine.compile({
+	start: "2026-10-28",
+	calendar: "tr",
+	payment: { grace: 3, graceUnit: "businessDays", roll: "modifiedFollowing" },
+});
 ```
+
+`addBusinessDays` skips the starting day, goes backwards for negative counts and keeps the date for zero. `businessDaysBetween` counts after the earlier date through the later one and changes sign when you swap the dates.
 
 | `roll`              | A due date on a non-business day moves to…                                     |
 | ------------------- | ------------------------------------------------------------------------------ |
@@ -285,6 +297,27 @@ series.originals(from); // lazy iterator of original dates
 With Easter or a year-dependent holiday provider, an open-ended business-day search can run past a 400-year Gregorian cycle. After 366,000 quiet days beyond the known holiday horizon it throws. Set a series or rule end to search through a particular date.
 
 Invalid series throw a `PayruleError` from `compile`; `validateRule(rule)` lists a rule's problems without throwing, for forms.
+
+### Reminders
+
+Count back from the final due date. A payment due on Monday 2 November can have all its reminders in October.
+
+```ts
+const rent = engine.compile({
+	start: "2026-10-31",
+	calendar: "tr",
+	rule: { freq: "monthly" },
+	payment: { roll: "following" },
+});
+const reminders = { before: [7, 3, 1], unit: "businessDays" } as const;
+const october = rent.reminders(reminders).between("2026-10-01", "2026-10-31");
+october.map((r) => r.reminderDate); // ["2026-10-21", "2026-10-27", "2026-10-30"]
+
+const entries = [{ key: "rent", series: rent, reminders }];
+engine.remindersBetween(entries, "2026-10-30", "2026-10-30");
+```
+
+Offsets default to calendar days. Zero means the due date. Cancelled payments are skipped and payments sharing a reminder date keep separate rows. For a single known due date, use `calendar.reminderDates(dueDate, reminders)`. Your app handles notification delivery. [Reminder queries](https://payrule.ned.im/queries#reminders)
 
 ## Date libraries
 
