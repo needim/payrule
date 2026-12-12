@@ -5,6 +5,8 @@ import {
 	dueDay,
 	type PaymentPolicy,
 	dueWindow,
+	prepareReminders,
+	type ReminderOptions,
 	validatePolicy,
 } from "./business";
 import {
@@ -129,6 +131,28 @@ export interface Occurrence<D = string, P = Record<string, unknown>> {
 	cancelled: boolean;
 }
 
+/** One reminder for an active payment, with the original date used for edits. */
+export interface Reminder<
+	D = string,
+	P = Record<string, unknown>,
+> extends Occurrence<D, P> {
+	/** When to remind someone about this payment. */
+	reminderDate: D;
+	/** How far ahead of the due date this reminder was requested. */
+	before: number;
+	/** The unit of `before`. */
+	unit: "days" | "businessDays";
+}
+
+/** A reusable query prepared by `CompiledSeries.reminders`. */
+export interface ReminderSchedule<D = string, P = Record<string, unknown>> {
+	/**
+	 * Reminders in `[from, to]`, sorted by reminder date then original date.
+	 * Payments due outside this range can have reminders inside it.
+	 */
+	between(from: D, to: D): Reminder<D, P>[];
+}
+
 /** An exception whose date the rule doesn't give (any more), with the dates around it. */
 export interface Orphan<D = string> {
 	/** The exception's `date`. */
@@ -150,6 +174,11 @@ export interface CompiledSeries<D = string, P = Record<string, unknown>> {
 		to: D,
 		options?: { by?: "date" | "dueDate"; includeCancelled?: boolean },
 	): Occurrence<D, P>[];
+	/**
+	 * Count back from each active occurrence's final due date using this series' calendar.
+	 * Cancelled payments are skipped. The application decides how to handle a paid patch.
+	 */
+	reminders(options: ReminderOptions): ReminderSchedule<D, P>;
 	/**
 	 * The first occurrence after `date` (or on it, with `inclusive`), within 1,000 years. By
 	 * its date, or by its due date with `by: "dueDate"` (the next payment due).
@@ -1048,6 +1077,35 @@ export function compileSeries<D, P>(
 				options?.by === "dueDate",
 				options?.includeCancelled,
 			).map(build);
+		},
+
+		reminders(options) {
+			const plan = prepareReminders(options, calendar);
+			return {
+				between(from, to) {
+					const lo = read(from, "from");
+					const hi = read(to, "to");
+					if (lo > hi) return [];
+					const found: { day: EpochDay; hit: Found<P>; before: number }[] = [];
+					for (const before of plan.before) {
+						const { first, last } = plan.window(lo, hi, before);
+						if (first > last) continue;
+						for (const hit of collect(first, last, true)) {
+							const day = plan.day(hit.day, before);
+							found.push({ day, hit, before });
+						}
+					}
+					found.sort(
+						(a, b) => a.day - b.day || a.hit.original - b.hit.original,
+					);
+					return found.map(({ day, hit, before }) => ({
+						...build(hit),
+						reminderDate: write(day),
+						before,
+						unit: plan.unit,
+					}));
+				},
+			};
 		},
 
 		next(date, options) {

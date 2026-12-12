@@ -1409,6 +1409,13 @@ exports[`corpus > Friday and Saturday weekend with two working days of grace 1`]
 2026-03-03 → 2026-03-03 due 2026-03-05"
 `;
 
+exports[`corpus > Friday reminders cover weekend overrides and Monday dues after business-day grace 1`] = `
+"2026-10-29 → 2026-10-29 due 2026-10-31
+2026-11-01 → 2026-11-01 due 2026-11-01
+2026-10-28 → 2026-10-31 due 2026-11-02 moved
+2026-10-31 → 2026-10-31 due 2026-11-02"
+`;
+
 exports[`corpus > Future installments brought into a closed billing window 1`] = `
 "2027-05-10 → 2027-04-28 due 2026-01-02
 2027-06-10 → 2026-01-03 due 2026-01-03 moved

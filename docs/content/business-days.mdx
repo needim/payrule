@@ -1,7 +1,7 @@
 export const meta = {
 	title: "Business days",
 	description:
-		"Due dates: business calendars with weekends and holidays, grace periods and the following, preceding and modified roll conventions.",
+		"Count and add business days, calculate reminder dates and apply grace periods and roll conventions with a named calendar.",
 	section: "Guide",
 	order: 2,
 };
@@ -38,6 +38,39 @@ createEngine({
 <Callout>
 **Holidays are an input, not stored with the series.** Fix a holiday or add one announced late, and every due date it touches is computed again, past ones included. Keep the day a payment was actually made in your own payment record.
 </Callout>
+
+## Counting business days
+
+Use `engine.calendar()` for the default calendar or pass a name. The same weekends, holidays and substitute days apply to payments and to calculations you make without a series.
+
+```ts twoslash
+import { createEngine } from "payrule";
+// ---cut---
+const engine = createEngine({
+	calendars: { tr: { holidays: ["2026-10-29"] } },
+});
+const calendar = engine.calendar("tr");
+calendar.isHoliday("2026-10-29"); // => true
+calendar.isWeekend("2026-10-31"); // => true
+calendar.isBusinessDay("2026-10-30"); // => true
+calendar.addBusinessDays("2026-10-28", 3); // => "2026-11-03"
+calendar.addBusinessDays("2026-11-03", -3); // => "2026-10-28"
+calendar.businessDaysBetween("2026-10-28", "2026-11-03"); // => 3
+```
+
+Counting forward from Wednesday 28 October skips Thursday's holiday and the weekend. The three business days are Friday, Monday and Tuesday. `addBusinessDays` starts one day away in either direction. Zero keeps the given date, even on a day off. It accepts up to 366,000 steps in either direction and throws if a step finds no business day within 366 days.
+
+`businessDaysBetween` excludes the earlier date and includes the later one. Swap the arguments to get the negative count. Two equal dates give zero.
+
+For a known due date, `reminderDates` counts back from that date. For a recurring payment, [query its reminders](/queries#reminders) so edits and cancellations are taken into account.
+
+```ts twoslash
+import { createEngine } from "payrule";
+const calendar = createEngine({ calendars: { tr: { holidays: ["2026-10-29"] } } }).calendar("tr");
+// ---cut---
+calendar.reminderDates("2026-11-02", { before: [7, 3, 1], unit: "businessDays" });
+// => ["2026-10-21", "2026-10-27", "2026-10-30"]
+```
 
 ## Holidays by rule
 

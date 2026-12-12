@@ -1,9 +1,13 @@
 import { requireCount, checkChanges, checkInstallments } from "./invariants";
 import { type DateAdapter, isoDateAdapter } from "./adapters";
 import {
+	addBusinessDays,
 	type BusinessCalendar,
+	type Calendar,
 	type CalendarSpec,
 	createBusinessCalendar,
+	prepareReminders,
+	type ReminderOptions,
 } from "./business";
 import {
 	type EpochDay,
@@ -36,6 +40,7 @@ import {
 	type Exception,
 	type Occurrence,
 	type Orphan,
+	type Reminder,
 	type Series,
 } from "./series";
 
@@ -105,9 +110,20 @@ export interface KeyedSeries<K, D, P> {
 	series: Series<D, P> | Pick<CompiledSeries<D, P>, "between">;
 }
 
+/** A payment series and its reminder preferences for a multi-series query. */
+export interface KeyedReminderSeries<K, D, P> {
+	key: K;
+	/** A definition or a series compiled with its own calendar. */
+	series: Series<D, P> | CompiledSeries<D, P>;
+	/** Overrides the query's defaults for this entry. Pass `{ before: [] }` to skip it. */
+	reminders?: ReminderOptions;
+}
+
 export interface Engine<D> {
 	/** The engine's date adapter. */
 	readonly adapter: DateAdapter<D>;
+	/** The named business calendar, or `"default"` when called without a name. */
+	calendar(name?: string): Calendar<D>;
 	/** Validates a series and prepares it for queries. Throws a `PayruleError` if invalid. */
 	compile<P = Record<string, unknown>>(
 		series: Series<D, P>,
@@ -145,6 +161,17 @@ export interface Engine<D> {
 		to: D,
 		options?: { by?: "date" | "dueDate"; includeCancelled?: boolean },
 	): (Occurrence<D, P> & { key: K })[];
+	/**
+	 * Reminders in `[from, to]`, sorted by reminder date. Ties follow the order of
+	 * `items`, then original date. Each entry uses its own calendar. Without settings
+	 * on the entry or the query, it gets one reminder on the due date.
+	 */
+	remindersBetween<K, P = Record<string, unknown>>(
+		items: Iterable<KeyedReminderSeries<K, D, P>>,
+		from: D,
+		to: D,
+		options?: ReminderOptions,
+	): (Reminder<D, P> & { key: K })[];
 	/**
 	 * The next `count` occurrences of many series on or after `from`, merged and in order: "the
 	 * next five payments", whoever they are for. By date, or by due date with `by: "dueDate"`;
@@ -584,6 +611,40 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 
 	const engine: Engine<D> = {
 		adapter,
+		calendar(name = "default") {
+			const calendar = calendars.get(name);
+			if (!calendar)
+				throw new PayruleError(`Unknown calendar ${JSON.stringify(name)}`);
+			const write = writeDate ?? dateOf;
+			return {
+				isWeekend: (date) => calendar.isWeekend(toDay(date, "date")),
+				isHoliday: (date) => calendar.isHoliday(toDay(date, "date")),
+				isBusinessDay: (date) => calendar.isBusinessDay(toDay(date, "date")),
+				addBusinessDays(date, count) {
+					if (!Number.isInteger(count) || Math.abs(count) > MAX_SEARCH_DAYS)
+						throw new PayruleError(
+							`count must be an integer between -${MAX_SEARCH_DAYS} and ${MAX_SEARCH_DAYS}`,
+						);
+					return write(addBusinessDays(toDay(date, "date"), count, calendar));
+				},
+				businessDaysBetween(from, to) {
+					const start = toDay(from, "from");
+					const end = toDay(to, "to");
+					const lo = Math.min(start, end);
+					const hi = Math.max(start, end);
+					const direction = start < end ? 1 : -1;
+					let count = 0;
+					for (let day = lo + 1; day <= hi; day++)
+						if (calendar.isBusinessDay(day)) count += direction;
+					return count;
+				},
+				reminderDates(dueDate, options) {
+					const due = toDay(dueDate, "dueDate");
+					const plan = prepareReminders(options, calendar);
+					return plan.before.map((n) => write(plan.day(due, n)));
+				},
+			};
+		},
 		compile,
 		validate: (series) => issueTexts(engine.issues(series)),
 		issues: (series) =>
@@ -601,6 +662,28 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 				hi,
 				betweenOptions,
 			) as never;
+		},
+
+		remindersBetween<K, P>(
+			items: Iterable<KeyedReminderSeries<K, D, P>>,
+			from: D,
+			to: D,
+			options: ReminderOptions = { before: [0] },
+		) {
+			if (toDay(from, "from") > toDay(to, "to")) return [];
+			const found: { day: EpochDay; key: K; reminder: Reminder<D, P> }[] = [];
+			for (const { key, series, reminders } of items) {
+				const compiled = isCompiled(series) ? series : compile(series);
+				const schedule = compiled.reminders(reminders ?? options);
+				for (const reminder of schedule.between(from, to))
+					found.push({
+						day: toDay(reminder.reminderDate, "reminderDate"),
+						key,
+						reminder,
+					});
+			}
+			found.sort((a, b) => a.day - b.day);
+			return found.map(({ key, reminder }) => ({ ...reminder, key }));
 		},
 
 		upcoming(items, from, count, upcomingOptions) {
