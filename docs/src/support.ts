@@ -312,7 +312,7 @@ export function nextUnpaid<K>(
 	for (let ask = count * 3; ; ask *= 4) {
 		const ahead = engine.upcoming(items, today, ask, { by: "dueDate" });
 		const found = ahead.filter(isUnpaid).slice(0, count);
-		if (found.length === count || ahead.length < ask || ask >= 1024)
-			return found;
+		// Every paid one is a stored edit, so this ends.
+		if (found.length === count || ahead.length < ask) return found;
 	}
 }

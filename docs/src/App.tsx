@@ -85,6 +85,7 @@ import {
 	type PlaygroundState,
 	type EntryData,
 	type Patch,
+	deferCheck,
 	patchesTouching,
 	scheduleAt,
 } from "./model";
@@ -1049,7 +1050,9 @@ export function App() {
 									<StoryComposer
 										rows={rows}
 										disabled={!!state.removed}
-										ends={compiled.series?.size() != null}
+										deferrable={(original) =>
+											deferCheck(engine, state, original)
+										}
 										replaces={viewingPast ? steps.length - 1 - selected : 0}
 										onAdd={(action) => {
 											applyComposer(action);
@@ -1159,7 +1162,7 @@ export function App() {
 					onDelete={() => setModal({ kind: "delete", row: modal.row })}
 					onSchedule={() => setModal({ kind: "schedule", row: modal.row })}
 					onDefer={
-						compiled.series?.size() != null
+						deferCheck(engine, state, modal.row.original) === "ok"
 							? () =>
 									run(
 										{ type: "defer", date: modal.row.original },
@@ -2342,14 +2345,14 @@ const SCOPE_LABEL: Record<Scope, string> = {
 function StoryComposer({
 	rows,
 	disabled,
-	ends,
+	deferrable,
 	replaces,
 	onAdd,
 }: {
 	rows: Row[];
 	disabled: boolean;
-	/** Whether the series has an end, which postponing to the end needs. */
-	ends: boolean;
+	/** Whether an occurrence can be postponed to the end (`deferCheck`). */
+	deferrable: (original: string) => "ok" | "noEnd" | "blocked";
 	/** Steps after the selected one, which a new step replaces. */
 	replaces: number;
 	onAdd: (action: ComposerAction) => void;
@@ -2477,10 +2480,11 @@ function StoryComposer({
 				};
 			case "schedule":
 				return { text: `Opens the schedule form, changing it from ${at} on` };
-			case "defer":
+			case "defer": {
 				if (row.cancelled)
 					return { text: `${at} is already cancelled`, noop: true };
-				return ends
+				const check = deferrable(row.original);
+				return check === "ok"
 					? {
 							text: (
 								<>
@@ -2488,10 +2492,16 @@ function StoryComposer({
 								</>
 							),
 						}
-					: {
-							text: "Only a series with an end (a count or an end date) can postpone to its end",
-							noop: true,
-						};
+					: check === "noEnd"
+						? {
+								text: "Only a series with an end (a count or an end date) can postpone to its end",
+								noop: true,
+							}
+						: {
+								text: "The date after the last still holds edits of a payment the end cancelled, so nothing can be added there",
+								noop: true,
+							};
+			}
 			case "delete":
 				return {
 					text:

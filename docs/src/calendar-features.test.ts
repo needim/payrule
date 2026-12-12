@@ -3,7 +3,7 @@ import { createEngine } from "../../src";
 import { derive } from "./explain";
 import { exportCode, exportInput } from "./export";
 import { stepMark } from "./marks";
-import type { PlaygroundState } from "./model";
+import { deferCheck, type PlaygroundState } from "./model";
 import { fromForm, toForm } from "./schedule";
 import { decodeShared, encodeShared, type Shared } from "./share";
 import { applyOp, replay, type Step } from "./story";
@@ -154,6 +154,46 @@ describe("postponing to the end", () => {
 			["2026-03-15", false, 400],
 			["2026-04-15", false, 300],
 		]);
+	});
+
+	it("takes the payment's own note with it", () => {
+		const noted = applyOp(
+			plan,
+			{
+				type: "editOnly",
+				date: "2026-01-15",
+				patch: { note: "card declined" },
+			},
+			without,
+		);
+		const state = applyOp(
+			noted,
+			{ type: "defer", date: "2026-01-15" },
+			without,
+		);
+		const occurrence = without.compile(state.series).occurrence("2026-04-15");
+		expect(occurrence?.patch?.note).toBe("card declined");
+	});
+
+	it("isn't offered where the date after the last still holds a cancelled payment's edits", () => {
+		const year = entry({
+			start: "2026-01-15",
+			rule: { freq: "monthly", count: 12 },
+		});
+		const priced = applyOp(
+			year,
+			{ type: "editOnly", date: "2026-10-15", patch: { amount: 999 } },
+			without,
+		);
+		const ended = applyOp(
+			priced,
+			{ type: "deleteFollowing", date: "2026-10-15" },
+			without,
+		);
+		expect(deferCheck(without, ended, "2026-02-15")).toBe("blocked");
+		expect(deferCheck(without, year, "2026-02-15")).toBe("ok");
+		const endless = entry({ start: "2026-01-15", rule: { freq: "monthly" } });
+		expect(deferCheck(without, endless, "2026-02-15")).toBe("noEnd");
 	});
 
 	it("is skipped on a series without an end, and survives a shared link", async () => {

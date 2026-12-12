@@ -56,7 +56,7 @@ function offered(entry: Entry, date: string): Step[] {
 	const row = rowOf(engine, entry, date, today);
 	if (!row) return [];
 	const cancelled = row.status === "cancelled";
-	const moved = deferredTo(entry, date) !== null;
+	const moved = deferredTo(engine, entry, date) !== null;
 	const edited = entry.series.exceptions?.some((e) => e.date === date) ?? false;
 	const steps: Step[] = [];
 	if (cancelled) {
@@ -120,13 +120,20 @@ describe("the occurrence sheet's actions on a loan", () => {
 				(picks) => {
 					let entry = loan;
 					let owed = COUNT;
-					const history: { entry: Entry; owed: number }[] = [];
+					// Each deferral, found from the payments themselves: the cancelled date and the
+					// one the deferral added.
+					let deferrals = new Map<string, string>();
+					const history: {
+						entry: Entry;
+						owed: number;
+						deferrals: Map<string, string>;
+					}[] = [];
 					const log: string[] = [];
 					for (const [which, action, undo] of picks) {
 						if (undo && history.length) {
 							const last = history.pop();
 							if (!last) break;
-							({ entry, owed } = last);
+							({ entry, owed, deferrals } = last);
 							log.push("undo");
 							continue;
 						}
@@ -138,12 +145,30 @@ describe("the occurrence sheet's actions on a loan", () => {
 						if (!step) continue;
 						log.push(step.name);
 						const next = step.apply();
-						history.push({ entry, owed });
+						history.push({ entry, owed, deferrals });
 						owed = step.owed(owed);
+						if (step.name.startsWith("defer ")) {
+							const had = new Set(payments(entry).map((p) => p.date));
+							const added = payments(next).find((p) => !had.has(p.date));
+							if (!added) throw new Error(`${step.name} added no payment`);
+							deferrals = new Map(deferrals).set(target.date, added.date);
+						}
 						entry = next;
-						expect(engine.issues(entry.series), log.join(", ")).toEqual([]);
-						const active = payments(entry).filter((p) => !p.cancelled);
-						expect(active.length, log.join(", ")).toBe(owed);
+						const why = log.join(", ");
+						expect(engine.issues(entry.series), why).toEqual([]);
+						const now = payments(entry);
+						expect(now.filter((p) => !p.cancelled).length, why).toBe(owed);
+						// A deferred payment can't be brought back alone while the one added for it is
+						// still there to pay; once that one is gone, nothing holds it.
+						for (const [cancelled, added] of deferrals) {
+							const was = now.find((p) => p.date === cancelled);
+							if (!was?.cancelled) continue;
+							const live = now.some((p) => p.date === added && !p.cancelled);
+							const restorable = offered(entry, cancelled).some((o) =>
+								o.name.startsWith("restore "),
+							);
+							expect(restorable, `${why}: restore ${cancelled}`).toBe(!live);
+						}
 					}
 				},
 			),

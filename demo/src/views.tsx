@@ -528,11 +528,7 @@ export function MonthView() {
 					})
 				}
 			/>
-			{state.newer && (
-				<p className="mw-note" data-mark="moved">
-					{f.t.newer}
-				</p>
-			)}
+			{state.newer && <p className="mw-note">{f.t.newer}</p>}
 			<MonthNav />
 			<Summary ref={card} rows={rows} />
 			<PersonFilter />

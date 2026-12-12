@@ -453,7 +453,7 @@ function OccurrenceView({
 			? daysUntil(engine, today, occurrence.dueDate, unit)
 			: null;
 	// Put off to the end: restoring it alone would leave the plan a payment longer.
-	const movedTo = deferredTo(entry, date);
+	const movedTo = deferredTo(engine, entry, date);
 	const recurring = entry.plan.repeat !== "once";
 	const cancelled = row.status === "cancelled";
 	const paid = row.status === "paid";

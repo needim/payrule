@@ -19,6 +19,9 @@ import {
 	previewDefer,
 	remindersDue,
 	rowOf,
+	updateEntry,
+	draftOf,
+	restoreOccurrence,
 	scheduleOf,
 } from "../src/model.ts";
 import {
@@ -207,6 +210,26 @@ describe("reminders", () => {
 		});
 	});
 
+	test("the next payment looks past any number paid ahead", () => {
+		let weekly = createEntry(
+			"weekly",
+			draft({
+				name: "Cleaning",
+				start: "2026-12-14",
+				plan: { repeat: "weekly", roll: "none", count: null },
+			}),
+		);
+		const compiled = engine.compile(weekly.series);
+		let date: string | null = "2026-12-14";
+		for (let i = 0; i < 600 && date; i++) {
+			weekly = markPaid(engine, weekly, date, true);
+			date = compiled.nextOriginal(date);
+		}
+		expect(nextDue(engine, [weekly], today)?.occurrence.originalDate).toBe(
+			date,
+		);
+	});
+
 	test("the next payment to pay, across entries, skipping paid ones", () => {
 		expect(nextDue(engine, [rent, internet], today)?.id).toBe(
 			"internet:2026-12-15",
@@ -316,11 +339,35 @@ describe("paying at the end", () => {
 		).toBe("2026-10-05");
 	});
 
+	test("a deferral ends when the added payment goes, and follows it to a new schedule", () => {
+		const deferred = deferPayment(engine, loan, "2026-11-05");
+		// Ended before the added payment: nothing holds the deferred one any more.
+		const ended = cancelOccurrence(engine, deferred, "2027-01-05", "following");
+		expect(deferredTo(engine, ended, "2026-11-05")).toBeNull();
+		const restored = restoreOccurrence(engine, ended, "2026-11-05");
+		expect(row(restored, "2026-11-05").status).not.toBe("cancelled");
+		expect(
+			restored.series.exceptions?.find((e) => e.date === "2026-11-05")?.patch
+				?.deferredTo,
+		).toBeUndefined();
+		// A new schedule from December moves the added payment; the pointer moves with it.
+		const form = draftOf(engine, deferred, "2026-11-20");
+		const moved = updateEntry(
+			engine,
+			deferred,
+			{ ...form, plan: { ...form.plan, repeat: "firstBusinessDay" } },
+			"2026-11-20",
+		);
+		const to = deferredTo(engine, moved, "2026-11-05");
+		expect(to).not.toBeNull();
+		expect(to && row(moved, to).status).toBe("upcoming");
+	});
+
 	test("a deferred payment records where it went and can't be restored alone", () => {
 		const deferred = deferPayment(engine, loan, "2026-11-05");
-		expect(deferredTo(deferred, "2026-11-05")).toBe("2027-01-05");
-		expect(deferredTo(deferred, "2026-10-05")).toBeNull();
-		expect(deferredTo(loan, "2026-11-05")).toBeNull();
+		expect(deferredTo(engine, deferred, "2026-11-05")).toBe("2027-01-05");
+		expect(deferredTo(engine, deferred, "2026-10-05")).toBeNull();
+		expect(deferredTo(engine, loan, "2026-11-05")).toBeNull();
 		// Its row is cancelled, so the totals leave it out; the added payment is the active one.
 		expect(row(deferred, "2026-11-05").status).toBe("cancelled");
 		expect(row(deferred, "2027-01-05").amount).toBe(1200);

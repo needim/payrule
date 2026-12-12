@@ -240,12 +240,11 @@ export const deferOccurrence = (
 	state: PlaygroundState,
 	original: string,
 ) => {
-	// The entry's own values stand in where the payment inherits them, so a later "this and
-	// following" edit (a raise) doesn't leave the added payment without its amount.
+	// Everything but whether it was paid goes with the payment: its own amount, name or note.
+	// The entry's values stand in where the payment inherits them (a later "this and following"
+	// raise doesn't leave the added payment without its amount), and no note is an empty one.
 	const { paid: _, ...data } = state.data;
-	const defaults: Patch = Object.fromEntries(
-		Object.entries(data).filter(([, value]) => value !== undefined),
-	);
+	const defaults: Patch = { ...data, note: data.note ?? "" };
 	return withSeries(
 		state,
 		engine.deferOccurrence(state.series, original, {
@@ -254,6 +253,25 @@ export const deferOccurrence = (
 		}),
 	);
 };
+
+/**
+ * Whether an occurrence can be postponed to the end: the series needs an end ("noEnd"), and the
+ * date after its last must be free ("blocked" when a payment cancelled with the end left its
+ * edits there, or the occurrence is already cancelled).
+ */
+export function deferCheck(
+	engine: Engine<string>,
+	state: PlaygroundState,
+	original: string,
+): "ok" | "noEnd" | "blocked" {
+	if (engine.compile(state.series).size() === null) return "noEnd";
+	try {
+		deferOccurrence(engine, state, original);
+		return "ok";
+	} catch {
+		return "blocked";
+	}
+}
 
 /** Ends the series right before this original date. */
 export const deleteFollowing = (state: PlaygroundState, original: string) =>

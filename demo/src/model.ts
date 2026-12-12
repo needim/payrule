@@ -438,8 +438,9 @@ export function nextDue(
 	today: string,
 ): Row | null {
 	const byId = new Map(entries.map((entry) => [entry.id, entry]));
-	// A few at a time: the ones ahead are rarely paid already, but can be.
-	for (let count = 8; count <= 512; count *= 4) {
+	// A few at a time: the ones ahead are rarely paid already, but can be. Every paid one is a
+	// stored edit, so the search ends: at an unpaid payment or when the series run out.
+	for (let count = 8; ; count *= 4) {
 		const next = engine.upcoming(
 			entries.map((entry) => ({
 				key: entry.id,
@@ -456,7 +457,6 @@ export function nextDue(
 		}
 		if (next.length < count) return null;
 	}
-	return null;
 }
 
 export interface Totals {
@@ -646,7 +646,11 @@ export const restoreOccurrence = (
 ): Entry =>
 	withSeries(
 		entry,
-		engine.editOccurrence(entry.series, date, { cancelled: null }),
+		// A deferral whose added payment is gone (`deferredTo` is null then) leaves its note.
+		engine.editOccurrence(entry.series, date, {
+			cancelled: null,
+			unset: ["deferredTo"],
+		}),
 	);
 
 /**
@@ -654,9 +658,20 @@ export const restoreOccurrence = (
  * was added for it: bringing it back alone would leave the plan one payment longer, so the app
  * offers no restore or reset for it (Undo takes the whole deferral back).
  */
-export const deferredTo = (entry: Entry, date: string): string | null =>
-	entry.series.exceptions?.find((e) => e.date === date && e.cancelled)?.patch
-		?.deferredTo ?? null;
+export function deferredTo(
+	engine: Engine<string>,
+	entry: Entry,
+	date: string,
+): string | null {
+	const to = entry.series.exceptions?.find(
+		(e) => e.date === date && e.cancelled,
+	)?.patch?.deferredTo;
+	if (to == null) return null;
+	// Only while the added payment is still there to pay: ended before it, cancelled, or moved
+	// by a new schedule, the deferral is over and this payment can come back on its own.
+	const added = compiledOf(engine, entry.series).occurrence(to);
+	return added && !added.cancelled ? to : null;
+}
 
 /**
  * Whether a payment can be put off to the end of its entry: one of a series with an end (a
@@ -732,7 +747,7 @@ export function previewDefer(
 	} catch {
 		return null;
 	}
-	const to = deferredTo(deferred, date);
+	const to = deferredTo(engine, deferred, date);
 	return to === null ? null : rowOf(engine, deferred, to, today);
 }
 
@@ -802,6 +817,49 @@ function carryOrphans(
 		.flat()
 		.sort((a, b) => a.date.localeCompare(b.date));
 	return { ...series, exceptions };
+}
+
+/**
+ * A new schedule gives the payments from `from` on new dates, paired one to one in order (as
+ * `carryOrphans` pairs their histories). A payment put off to the end points at the date added
+ * for it (`deferredTo`); that date moves with its pair, so the pointer does too.
+ */
+function remapDeferrals(
+	engine: Engine<string>,
+	old: EntrySeries,
+	series: EntrySeries,
+	from: string,
+	at: string,
+): EntrySeries {
+	const after = compiledOf(engine, series);
+	const stale = new Set(
+		(series.exceptions ?? []).flatMap((e) => {
+			const to = e.patch?.deferredTo;
+			return to !== undefined && to >= from && !after.isOriginal(to)
+				? [to]
+				: [];
+		}),
+	);
+	if (stale.size === 0) return series;
+	const last = [...stale].sort().at(-1) ?? "";
+	const paired = new Map<string, string>();
+	const replacements = after.originals(at);
+	for (const original of compiledOf(engine, old).originals(from)) {
+		if (original > last) break;
+		const target = replacements.next();
+		if (target.done) break;
+		paired.set(original, target.value);
+	}
+	return {
+		...series,
+		exceptions: (series.exceptions ?? []).map((e) => {
+			const to = e.patch?.deferredTo;
+			const now = to === undefined ? undefined : paired.get(to);
+			return now === undefined
+				? e
+				: { ...e, patch: { ...e.patch, deferredTo: now } };
+		}),
+	};
 }
 
 /**
@@ -879,6 +937,7 @@ export function updateEntry(
 		}
 		at = replacement?.from ?? from;
 		series = carryOrphans(engine, entry.series, series, from, at);
+		series = remapDeferrals(engine, entry.series, series, from, at);
 		// The form shows the selected payment's price. Its new date can precede
 		// a dated raise. Check after carrying any one-off amount to that date.
 		if (
