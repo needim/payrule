@@ -1977,6 +1977,11 @@ tr.cancelled .due-under {
 	display: none;
 }
 
+/* A provisional due date's mark, under the date on the phone like the due date itself. */
+.provisional-under {
+	display: none;
+}
+
 .amount.changed {
 	color: var(--violet);
 }
@@ -2260,6 +2265,9 @@ tr.divider .from {
 	}
 	.due-under {
 		display: block;
+	}
+	.provisional-under {
+		display: inline-flex;
 	}
 	.cell-due {
 		max-width: 0;
@@ -3785,19 +3793,36 @@ table.flow .running {
 
 /* A provisional due date: it depends on days the calendar's holidays aren't known for yet. The
    holiday mark (a fact of the calendar), dashed because it isn't settled. */
-.badge.provisional {
-	border-color: var(--tone-line);
-	border-style: dashed;
-	background: transparent;
+/* A due date that may still move: a small calendar-clock after it, in the holiday mark. The status
+   cell has no room for a word beside the paid toggle, and the doubt is the due date's. */
+.provisional-mark {
+	display: inline-flex;
+	vertical-align: -1px;
+	width: auto;
+	height: auto;
+	margin-left: 6px;
+	padding: 0;
+	border: 0;
+	border-radius: 0;
+	background: none;
 	color: var(--tone);
 	cursor: help;
 }
 
-/* Above the cash flow: the next payments due and the reminders before them, side by side, on one
-   hairline box like the totals; stacked on a phone. */
+.cell-due {
+	white-space: nowrap;
+}
+
+.provisional-mark svg {
+	width: 12px;
+	height: 12px;
+}
+
+/* Above the cash flow: the next payments due, then the reminders before them, on one hairline box
+   like the totals. Stacked: side by side, half the ledger pane left a name a few letters. */
 .flow-next {
 	display: grid;
-	grid-template-columns: repeat(2, minmax(0, 1fr));
+	grid-template-columns: minmax(0, 1fr);
 	margin: 0 16px;
 	border: 1px solid var(--border);
 	border-radius: 10px;
@@ -3812,21 +3837,11 @@ table.flow .running {
 }
 
 .flow-next > section + section {
-	border-left: 1px solid var(--border);
+	border-top: 1px solid var(--border);
 }
 
 .flow-next .flow-shares > li > span:first-child {
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
-}
-
-@media (max-width: 640px) {
-	.flow-next {
-		grid-template-columns: minmax(0, 1fr);
-	}
-	.flow-next > section + section {
-		border-top: 1px solid var(--border);
-		border-left: 0;
-	}
 }

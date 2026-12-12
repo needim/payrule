@@ -1,5 +1,6 @@
 import { Input } from "@ui-sdk/react/input";
 import {
+	CalendarClock,
 	CalendarDays,
 	ChevronDown,
 	Code,
@@ -1358,6 +1359,27 @@ function describePatch(patch: Patch): string {
 	return parts.join(", ") || "no changes";
 }
 
+/** A due date that may still move: it depends on days whose holidays aren't known yet. */
+function ProvisionalMark() {
+	return (
+		<Tooltip>
+			<TooltipTrigger
+				render={<span role="img" />}
+				className="provisional-mark"
+				data-mark="holiday"
+				aria-label="Provisional due date"
+			>
+				<CalendarClock size={12} aria-hidden="true" />
+			</TooltipTrigger>
+			<TooltipContent className="tooltip tooltip-wide">
+				Provisional. The due date depends on days whose holidays aren’t known
+				yet (the feasts are listed for {HOLIDAYS_KNOWN.from.slice(0, 4)}–
+				{HOLIDAYS_KNOWN.to.slice(0, 4)}), so it may still move.
+			</TooltipContent>
+		</Tooltip>
+	);
+}
+
 function EntryCard({
 	data,
 	disabled,
@@ -1645,10 +1667,20 @@ function OccurrenceTable({
 										)}
 										{/* On a phone the Due column is hidden: a due date that isn't
 										    the date shows under it. */}
-										{occurrence && occurrence.dueDate !== occurrence.date && (
+										{occurrence && occurrence.dueDate !== occurrence.date ? (
 											<span className="due-under">
 												due {formatDate(occurrence.dueDate)}
+												{row.provisional && !row.cancelled && (
+													<ProvisionalMark />
+												)}
 											</span>
+										) : (
+											row.provisional &&
+											!row.cancelled && (
+												<span className="provisional-under">
+													<ProvisionalMark />
+												</span>
+											)
 										)}
 									</td>
 									<td className="cell-due">
@@ -1671,6 +1703,9 @@ function OccurrenceTable({
 													<span className="date">
 														{formatDate(occurrence.dueDate)}
 													</span>
+												)}
+												{row.provisional && !row.cancelled && (
+													<ProvisionalMark />
 												)}
 											</>
 										) : (
@@ -1710,24 +1745,6 @@ function OccurrenceTable({
 											)}
 											{occurrence?.moved && (
 												<span className="badge moved">Moved</span>
-											)}
-											{row.provisional && (
-												<Tooltip>
-													<TooltipTrigger
-														render={<span />}
-														className="badge provisional"
-														data-mark="holiday"
-													>
-														Provisional
-													</TooltipTrigger>
-													<TooltipContent className="tooltip tooltip-wide">
-														The due date depends on days whose holidays aren’t
-														known yet (the feasts are listed for{" "}
-														{HOLIDAYS_KNOWN.from.slice(0, 4)}–
-														{HOLIDAYS_KNOWN.to.slice(0, 4)}), so it may still
-														move.
-													</TooltipContent>
-												</Tooltip>
 											)}
 											{row.changed
 												.filter((k) => k !== "amount" && k !== "note")
