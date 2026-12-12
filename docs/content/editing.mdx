@@ -328,6 +328,8 @@ An edit to every occurrence isn't a change or an exception: it is an edit to the
 
 Two devices edit the same series offline, or two people do. `merge` takes the version both started from and the two edited ones, and keeps what each side changed. It matches exceptions by original date and changes by `from` and whether they set a rule. It merges patches key by key.
 
+PayRule doesn't sync. Storing versions, moving them between devices and remembering the version both sides started from are your app's job. When it has all three, `merge` combines them.
+
 ```ts twoslash
 import { createEngine, type Series } from "payrule";
 const engine = createEngine();
