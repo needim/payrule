@@ -348,9 +348,17 @@ For changes, conflict paths distinguish `changes[2026-01-15].schedule.payment` f
 
 If one device pushes the 15 January schedule into February while the other changes its grace period, the schedule stays in February. The edit at the old date is reported in `conflicts` so the app can offer to reapply it. If both devices reschedule June's payment, one to the 5th and the other to the 25th, the preferred version supplies the date. PayRule uses the original payment date saved as the anchor to recognise these moves. When several schedules share an anchor in a version, it keeps matching those rows by `from`.
 
-When one device moves the second schedule earlier, it can cut off the last installment of the first schedule on the other device. PayRule moves the second schedule past that installment and makes room for its payments in turn. The terms attached to each schedule travel with it. Independent dated prices stay on their dates.
+When one device moves the second schedule earlier, it can cut off the last installment of the first schedule on the other device. PayRule moves the second schedule past that installment and makes room for its payments in turn. A schedule can take effect on 4 February and have its first payment on 15 February. An edit to that first payment can still replace the schedule when the other device has pushed its start past 4 February. The terms attached to each schedule travel with it. Independent dated prices stay on their dates. A conflict over a different payment's date leaves the installment count intact.
+
+Two devices can also choose different installments of the same loan. Suppose four monthly payments start on 15 January. One device switches to the 7th from the first payment, the other to the 5th from the third. Both edits keep the remaining count. The first schedule gets two payments, on 7 February and 7 March. The second gets the other two, on 5 April and 5 May. Each keeps its own price.
+
+Suppose a pause sets a new price on 4 February. One device pushes the pause to 8 February. The other changes the price on 4 February and moves the next payment to 8 February. The merged payment takes the price from the pushed pause. The edit on 4 February appears in `conflicts`, even though the pause and the payment now share a date.
 
 A new schedule can also hide an extension. Suppose a loan has four monthly installments starting on 15 January. One device changes the payment day to the 5th from March on. The other defers February. PayRule can reapply the single deferral on the combined schedule, leaving four payments on 15 January, 5 March, 5 April and 5 May.
+
+The replacement records which values travelled. Suppose one device defers February to 15 May with `carry: ["amount"]`. The other switches to every two months starting on 15 March. In the merged plan, 15 May is a regular installment. Only the new replacement on 15 July receives February's special price. February's receipt stays on February. If the old replacement has a separate edit or PayRule cannot reproduce its payment data at the new end, it reports a conflict.
+
+If the other device has a cancellation or receipt left over from a former schedule on 15 May, the replacement keeps its own data. The old edit appears in `conflicts` at `exceptions[2026-05-15]`. If the other device instead ends the loan before April, the earlier end stays in effect and `conflicts` reports `until`. Lifting that limit later reveals just one additional installment for the deferral.
 
 Check these results before saving.
 

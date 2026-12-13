@@ -54,7 +54,7 @@
 		"test:cycle": "bun scripts/calendar-cycle.ts",
 		"test:fuzz": "node scripts/fuzz.ts",
 		"test:replay": "bun scripts/replay.ts",
-		"test:exhaustive": "bun tests/monthly-merge.exhaustive.ts",
+		"test:exhaustive": "bun tests/monthly-merge.exhaustive.ts && bun tests/merge-reference.exhaustive.ts",
 		"test:mutation": "node scripts/mutations.ts",
 		"test:mutation:sweep": "node scripts/mutation-sweep.ts",
 		"test:regressions": "pnpm test tests/regressions.test.ts && pnpm docs:test src/regressions.test.ts && pnpm demo:test tests/regressions.test.ts && pnpm test:replay",

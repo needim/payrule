@@ -85,9 +85,18 @@ it.each([
 	{ type: "editFollowing", date: "2026-01-01", patch: { amount: {} } },
 	{ type: "paid", date: "2026-01-32", paid: true },
 	{ type: "setPayment" },
+	{ type: "setPayment", fields: ["unknown"], payment: null },
+	{ type: "setPayment", fields: "roll", payment: null },
+	{ type: "paid", date: "2026-01-01", paid: true, fields: [] },
 	{ type: "setPayment", payment: { grace: -1 } },
 	{ type: "setPayment", date: "2026-02-29", payment: null },
 	{ type: "setSchedule", start: "2026-01-01", rule: null, change: "end" },
+	{
+		type: "setSchedule",
+		start: "2026-01-01",
+		rule: { freq: "weekly", until: "2025-12-31" },
+		fields: ["start"],
+	},
 	{
 		type: "scheduleFrom",
 		date: "2026-01-01",
@@ -115,3 +124,25 @@ it("rejects an incomplete entry before a story renders it", async () => {
 	];
 	expect(await decodeShared(plain({ ...sample, steps }))).toBeNull();
 });
+
+it.each([
+	{ replacements: [] },
+	{ replacements: { "2026-01-01": "missing" } },
+	{ replacements: { "2026-02-29": "2026-01-01" } },
+])(
+	"rejects a malformed postponed payment identity %j",
+	async ({ replacements }) => {
+		const paid = {
+			text: "Paid",
+			tone: "paid",
+			op: { type: "paid", date: "2026-01-01", paid: true },
+			replacements,
+		};
+		const data = plain({
+			...sample,
+			steps: [...sample.steps, paid],
+			selected: 1,
+		});
+		expect(await decodeShared(data)).toBeNull();
+	},
+);

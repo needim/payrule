@@ -51,6 +51,16 @@ describe("holiday rules", () => {
 			expect(iso(easterSunday(Number(year)))).toBe(date);
 	});
 
+	it("include both 366-day offsets even when they fall outside the Easter year", () => {
+		// The year limits apply to Easter Sunday, April 5 in 2026.
+		const spec = rules([
+			{ easter: -366, fromYear: 2026, toYear: 2026 },
+			{ easter: 366, fromYear: 2026, toYear: 2026 },
+		]);
+		expect(daysOff(spec, "2025-04-03", "2025-04-07")).toEqual(["2025-04-04"]);
+		expect(daysOff(spec, "2027-04-05", "2027-04-07")).toEqual(["2027-04-06"]);
+	});
+
 	it("give fixed dates, weekdays of a month and days from Easter", () => {
 		expect(
 			daysOff(
@@ -258,6 +268,18 @@ describe("covers and provisional", () => {
 		expect(() =>
 			covered({ covers: { from: "2026-12-31", to: "2026-01-01" } }),
 		).toThrow(/covers in default ends before it starts/);
+	});
+
+	it("accept one day of coverage and mark both neighbouring weekdays provisional", () => {
+		const day = "2026-02-03";
+		const plan = covered({ covers: { from: day, to: day } }).compile({
+			start: "2026-02-02",
+			rule: { freq: "daily", count: 3 },
+			payment: { roll: "following" },
+		});
+		expect(plan.provisional("2026-02-02")).toBe(true);
+		expect(plan.provisional(day)).toBe(false);
+		expect(plan.provisional("2026-02-04")).toBe(true);
 	});
 
 	it("mark a business-day rule's dates past what the holidays cover", () => {

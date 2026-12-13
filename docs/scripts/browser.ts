@@ -20,7 +20,7 @@ after(async () => {
 	await server?.close();
 });
 
-async function visit(t: TestContext, path: string) {
+async function visit(t: TestContext, path: string, loan?: object) {
 	const address = server.httpServer.address();
 	assert(address && typeof address === "object");
 	const demo = path.startsWith("/demo/");
@@ -42,7 +42,7 @@ async function visit(t: TestContext, path: string) {
 	context.setDefaultTimeout(10_000);
 	await context.clock.setFixedTime(new Date("2026-01-01T10:00:00Z"));
 	if (demo) {
-		await context.addInitScript(() => {
+		await context.addInitScript((fixture) => {
 			if (location.pathname !== "/demo/") return;
 			const key = "mini-wageso:v1";
 			if (localStorage.getItem(key)) return;
@@ -63,19 +63,209 @@ async function visit(t: TestContext, path: string) {
 			localStorage.setItem(
 				key,
 				JSON.stringify({
-					entries: [entry],
+					entries: [fixture ?? entry],
 					lang: "en",
 					holidays: true,
 					reminder: null,
 				}),
 			);
-		});
+		}, loan);
 	}
 	const page = await context.newPage();
 	await page.goto(path);
 	await page.locator(demo ? ".mw-app" : ".ledger-pane").waitFor();
 	return page;
 }
+
+async function firstCourseStep(t: TestContext) {
+	const page = await visit(t, "/playground/#sample=course-fees");
+	await page.waitForURL(/#z=/);
+	const edit = async (action: () => Promise<void>) => {
+		const before = page.url();
+		await action();
+		await page.waitForURL((url) => url.href !== before);
+	};
+	await edit(() => page.locator(".step").first().click());
+	return { page, edit, rows: page.locator('tr[tabindex="0"]') };
+}
+
+void test("the first Today button sits below the sticky header on desktop and phone", async (t) => {
+	const { page } = await firstCourseStep(t);
+	for (const width of [1440, 390]) {
+		await page.setViewportSize({ width, height: 844 });
+		const chip = page.locator(".ledger-table .today-chip");
+		await chip.waitFor();
+		const header = await page
+			.locator(".ledger-table thead th")
+			.first()
+			.boundingBox();
+		const button = await chip.boundingBox();
+		assert(header && button && button.y >= header.y + header.height);
+		await chip.click();
+		assert(
+			await page
+				.locator(".today-control input")
+				.evaluate((node) => node === document.activeElement),
+		);
+	}
+});
+
+void test("removing the weekly plan keeps the one-off after reloading a partial edit", async (t) => {
+	const { page, edit, rows } = await firstCourseStep(t);
+	const form = page.locator(".schedule");
+	const option = (name: string) =>
+		form.getByText(name, { exact: true }).click();
+	const save = () =>
+		edit(() =>
+			form.getByRole("button", { name: "Update for all occurrences" }).click(),
+		);
+	await option("Once");
+	await save();
+	await option("Weekly");
+	await option("After");
+	await form.locator('input[aria-label="Number of occurrences"]').fill("3");
+	await save();
+	await form.locator('input[aria-label="Interval"]').fill("2");
+	await save();
+	assert.equal(await rows.count(), 3);
+	await edit(() => page.getByRole("button", { name: "Remove step 3" }).click());
+	await page.reload();
+	await page.locator(".step-skipped").filter({ hasText: "one-off" }).waitFor();
+	assert.equal(await rows.count(), 1);
+	assert.match(await rows.innerText(), /01 Jan 2026/);
+});
+
+void test("deleting a weekly step keeps the 15th and the receipt after reload", async (t) => {
+	const page = await visit(t, "/playground/");
+	await page.waitForURL(/#z=/);
+	const form = page.locator(".schedule");
+	const first = page.locator('tr[tabindex="0"]').first();
+	const save = async (action: () => Promise<void>) => {
+		const previous = page.url();
+		await action();
+		await page.waitForURL((url) => url.href !== previous);
+	};
+	const submit = () =>
+		save(() =>
+			form.getByRole("button", { name: "Update for all occurrences" }).click(),
+		);
+	await form.getByText("Weekly", { exact: true }).click();
+	await submit();
+	await form.getByText("Monthly", { exact: true }).click();
+	await form.getByText("Day of month", { exact: true }).click();
+	await form
+		.locator('[data-slot="select-trigger"]')
+		.filter({ hasText: /^1$/ })
+		.click();
+	await page.getByRole("option", { name: "15", exact: true }).click();
+	await submit();
+	assert.match(await first.innerText(), /15 Nov 2025/);
+	await save(() => first.getByLabel("Paid", { exact: true }).click());
+	await save(() => page.getByRole("button", { name: "Remove step 2" }).click());
+	await page.reload();
+	await first.getByText("Paid", { exact: true }).waitFor();
+	assert.match(await first.innerText(), /15 Nov 2025/);
+	assert.equal(await page.locator(".step-skipped").count(), 0);
+});
+
+void test("the restored original receives a raise after cancelling its replacement", async (t) => {
+	const page = await visit(t, "/demo/");
+	const button = (name: string) =>
+		page.getByRole("button", { name, exact: true });
+	const row = (month: string) =>
+		page
+			.locator(".mw-row-open")
+			.filter({ hasText: "5 " + month })
+			.last();
+	await button("Next month").click();
+	await row("Feb").click();
+	await button("Pay it at the end").click();
+	await button("Move it to the end").click();
+	await button("Move it to the end").waitFor({ state: "hidden" });
+	await button("Close").click();
+	await button("Next month").click();
+	await button("Next month").click();
+	await row("Apr").click();
+	await button("Cancel payment").click();
+	await button("Cancel it").click();
+	await button("Cancel it").waitFor({ state: "hidden" });
+	await button("Close").click();
+	await button("Previous month").click();
+	await button("Previous month").click();
+	await row("Feb").click();
+	await button("Restore").click();
+	await button("Mark paid").waitFor();
+	await button("Close").click();
+	await button("Previous month").click();
+	await row("Jan").click();
+	await button("Change amount").click();
+	await page.getByLabel("New amount").fill("1200");
+	await page.getByText("This and following", { exact: true }).click();
+	await button("Save").click();
+	await button("Save").waitFor({ state: "hidden" });
+	await button("Close").click();
+	await row("Jan").getByText(/1,200/).waitFor();
+	await page.reload();
+	for (const month of ["Jan", "Feb", "Mar"]) {
+		if (month !== "Jan") await button("Next month").click();
+		assert.match(
+			await row(month).locator(".mw-row-amount").innerText(),
+			/1,200/,
+		);
+	}
+	await button("Next month").click();
+	await page
+		.locator('.mw-row[data-status="cancelled"]')
+		.getByText(/5 Apr/)
+		.waitFor();
+});
+
+void test("a reloaded price change allows restoring the holiday setting and the January installment", async (t) => {
+	const page = await visit(t, "/demo/", {
+		id: "business",
+		name: "Tuition",
+		kind: "expense",
+		amount: 1000,
+		person: "Can",
+		plan: { repeat: "firstBusinessDay", count: 3, roll: "none" },
+		series: {
+			version: 1,
+			calendar: "tr",
+			start: "2026-01-02",
+			rule: {
+				freq: "monthly",
+				count: 3,
+				byDayType: "businessDay",
+				bySetPos: [1],
+			},
+			changes: [{ from: "2026-02-02", patch: { amount: 1500 } }],
+		},
+	});
+	const row = page.getByRole("checkbox", { name: /Tuition, 2 Jan/ }).last();
+	await row.waitFor();
+	for (const enabled of [false, true]) {
+		await page.getByRole("button", { name: "Settings" }).click();
+		const toggle = page.getByRole("switch", {
+			name: "Turkish public holidays",
+		});
+		await toggle.press("Space");
+		await page.waitForFunction(
+			(expected) =>
+				JSON.parse(localStorage.getItem("mini-wageso:v1") ?? "{}").holidays ===
+				expected,
+			enabled,
+		);
+		await page.reload();
+		await page.locator(".mw-app").waitFor();
+		assert.equal(await row.isVisible(), enabled);
+	}
+	await page.getByRole("button", { name: "Next month" }).click();
+	await page
+		.getByRole("checkbox", { name: /Tuition, 2 Feb/ })
+		.last()
+		.waitFor();
+	assert.match(await page.locator(".mw-app").innerText(), /1,500/);
+});
 
 void test("switching stories at the same step replaces the payment form, including on undo", async (t) => {
 	const page = await visit(t, "/playground/#sample=rent");

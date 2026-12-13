@@ -192,24 +192,57 @@ describe("each installment has at most one live payment", () => {
 			cost(resetOccurrence(engine, markPaid(engine, legacy, date, true), date)),
 		).toBe(4000);
 	});
-	it("reset on a replacement respects a raise made after deferring", () => {
+	it("only a raise starting on the replacement changes its agreed price", () => {
 		const raised = changeAmount(engine, loan(), feb, 1200, "following");
-		for (const [entry, from] of [
-			[deferPayment(engine, raised, jan), apr],
-			[deferPayment(engine, loan(), jan), feb],
+		for (const [entry, from, expected] of [
+			[deferPayment(engine, raised, jan), apr, 1500],
+			[deferPayment(engine, loan(), jan), feb, 1000],
 		] as const) {
 			const priced = changeAmount(engine, entry, from, 1500, "following");
-			expect(rowOf(engine, priced, apr, today)?.amount).toBe(1500);
-			for (const personal of [1000, 1600]) {
+			expect(rowOf(engine, priced, apr, today)?.amount).toBe(expected);
+			for (const personal of [expected === 1000 ? 1500 : 1000, 1600]) {
 				const edited = only(
 					load(changeAmount(engine, priced, apr, personal, "one")),
 				);
 				expect(canResetOccurrence(engine, edited, apr)).toBe(true);
 				const reset = resetOccurrence(engine, edited, apr);
-				expect(rowOf(engine, reset, apr, today)?.amount).toBe(1500);
+				expect(rowOf(engine, reset, apr, today)?.amount).toBe(expected);
 				expect(canResetOccurrence(engine, reset, apr)).toBe(false);
 			}
 		}
+	});
+	it("a legacy link protects the price underneath a personal edit or receipt", () => {
+		// Before the price changed there was no need to store the amount twice.
+		const legacy = {
+			...loan(),
+			series: {
+				...loan().series,
+				rule: { freq: "monthly" as const, count: 4 },
+				exceptions: [
+					{ date: jan, cancelled: true, patch: { deferredTo: apr } },
+				],
+			},
+		};
+		const original = only(load(legacy));
+		const discounted = changeAmount(engine, original, apr, 750, "one");
+		const paid = markPaid(engine, discounted, apr, true);
+		const saved = only(
+			load(changeAmount(engine, paid, feb, 1500, "following")),
+		);
+		expect(rowOf(engine, saved, apr, today)).toMatchObject({
+			amount: 750,
+			status: "paid",
+		});
+		expect(active(resetOccurrence(engine, saved, apr))).toEqual([
+			[feb, 1500, false],
+			["2026-03-05", 1500, false],
+			[apr, 1000, false],
+		]);
+	});
+	it("does not create a hidden rate when the only later payment is protected", () => {
+		const postponed = deferPayment(engine, loan("monthly", jan, 2), jan);
+		const edited = changeAmount(engine, postponed, feb, 1300, "one");
+		expect(changeAmount(engine, edited, feb, 1300, "following")).toBe(edited);
 	});
 	it.each([900, 901])(
 		"keeps a personal %i on repeated deferrals even when the rate is 900",
@@ -482,7 +515,7 @@ describe("the form prices the first live payment and protects past due dates", (
 			[jan, 900, true],
 		]);
 	});
-	it("removes a receipt's temporary price on reset even when the payment was deferred", () => {
+	it("unpaying or resetting a deferred receipt restores its debt's original price", () => {
 		const paid = markPaid(engine, deferPayment(engine, loan(), jan), apr, true);
 		const raised = only(
 			load(changeAmount(engine, paid, feb, 1500, "following")),
@@ -497,7 +530,7 @@ describe("the form prices the first live payment and protects past due dates", (
 		])
 			expect(rowOf(engine, only(load(restored)), apr, today)).toMatchObject({
 				status: "upcoming",
-				amount: 1500,
+				amount: 1000,
 				ownAmount: false,
 			});
 	});
@@ -1216,6 +1249,51 @@ describe("a schedule change preserves a loan with or without deferrals", () => {
 			expect(totals(monthRows(engine, after.entries, month, today)).spent).toBe(
 				1000,
 			);
+		},
+	);
+	it.each([2, 3, 6, null])(
+		"holiday round trips release only the automatic price across a month boundary (count %s)",
+		(count) => {
+			const january = "2027-01-04";
+			const february = "2027-02-01";
+			const plain = makeEngine(false);
+			const plan = loan("firstBusinessDay", january, count);
+			const raised = changeAmount(engine, plan, february, 1500, "following");
+			const off = reduce(load(raised), { type: "holidays", on: false });
+			expect(off.holidays).toBe(false);
+			const saved = initialState(JSON.stringify(off), today, "en");
+			expect(monthRows(plain, saved.entries, "2027-01", today)).toEqual([]);
+			expect(rowOf(plain, only(saved), february, today)).toMatchObject({
+				amount: 1000,
+				ownAmount: false,
+			});
+			const back = reduce(saved, { type: "holidays", on: true });
+			expect(back.holidays).toBe(true);
+			expect(back.calendarConflict).toBeNull();
+			expect(only(back).series.exceptions ?? []).toEqual([]);
+			for (const [month, expense] of [
+				["2027-01", 1000],
+				["2027-02", 1500],
+			] as const)
+				expect(
+					totals(monthRows(engine, back.entries, month, today)),
+				).toMatchObject({ expense, spent: 0 });
+			for (const edit of [
+				markPaid(plain, only(saved), february, true),
+				moveOccurrence(plain, only(saved), february, "2027-02-02"),
+				changeAmount(plain, only(saved), february, 950, "one"),
+				cancelOccurrence(plain, only(saved), february, "one"),
+			]) {
+				const revised = reduce(saved, { type: "put", entry: edit });
+				const blocked = reduce(revised, { type: "holidays", on: true });
+				expect(blocked.holidays).toBe(false);
+				expect(blocked.calendarConflict).toBe("change");
+				expect(only(blocked)).toEqual(edit);
+				const undone = reduce(blocked, { type: "undo" });
+				expect(reduce(undone, { type: "holidays", on: true }).holidays).toBe(
+					true,
+				);
+			}
 		},
 	);
 	it("refuses to give an unrelated paid edit to a replacement in preview and on save", () => {

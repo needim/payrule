@@ -104,6 +104,7 @@ import {
 	WEEKDAYS,
 } from "./schedule";
 import {
+	bindPayments,
 	followingEdit,
 	scheduleEdit,
 	newStory,
@@ -417,11 +418,11 @@ function Playground() {
 	const run = useCallback(
 		(op: Op, text: string, tone: Tone, detail?: string) => {
 			commit(`Add “${text}”`, (now) =>
-				appendStep(now, { op, text, tone, detail }),
+				appendStep(now, bindPayments(state, { op, text, tone, detail })),
 			);
 			setModal(null);
 		},
-		[commit],
+		[commit, state],
 	);
 
 	const [composerOpen, setComposerOpen] = useState(false);
@@ -429,7 +430,14 @@ function Playground() {
 	const removeStep = (index: number) =>
 		commit(`Remove step ${index + 1}`, (now) => ({
 			...now,
-			steps: now.steps.filter((_, k) => k !== index),
+			// Old links have no receipt metadata. Capture it before removing a step.
+			steps: now.steps.flatMap((step, k) =>
+				k === index
+					? []
+					: k < index || replayed[k].skipped
+						? step
+						: bindPayments(replayed[k - 1].state, step),
+			),
 			selected: now.selected >= index ? now.selected - 1 : now.selected,
 		}));
 
@@ -440,7 +448,12 @@ function Playground() {
 		if (!date) return step.text;
 		const n =
 			index > 0 ? numberOf(replayed[index - 1].state, date, engine) : undefined;
-		return `${n ? formatIndex(n, width) : formatDate(date)} · ${step.text}`;
+		const detail = replayed[index].detail;
+		const title =
+			step.op.type === "scheduleFrom" && step.op.change !== "end" && detail
+				? `${detail.split(", from")[0]} from here`
+				: step.text;
+		return `${n ? formatIndex(n, width) : formatDate(date)} · ${title}`;
 	};
 
 	/** Loads a ready-made story; undo brings back the one before it. */
@@ -1127,7 +1140,9 @@ function Playground() {
 											</span>
 										) : (
 											step.detail && (
-												<span className="step-detail">{step.detail}</span>
+												<span className="step-detail">
+													{replayed[i].detail ?? step.detail}
+												</span>
 											)
 										)}
 									</span>

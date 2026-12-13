@@ -10,6 +10,27 @@ import {
 } from "../src";
 
 describe("isoDateAdapter", () => {
+	it("formats a shared original, payment and due date only once", () => {
+		let writes = 0;
+		const engine = createEngine({
+			adapter: {
+				...isoDateAdapter,
+				fromParts(parts) {
+					writes++;
+					return isoDateAdapter.fromParts(parts);
+				},
+			},
+		});
+		const start = "2026-01-01";
+		const plan = engine.compile({ start });
+		expect(plan.occurrence(start)).toMatchObject({
+			originalDate: start,
+			date: start,
+			dueDate: start,
+		});
+		expect(writes).toBe(1);
+	});
+
 	it("round-trips dates", () => {
 		expect(isoDateAdapter.toParts("2024-02-29")).toEqual({
 			year: 2024,

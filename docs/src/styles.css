@@ -2881,11 +2881,8 @@ tr.divider .from {
 	color: var(--red);
 }
 
-/* Today: a red rule where the ledger crosses the (simulated) today. */
-/*
- * Today, in a muted blue: a line drawn above the first date on or after it, taking no height,
- * with today's date on it set like the dates in that column and starting where they start.
- */
+/* The line sits between payments. At the top, leave the chip and its focus ring
+ * below the sticky header instead of overlapping it. */
 tr.today-line td {
 	position: relative;
 	height: 0;
@@ -2893,11 +2890,15 @@ tr.today-line td {
 	border: 0;
 }
 
+tr.today-line:first-child td {
+	height: 12px;
+}
+
 /* Drawn over the rows' hairline, which would win a collapsed-border tie. */
 tr.today-line td::before {
 	content: "";
 	position: absolute;
-	top: -1px;
+	bottom: 0;
 	left: 0;
 	right: 0;
 	height: 1px;
@@ -2907,7 +2908,7 @@ tr.today-line td::before {
 /* A small label sitting on the line, not a box over the rows: it covers only the line. */
 .today-chip {
 	position: absolute;
-	top: -8px;
+	bottom: -6px;
 	left: 12px; /* its text starts where the row numbers start (the cell's 16px padding) */
 	z-index: 1; /* over the band of a change that starts on the next row */
 	height: 14px;

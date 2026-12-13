@@ -373,6 +373,118 @@ function repriceLoan(
 }
 
 describe("the occurrence sheet's actions on a loan", () => {
+	test("a restored original takes a raise while every replacement keeps its price", () => {
+		const second = "2027-02-04";
+		const third = "2027-03-04";
+		const fourth = "2027-04-04";
+		const fifth = "2027-05-04";
+		const sixth = "2027-06-04";
+		const base = loan("monthly");
+		const raise = (entry: Entry) =>
+			changeAmount(engine, entry, start, 1200, "following", today);
+		const save = (entry: Entry) => reload(reduce(base, { type: "put", entry }));
+		for (const replacements of [[fourth], [fourth, fifth, sixth]]) {
+			let postponed = current(base);
+			let last = second;
+			for (const date of replacements) {
+				postponed = deferPayment(engine, postponed, last, today);
+				last = date;
+			}
+			const cancelled = cancelOccurrence(engine, postponed, last, "one");
+			for (const liveDate of [second, ...replacements]) {
+				const expected = (price: number) => [
+					{ ...initial(start), amount: price },
+					{ ...initial(second), amount: price, cancelled: liveDate !== second },
+					{ ...initial(third), amount: price },
+					...replacements.map((date) => ({
+						...initial(date),
+						debt: second,
+						cancelled: date !== liveDate,
+					})),
+				];
+				for (const restore of [restoreOccurrence, resetOccurrence]) {
+					const restored = save(restore(engine, cancelled, liveDate));
+					const raised = reduce(restored, {
+						type: "put",
+						entry: raise(current(restored)),
+					});
+					check(reload(raised), expected(1200), "restore then raise");
+					check(
+						reduce(raised, { type: "undo" }),
+						expected(amount),
+						"undo raise",
+					);
+					check(
+						save(restore(engine, raise(cancelled), liveDate)),
+						expected(1200),
+						"raise then restore",
+					);
+				}
+			}
+		}
+	});
+
+	test("a later raise and postponing a debt in either order preserve the debt and the other receipt", () => {
+		for (const [repeat, second, third, fourth, fifth] of [
+			["monthly", "2027-02-04", "2027-03-04", "2027-04-04", "2027-05-04"],
+			["weekly", "2027-01-11", "2027-01-18", "2027-01-25", "2027-02-01"],
+		] as const) {
+			for (const price of [800, amount, 1500]) {
+				const base = loan(repeat);
+				const priced = changeAmount(engine, current(base), start, price, "one");
+				const original = markPaid(engine, priced, third, true);
+				const raise = (entry: Entry) =>
+					changeAmount(engine, entry, second, 1500, "following", today);
+				const postpone = (entry: Entry) =>
+					deferPayment(engine, entry, start, today);
+				const saved = (entry: Entry) =>
+					reload(reduce(base, { type: "put", entry }));
+				for (const result of [
+					raise(current(saved(postpone(original)))),
+					postpone(current(saved(raise(original)))),
+				]) {
+					const expected = [
+						{ ...initial(start), amount: price, cancelled: true },
+						{ ...initial(second), amount: 1500 },
+						{ ...initial(third), paid: true },
+						{ ...initial(fourth), debt: start, amount: price },
+					];
+					const first = saved(result);
+					check(first, expected, "same paid and open amounts in both orders");
+					const twice = reduce(first, {
+						type: "put",
+						entry: deferPayment(engine, current(first), fourth, today),
+					});
+					const last = changeAmount(
+						engine,
+						current(twice),
+						second,
+						1750,
+						"following",
+						today,
+					);
+					check(
+						saved(last),
+						[
+							...expected.map((p) => ({
+								...p,
+								cancelled: p.cancelled || p.date === fourth,
+								amount: p.date === second ? 1750 : p.amount,
+							})),
+							{ ...initial(fifth), debt: start, amount: price },
+						],
+						"the original price follows the debt through a second extension",
+					);
+					check(
+						reduce(twice, { type: "undo" }),
+						expected,
+						"undo second extension",
+					);
+				}
+			}
+		}
+	});
+
 	test("price changes stay on the agreed installments through schedule changes and reset", () => {
 		fc.assert(
 			fc.property(

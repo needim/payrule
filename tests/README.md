@@ -20,6 +20,14 @@ Run `pnpm docs:build` followed by `pnpm test:browser` to test the built Playgrou
 
 `pnpm test:exhaustive` tries every valid selected day and every pair of replacement days, with both conflict preferences, in one 28-, 29-, 30- and 31-day month. The loan has twelve monthly installments starting in January with short months clamped backward. The test checks the exact originals, conflict count, issues and orphans. The 206,264 cases exhaust this domain. Other rules, calendars and sequences use generated or named tests.
 
+The same command runs `tests/merge-reference.exhaustive.ts`. Its expected ledger in `tests/merge-reference.ts` uses civil dates and the agreed installment prices, without importing PayRule. It compares both sequential edit orders (29,360 runs) and, after a JSON round trip, both device orders and conflict preferences (76,820 merges). It checks each original, payment date, due date, amount, receipt, note and cancellation, including the exact conflict paths and any orphaned edits. The two orders can put a payment in different months, so each order has its own expected dates.
+
+The 49,984 phase merges vary the rule boundary separately from the first installment, including pushes, pauses, empty rules, explicit anchors, prices and an unrelated conflict over a paid date. Another 10,400 merges check a price edited on a former boundary while the other device moves the pause or empty rule. A further 1,820 merges move both neighbours of a three-payment phase and check the resulting seven payments at three different prices. The 8,736 cancellation and deferral merges vary the end, the replacement date and the fields copied to it. These targeted cases use days 1–28.
+
+The remaining 5,880 merges split one counted loan at two different installments. The reference assigns each price to its share of the debt, then lays out weekly or monthly dates. Both the series rule and a schedule stored at the start must give the same ledger. `tests/merge-deferral-conflicts.test.ts` checks both representations when a deferral meets an earlier end, a cancellation or a receipt left by an old schedule.
+
+For the apps, `docs/src/replay-intent.test.ts` removes earlier story steps and reopens the shared link. Later form edits retain the controls they changed or made visible. A reused replacement date cannot take another debt's receipt or cancellation. `demo/tests/occurrence-actions.test.ts` tracks each debt through undo and reload. A bulk raise preserves a deferred debt's agreed price unless the user explicitly reprices the replacement itself. A restored original receives the raise in either edit order.
+
 ## Stateful models
 
 `pnpm test:tear` runs 500 sequences per model. Each step checks the resulting state. Use `pnpm test:tear --seeds 1..5` for a repeatable longer run or `pnpm exec tear test tests/sync.tear.ts --seed 42 --runs 500` for one model.
@@ -47,6 +55,8 @@ Run `pnpm docs:build` followed by `pnpm test:browser` to test the built Playgrou
 
 `pnpm test:mutation:sweep` walks TypeScript syntax trees under `src/` and tries 16 mutations spread across modules. It changes comparisons, logical operators, booleans, negations and arithmetic with numeric literals. Loop controls are excluded. Use `--list` to count candidates, `--file src/invariants.ts --all` for one module or `--all` for the full set. Nightly runs advance by 128 candidates at a time.
 
-Each candidate runs in isolation against a baseline of library tests with fixed fast-check seeds. The sweep excludes its own tests, build and release subprocess tests and longer property suites. If two workers stop early and Vitest reports unfinished files without a failed test, the sweep retries that candidate once without `--bail`. A second inconclusive report or an infrastructure error stops the sweep.
+Each candidate runs in isolation against a baseline of library tests with fixed fast-check seeds. In the temporary copies of both the baseline and each mutant, the sweep checks that each iteration of an array binary search narrows its interval. This catches a broken index update in the calling test before the worker times out. Candidate locations refer to the original source.
+
+The sweep excludes its own tests, build and release subprocess tests and longer property suites. If two workers stop early and Vitest reports unfinished files without a failed test, the sweep retries that candidate once without `--bail`. A second inconclusive report or an infrastructure error stops the sweep.
 
 Read `coverage/mutations.json` for the exact changes, failing tests, survivors and timeouts. Review survivors for equivalent behavior or missing assertions. Use `--strict` to fail on any survivor or timeout.

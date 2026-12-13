@@ -1,6 +1,6 @@
 import { createEngine, isoDateAdapter, type Engine } from "../../src";
 import type { Patch } from "./model";
-import type { Op, Step } from "./story";
+import { scheduleFields, type Op, type Step } from "./story";
 
 export type LedgerView = "list" | "month" | "flow";
 
@@ -82,6 +82,16 @@ const validPatch = (p: Patch) =>
 // Replay can skip edits that no longer fit a changed story. Every step must still
 // have the fields needed to display it, even when the user selects an earlier step.
 function validOp(op: Op, engine: Engine<string>): boolean {
+	if (
+		"fields" in op &&
+		((op.type !== "setPayment" &&
+			op.type !== "setSchedule" &&
+			op.type !== "scheduleFrom") ||
+			(op.type !== "setPayment" && op.change === undefined) ||
+			!Array.isArray(op.fields) ||
+			!op.fields.every((key) => scheduleFields.includes(key)))
+	)
+		return false;
 	switch (op.type) {
 		case "create": {
 			if (op.id !== undefined && typeof op.id !== "string") return false;
@@ -181,6 +191,13 @@ export async function decodeShared(hash: string): Promise<Shared | null> {
 				(s, i) =>
 					typeof s.text === "string" &&
 					(s.detail === undefined || typeof s.detail === "string") &&
+					(s.replacements === undefined ||
+						(s.replacements !== null &&
+							typeof s.replacements === "object" &&
+							!Array.isArray(s.replacements) &&
+							Object.entries(s.replacements).every(
+								([date, source]) => isDate(date) && isDate(source),
+							))) &&
 					(i === 0 || s.op.type !== "create") &&
 					validOp(s.op, engine),
 			) &&

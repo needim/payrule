@@ -1,0 +1,517 @@
+import { describe, expect, it } from "vite-plus/test";
+import { createEngine, type Rule } from "../../src";
+import { initialState, scheduleAt, type PlaygroundState } from "./model";
+import { fromForm, toForm, type ScheduleForm } from "./schedule";
+import { decodeShared, encodeShared } from "./share";
+import {
+	applyOp,
+	bindPayments,
+	replay,
+	scheduleEdit,
+	type Op,
+	type Step,
+} from "./story";
+
+const engine = createEngine();
+const start = "2026-01-01";
+const weekly: Rule = { freq: "weekly", count: 4 };
+const seed = (rule: Rule = weekly): PlaygroundState => ({
+	data: { ...initialState.data, amount: 100 },
+	series: { start, rule },
+});
+const step = (op: Op): Step => ({ op, tone: "edit", text: op.type });
+const edit = (
+	state: PlaygroundState,
+	update: Partial<ScheduleForm>,
+	date?: string,
+) => {
+	const { rule, payment } = date
+		? scheduleAt(state.series, engine, date)
+		: state.series;
+	const form = toForm(date ?? state.series.start, rule, payment);
+	return scheduleEdit(fromForm({ ...form, ...update }), fromForm(form), date);
+};
+async function reopen(steps: Step[]) {
+	const link = await encodeShared({
+		steps,
+		selected: steps.length - 1,
+		weekendDays: [6, 7],
+		useHolidays: false,
+	});
+	const data = await decodeShared(link);
+	if (!data) throw new Error("Broken link");
+	return replay(data.steps, engine);
+}
+
+describe("replaying the settings a person edited", () => {
+	it("keeps the 15th and its receipt after removing a weekly step", async () => {
+		const create = step({ type: "create", entry: initialState });
+		const weekly = edit(initialState, { freq: "weekly" });
+		const interim = applyOp(initialState, weekly, engine);
+		const monthly = edit(interim, { freq: "monthly", monthDay: 15 });
+		const date = "2025-11-15";
+		const receipt = bindPayments(
+			applyOp(interim, monthly, engine),
+			step({ type: "paid", date, paid: true }),
+		);
+		// Older links omitted the day mode when it matched a hidden default.
+		const older: Op = { ...monthly, fields: ["freq", "monthDay"] };
+		for (const steps of [
+			[create, step(weekly), step(monthly), receipt],
+			[create, step(monthly), receipt],
+			[create, step(older), receipt],
+		]) {
+			const result = await reopen(steps);
+			expect(result.filter((s) => s.skipped)).toEqual([]);
+			const plan = engine.compile(result[result.length - 1].state.series);
+			expect(plan.occurrence(date)?.patch?.paid).toBe(true);
+			expect(plan.nextOriginal(date)).toBe("2025-12-15");
+			expect(plan.orphans()).toEqual([]);
+		}
+	});
+
+	it("keeps the first Friday when the previous schedule used a different position", async () => {
+		const entry = seed({ freq: "monthly", byWeekday: ["-1TH"], count: 3 });
+		const numbered = applyOp(
+			entry,
+			edit(entry, { dayMode: "monthDay", monthDay: 15 }),
+			engine,
+		);
+		const firstFriday = edit(numbered, {
+			dayMode: "position",
+			target: "FR",
+			position: 1,
+		});
+		const older: Op = { ...firstFriday, fields: ["dayMode", "target"] };
+		for (const op of [firstFriday, older]) {
+			const [, after] = await reopen([
+				step({ type: "create", entry }),
+				step(op),
+			]);
+			expect(after.skipped).toBeUndefined();
+			expect([...engine.compile(after.state.series).originals()]).toEqual([
+				"2026-01-02",
+				"2026-02-06",
+				"2026-03-06",
+			]);
+		}
+	});
+
+	it("keeps a newly visible weekday when applying a change from one payment", async () => {
+		const entry = seed({ freq: "weekly", byWeekday: ["TH", "FR"], count: 3 });
+		const daily = applyOp(entry, edit(entry, { freq: "daily" }, start), engine);
+		const thursday = edit(daily, { freq: "weekly" }, start);
+		const older: Op = { ...thursday, fields: ["freq"] };
+		for (const op of [thursday, older]) {
+			const [, after] = await reopen([
+				step({ type: "create", entry }),
+				step(op),
+			]);
+			expect(after.skipped).toBeUndefined();
+			expect([...engine.compile(after.state.series).originals()]).toEqual([
+				start,
+				"2026-01-08",
+				"2026-01-15",
+			]);
+		}
+	});
+
+	it("keeps the numbered day selected when leaving a positional rule", async () => {
+		const entry = seed({ freq: "monthly", byMonthDay: [15], count: 2 });
+		const firstFriday = applyOp(
+			entry,
+			edit(entry, { dayMode: "position", target: "FR" }),
+			engine,
+		);
+		const numbered = edit(firstFriday, { dayMode: "monthDay" });
+		const older: Op = { ...numbered, fields: ["dayMode"] };
+		for (const op of [numbered, older]) {
+			const [, after] = await reopen([
+				step({ type: "create", entry }),
+				step(op),
+			]);
+			expect(after.skipped).toBeUndefined();
+			expect([...engine.compile(after.state.series).originals()]).toEqual([
+				start,
+				"2026-02-01",
+			]);
+		}
+	});
+
+	it.each([
+		{ target: "FR", dates: ["2026-01-16", "2027-01-15", "2028-01-21"] },
+		{ target: "WE", dates: ["2026-01-21", "2027-01-20", "2028-01-19"] },
+	] as const)(
+		"recovers the third $target when the monthly step that supplied it disappears",
+		async ({ target, dates }) => {
+			const entry = seed({ freq: "weekly", count: 3 });
+			const thirdWednesday = applyOp(
+				entry,
+				edit(entry, {
+					freq: "monthly",
+					dayMode: "position",
+					target: "WE",
+					position: 3,
+				}),
+				engine,
+			);
+			const yearly = edit(thirdWednesday, { freq: "yearly", target });
+			const [, after] = await reopen([
+				step({ type: "create", entry }),
+				step(yearly),
+			]);
+			expect(after.skipped).toBeUndefined();
+			expect([...engine.compile(after.state.series).originals()]).toEqual(
+				dates,
+			);
+		},
+	);
+
+	it("inherits an unchanged position when the selector stays visible", async () => {
+		const entry = seed({ freq: "monthly", byWeekday: ["3TH"], count: 2 });
+		const second = applyOp(entry, edit(entry, { position: 2 }), engine);
+		const yearly = edit(second, { freq: "yearly", target: "FR" });
+		const [, after] = await reopen([
+			step({ type: "create", entry }),
+			step(yearly),
+		]);
+		expect(after.skipped).toBeUndefined();
+		expect([...engine.compile(after.state.series).originals()]).toEqual([
+			"2026-01-16",
+			"2027-01-15",
+		]);
+	});
+
+	it("skips a last date that only fit the removed start", async () => {
+		const entry = seed();
+		const earlier = applyOp(
+			entry,
+			edit(entry, { start: "2025-12-01" }),
+			engine,
+		);
+		const cap = edit(earlier, { end: "until", until: "2025-12-31" });
+		// Both current and older shared stories can inherit a later start.
+		const { fields: _, ...legacy } = cap;
+		for (const op of [cap, legacy]) {
+			const [, result] = await reopen([
+				step({ type: "create", entry }),
+				step(op),
+			]);
+			expect(result.skipped).toMatch(/last date on or after/);
+			expect([...engine.compile(result.state.series).originals()]).toEqual([
+				start,
+				"2026-01-08",
+				"2026-01-15",
+				"2026-01-22",
+			]);
+		}
+	});
+
+	it.each([undefined, "2026-01-08"])(
+		"checks a new start against the inherited end at %s, allowing equal dates",
+		async (date) => {
+			const entry = seed({ freq: "weekly", until: "2026-01-22" });
+			const extended = applyOp(
+				entry,
+				edit(entry, { until: "2026-03-05" }, date),
+				engine,
+			);
+			const move = (day: string) =>
+				reopen([
+					step({ type: "create", entry }),
+					step(edit(extended, { start: day, grace: 1 }, date)),
+				]);
+			const [, invalid] = await move("2026-02-05");
+			expect(invalid.skipped).toMatch(/last date on or after/);
+			expect(invalid.state.series).toEqual(entry.series);
+			const [, last] = await move("2026-01-22");
+			expect(last.skipped).toBeUndefined();
+			const plan = engine.compile(last.state.series);
+			expect([...plan.originals()]).toEqual(
+				date ? [start, "2026-01-22"] : ["2026-01-22"],
+			);
+			expect(plan.occurrence("2026-01-22")?.dueDate).toBe("2026-01-23");
+		},
+	);
+
+	it.each([undefined, start])(
+		"never creates an open series from a one-off at %s",
+		async (date) => {
+			const base = seed();
+			const once = edit(base, { freq: "none" }, date);
+			const one = applyOp(base, once, engine);
+			const three = applyOp(
+				one,
+				edit(one, { freq: "weekly", end: "count", count: 3 }, date),
+				engine,
+			);
+			const interval = edit(three, { interval: 2 }, date);
+			expect(
+				engine.compile(applyOp(three, interval, engine).series).size(),
+			).toBe(3);
+			const after = (
+				await reopen([
+					step({ type: "create", entry: base }),
+					step(once),
+					step(interval),
+				])
+			).at(-1);
+			expect(after?.skipped).toMatch(/one-off/);
+			expect(after?.state.series).toEqual(one.series);
+		},
+	);
+
+	it("does not move the first receipt when an intermediate start disappears", async () => {
+		const base = seed();
+		const paid: Op = { type: "paid", date: start, paid: true };
+		const next = applyOp(base, paid, engine);
+		const moved = applyOp(next, edit(next, { start: "2026-01-08" }), engine);
+		const interval = edit(moved, { interval: 2 });
+		const result = await reopen([
+			step({ type: "create", entry: base }),
+			step(paid),
+			step(interval),
+		]);
+		expect(result[2].skipped).toBeUndefined();
+		const plan = engine.compile(result[2].state.series);
+		expect([...plan.originals()]).toEqual([
+			"2026-01-01",
+			"2026-01-15",
+			"2026-01-29",
+			"2026-02-12",
+		]);
+		expect(plan.occurrence(start)?.patch?.paid).toBe(true);
+		expect(plan.orphans()).toEqual([]);
+	});
+
+	it.each([undefined, "2026-01-15"])(
+		"rolls the original ten days after deleting grace at %s",
+		async (date) => {
+			const entry = seed();
+			entry.series.payment = { grace: 10, roll: "following" };
+			for (const combined of [false, true]) {
+				const short = applyOp(entry, edit(entry, { grace: 2 }, date), engine);
+				const roll = edit(
+					short,
+					{ roll: "preceding", ...(combined && { interval: 2 }) },
+					date,
+				);
+				const result = await reopen([
+					step({ type: "create", entry }),
+					step(roll),
+				]);
+				expect(result[1].skipped).toBeUndefined();
+				const plan = engine.compile(result[1].state.series);
+				expect(plan.occurrence("2026-01-15")?.dueDate).toBe("2026-01-23");
+				expect(plan.occurrence("2026-01-01")?.dueDate).toBe(
+					date ? "2026-01-12" : "2026-01-09",
+				);
+			}
+		},
+	);
+
+	it("does not reapply hidden day selectors when removing a positional rule", async () => {
+		const entry = seed({
+			freq: "monthly",
+			byMonthDay: [31],
+			skip: "backward",
+			count: 3,
+		});
+		const third = applyOp(
+			entry,
+			edit(entry, { dayMode: "position", position: 3, target: "weekday" }),
+			engine,
+		);
+		const move = edit(third, { start: "2026-03-16" });
+		const result = await reopen([step({ type: "create", entry }), step(move)]);
+		expect(result[1].skipped).toBeUndefined();
+		expect([...engine.compile(result[1].state.series).originals()]).toEqual([
+			"2026-03-31",
+			"2026-04-30",
+			"2026-05-31",
+		]);
+	});
+
+	it("does not turn a one-off date change into an open repeating rule", async () => {
+		const entry = seed();
+		const once = applyOp(entry, edit(entry, { freq: "none" }), engine);
+		const move = edit(once, { start: "2026-02-05" });
+		const result = await reopen([step({ type: "create", entry }), step(move)]);
+		expect(result[1].skipped).toMatch(/one-off/);
+		expect(engine.compile(result[1].state.series).size()).toBe(4);
+	});
+
+	it("skips an edit to a day selector that is no longer active", async () => {
+		const entry = seed({ freq: "monthly", byMonthDay: [5], count: 3 });
+		const third = applyOp(
+			entry,
+			edit(entry, { dayMode: "position", position: 3, target: "weekday" }),
+			engine,
+		);
+		const last = edit(third, { position: -1 });
+		const result = await reopen([step({ type: "create", entry }), step(last)]);
+		expect(result[1].skipped).toMatch(/day selection/);
+		expect(result[1].state.series).toEqual(entry.series);
+	});
+
+	it("keeps every installment and its actual due date across independent form edits", () => {
+		// 1 January 2026 is Thursday. Every payment is a Thursday. Grace
+		// lands on the weekend, which rolls to Friday or Monday.
+		const day = (offset: number) =>
+			new Date(Date.UTC(2026, 0, 1 + offset)).toISOString().slice(0, 10);
+		for (const count of [2, 3, 4, 5])
+			for (const grace of [2, 3])
+				for (const interval of [1, 2, 3])
+					for (const roll of ["following", "preceding"] as const) {
+						const entry = seed({ ...weekly, count });
+						entry.series.payment = { grace };
+						const changed = applyOp(
+							entry,
+							edit(entry, { start: day(7), grace: 1 }),
+							engine,
+						);
+						const kept = edit(changed, { interval, roll });
+						const [_, after] = replay(
+							[step({ type: "create", entry }), step(kept)],
+							engine,
+						);
+						expect(after.skipped).toBeUndefined();
+						const plan = engine.compile(after.state.series);
+						expect(plan.size()).toBe(count);
+						const actual = [...plan.originals()].map((d) => [
+							d,
+							plan.occurrence(d)?.dueDate,
+						]);
+						expect(actual).toEqual(
+							Array.from({ length: count }, (_, n) => {
+								const offset = 7 * n * interval;
+								return [
+									day(offset),
+									day(offset + (roll === "following" ? 4 : 1)),
+								];
+							}),
+						);
+					}
+	});
+
+	it("respects independent changes of weekday, interval and end", () => {
+		const base = seed();
+		const alternate = applyOp(base, edit(base, { interval: 2 }), engine);
+		const onFriday = edit(alternate, { weekdays: ["FR"], count: 3 });
+		const result = applyOp(base, onFriday, engine);
+		expect([...engine.compile(result.series).originals()]).toEqual([
+			"2026-01-02",
+			"2026-01-09",
+			"2026-01-16",
+		]);
+	});
+});
+
+describe("keeping receipts attached to the original debt", () => {
+	const create = step({ type: "create", entry: seed() });
+	const personal = step({
+		type: "editOnly",
+		date: start,
+		patch: { amount: 800 },
+	});
+	const first = step({ type: "defer", date: start });
+	const second = step({ type: "defer", date: "2026-01-08" });
+	const replacement = "2026-01-29";
+
+	it("skips a cancellation from a reused replacement but keeps independent dated terms", async () => {
+		const state = replay([create, personal, first, second], engine)[3].state;
+		const terms = bindPayments(
+			state,
+			step({
+				type: "editFollowing",
+				date: replacement,
+				patch: { amount: 900 },
+			}),
+		);
+		const cut = bindPayments(
+			state,
+			step({ type: "deleteFollowing", date: replacement }),
+		);
+		const full = await reopen([create, personal, first, second, terms, cut]);
+		expect(full[5].skipped).toBeUndefined();
+		expect(full[5].state.series.until).toBe("2026-01-28");
+		const changed = await reopen([create, personal, second, terms, cut]);
+		expect(changed[3].skipped).toBeUndefined();
+		expect(changed[4].skipped).toMatch(/29 Jan 2026.*same installment/);
+		const plan = engine.compile(changed[4].state.series);
+		expect(plan.occurrence(replacement)?.patch?.amount).toBe(900);
+	});
+
+	it.each(["paid", "paidUpTo"] as const)(
+		"does not give a %s receipt to an unrelated replacement after reload",
+		async (kind) => {
+			const before = [create, personal, first, second];
+			const state = replay(before, engine)[3].state;
+			const receipt = bindPayments(
+				state,
+				step(
+					kind === "paid"
+						? { type: "paid", date: replacement, paid: true }
+						: { type: "paidUpTo", date: replacement },
+				),
+			);
+			const full = await reopen([...before, receipt]);
+			expect(full[4].skipped).toBeUndefined();
+			expect(
+				engine.compile(full[4].state.series).occurrence(replacement)?.patch,
+			).toMatchObject({ amount: 800, paid: true });
+			const removed = await reopen([create, personal, second, receipt]);
+			expect(removed[3].skipped).toMatch(/29 Jan 2026.*same installment/);
+			const plan = engine.compile(removed[3].state.series);
+			const rows = [...plan.originals()]
+				.map((d) => plan.occurrence(d))
+				.filter((r) => !r?.cancelled);
+			expect(
+				rows.map((r) => [
+					r?.originalDate,
+					r?.patch?.amount ?? 100,
+					r?.patch?.paid ?? false,
+				]),
+			).toEqual([
+				["2026-01-01", 800, false],
+				["2026-01-15", 100, false],
+				["2026-01-22", 100, false],
+				["2026-01-29", 100, false],
+			]);
+		},
+	);
+
+	it("tracks chained replacements back to the first source date even if the amount is identical", async () => {
+		const chain = step({ type: "defer", date: replacement });
+		const tail = "2026-02-05";
+		const state = replay([create, first, chain], engine)[2].state;
+		const paid = bindPayments(
+			state,
+			step({ type: "paid", date: tail, paid: true }),
+		);
+		const same = await reopen([create, first, chain, paid]);
+		expect(same[3].skipped).toBeUndefined();
+		expect(
+			engine.compile(same[3].state.series).occurrence(tail)?.patch?.paid,
+		).toBe(true);
+		const changed = await reopen([create, second, chain, paid]);
+		expect(changed[3].skipped).toMatch(/same installment/);
+		expect(
+			engine.compile(changed[3].state.series).occurrence(tail)?.patch?.paid,
+		).toBeUndefined();
+	});
+
+	it("preserves receipts unrelated to the removed postponement", async () => {
+		const state = replay([create, first, second], engine)[2].state;
+		const paid = bindPayments(
+			state,
+			step({ type: "paid", date: "2026-01-15", paid: true }),
+		);
+		const changed = await reopen([create, second, paid]);
+		expect(changed[2].skipped).toBeUndefined();
+		expect(
+			engine.compile(changed[2].state.series).occurrence("2026-01-15")?.patch
+				?.paid,
+		).toBe(true);
+	});
+});

@@ -681,17 +681,18 @@ export function markPaid(
 ): Entry {
 	const patch = exceptionOf(entry, date)?.patch;
 	const temporary = patch?.carriedWhilePaid ? carriedFields(patch) : [];
+	const agreed = patch?.carriedAmount ?? patch?.deferredAmount;
 	if (!paid && patch?.paidAmount !== undefined)
 		return withSeries(
 			entry,
 			engine.editOccurrence(
 				entry.series,
 				date,
-				patch.carriedAmount === undefined
+				agreed == null
 					? { unset: ["paid", "paidAmount", "amount"] }
 					: {
 							unset: ["paid", "paidAmount"],
-							patch: { amount: patch.carriedAmount },
+							patch: { amount: agreed },
 						},
 			),
 		);
@@ -717,21 +718,85 @@ function nextRate(series: EntrySeries, from: string) {
 	return until;
 }
 
-/** An explicit raise replaces automatic prices in its span, leaving personal edits alone. */
-function clearCarriedPrices(series: EntrySeries, from: string): EntrySeries {
-	if (!series.exceptions?.some((e) => e.patch?.carriedAmount !== undefined))
-		return series;
-	const until = nextRate(series, from);
-	const exceptions = series.exceptions.flatMap((row) => {
-		if (
-			row.date < from ||
-			(until && row.date >= until) ||
-			row.patch?.carriedAmount === undefined
+/** A bulk rate replaces prices brought over by a schedule change. A later
+ * replacement still covers the original debt. When its price matched the
+ * schedule at deferral, only the link records that fact, even in old ledgers. */
+function pricesForRaise(
+	engine: Engine<string>,
+	entry: Entry,
+	from: string,
+): EntrySeries {
+	const { series } = entry;
+	if (
+		!series.exceptions?.some(
+			(e) => e.patch?.deferredTo || e.patch?.carriedAmount !== undefined,
 		)
-			return row;
-		return withoutCarriedPrice(row) ?? [];
-	});
-	return { ...series, exceptions };
+	)
+		return series;
+	const plan = compiledOf(engine, series);
+	const until = nextRate(series, from);
+	const applies = (date: string) => date >= from && (!until || date < until);
+	const records = new Map<string, Exception<string, Patch>>();
+	// Deferring always appends a date. Restoring any date redirects the
+	// others to it, so a link can point backwards. Group all linked dates
+	// before filtering the raise's span. Only the earliest is the original.
+	const replacements = new Map<string, string>();
+	const original = (date: string) => {
+		let earlier = replacements.get(date);
+		while (earlier) {
+			date = earlier;
+			earlier = replacements.get(date);
+		}
+		return date;
+	};
+	for (const row of engine.compact(series).exceptions ?? []) {
+		const to = row.patch?.deferredTo;
+		if (
+			row.cancelled &&
+			to &&
+			plan.isOriginal(row.date) &&
+			plan.isOriginal(to)
+		) {
+			const a = original(row.date);
+			const b = original(to);
+			if (a < b) replacements.set(b, a);
+			if (b < a) replacements.set(a, b);
+		}
+		const kept =
+			row.patch?.carriedAmount !== undefined && applies(row.date)
+				? withoutCarriedPrice(row)
+				: row;
+		if (kept) records.set(row.date, kept);
+	}
+	if (replacements.size) {
+		const rates = compiledOf(engine, { ...series, exceptions: [] });
+		for (const date of replacements.keys()) {
+			if (date === from || !applies(date)) continue;
+			const row = records.get(date);
+			if (row?.patch?.deferredAmount != null) continue;
+			const scheduled = rates.occurrence(date);
+			if (!scheduled) continue;
+			const price =
+				protectedPrice(engine, entry, date) ??
+				scheduled.patch?.amount ??
+				entry.amount;
+			records.set(date, {
+				...row,
+				date,
+				patch: {
+					...row?.patch,
+					amount: row?.patch?.amount ?? price,
+					deferredAmount: price,
+				},
+			});
+		}
+	}
+	return {
+		...series,
+		exceptions: [...records.values()].sort((a, b) =>
+			a.date.localeCompare(b.date),
+		),
+	};
 }
 
 function carriedFields(patch: Patch | null | undefined): (keyof Patch)[] {
@@ -821,13 +886,9 @@ function reachesFollowing(
 	const before = compiledOf(engine, entry.series);
 	const after = compiledOf(engine, series);
 	const until = nextRate(entry.series, from);
-	const edited = new Set(entry.series.exceptions?.map((e) => e.date));
 	for (const date of before.originals(from)) {
 		if (date === from) continue;
 		if (until && date >= until) break;
-		// The two underlying rates differ throughout this span. Only an
-		// exception can hide the difference.
-		if (!edited.has(date)) return true;
 		const old = before.occurrence(date);
 		if (!old || old.cancelled || old.patch?.paid) continue;
 		if (
@@ -862,7 +923,9 @@ export function changeAmount(
 		const remember =
 			patch?.deferredAmount === undefined &&
 			patch?.carriedAmount === undefined &&
-			entry.series.exceptions?.some((e) => e.patch?.deferredTo === date);
+			entry.series.exceptions?.some(
+				(e) => e.date < date && e.patch?.deferredTo === date,
+			);
 		return withSeries(
 			entry,
 			engine.editOccurrence(entry.series, date, {
@@ -880,7 +943,7 @@ export function changeAmount(
 		);
 	}
 	// The occurrence's own amount would hide the new one on this date.
-	let series = clearCarriedPrices(entry.series, date);
+	let series = pricesForRaise(engine, entry, date);
 	if (patch?.amount !== undefined)
 		series = engine.editOccurrence(series, date, {
 			unset: ["amount", "deferredAmount", "paidAmount"],
@@ -1318,7 +1381,13 @@ function carryInstallments(
 		) {
 			throw new PayruleError("Missing replacement for an edited payment");
 		}
-		if (mode.kind === "calendar" && monthOf(date) !== monthOf(e.date))
+		// A calendar change may itself have carried a price across a dated
+		// raise. Let that price travel back, keeping any actual edit guarded.
+		if (
+			mode.kind === "calendar" &&
+			monthOf(date) !== monthOf(e.date) &&
+			(e.patch?.carriedAmount === undefined || withoutCarriedPrice(e))
+		)
 			throw new PayruleError(
 				"The holiday calendar would move an edit to a different month",
 			);

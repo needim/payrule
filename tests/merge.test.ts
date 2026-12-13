@@ -290,18 +290,194 @@ describe("merge", () => {
 			engine.rescheduleFrom(loan, from, { freq: "monthly", byMonthDay: [day] });
 		const fifth = move(5);
 		for (const other of [move(10), move(25)]) {
-			const merged = engine.merge(loan, fifth, other, { prefer: "theirs" });
-			expect(merged.series).toEqual(other);
-			expect(merged.conflicts).toEqual([
-				{
-					path: "changes[2026-06-15].schedule",
-					base: loan.changes?.[0],
-					mine: fifth.changes?.[0],
-					theirs: other.changes?.[0],
-				},
-			]);
+			for (const [mine, theirs] of [
+				[fifth, other],
+				[other, fifth],
+			] as const) {
+				const merged = engine.merge(loan, mine, theirs, { prefer: "theirs" });
+				expect(merged.series).toEqual(theirs);
+				expect(merged.conflicts).toEqual([
+					{
+						path: "changes[2026-06-15].schedule",
+						base: loan.changes?.[0],
+						mine: mine.changes?.[0],
+						theirs: theirs.changes?.[0],
+					},
+				]);
+			}
 		}
 	});
+
+	it("keeps a later phase aligned to a new schedule on the other device", () => {
+		const loan = { start: base.start, rule: weekly };
+		const first = { from: "2026-01-15", rule: weekly };
+		const later = { from: "2026-01-29", start: first.from, rule: weekly };
+		const both = { ...loan, changes: [first, later] };
+		const a = { ...loan, changes: [first] };
+		for (const b of [both, { ...loan, changes: [later] }]) {
+			for (const [mine, theirs] of [
+				[a, b],
+				[b, a],
+			] as const) {
+				const merged = engine.merge(loan, mine, theirs);
+				expect(merged.conflicts).toEqual([]);
+				expect(merged.series).toEqual(both);
+			}
+		}
+	});
+
+	it("merges an edit by date when two removed phases share the new anchor", () => {
+		const start = base.start;
+		const last = { from: "2026-02-12", rule: daily };
+		const loan: Series<string, Bill> = {
+			start,
+			rule: weekly,
+			changes: [
+				{ from: "2026-01-15", start, rule: weekly },
+				{ from: "2026-01-29", start, rule: weekly },
+				last,
+			],
+		};
+		const replacement = { from: last.from, rule: weekly, start };
+		const shorter = { ...loan, changes: [replacement] };
+		const patch = { amount: 130 };
+		const priced = engine.editFollowing(loan, last.from, {
+			rule: daily,
+			patch,
+		});
+		const merged = engine.merge(loan, shorter, priced);
+		expect(merged.conflicts).toEqual([]);
+		expect(merged.series.changes).toEqual([{ ...replacement, patch }]);
+	});
+
+	it("distinguishes an edit at the old boundary from a rule at the push destination", () => {
+		const from = "2026-01-15";
+		const loan = {
+			start: base.start,
+			rule: weekly,
+			changes: [
+				{
+					from,
+					rule: { freq: "monthly" as const, byMonthDay: [25], count: 2 },
+				},
+			],
+		};
+		const pushed = engine.rescheduleFrom(loan, loan.start, { freq: "monthly" });
+		for (const [date, path, days] of [
+			[from, "changes[2026-01-15].schedule", ["2026-02-25", "2026-03-25"]],
+			[
+				"2026-02-02",
+				"changes[2026-02-02].schedule.rule",
+				["2026-02-02", "2026-02-03"],
+			],
+		] as const) {
+			const edited = engine.editFollowing(loan, date, { rule: daily });
+			for (const [mine, theirs] of [
+				[pushed, edited],
+				[edited, pushed],
+			] as const) {
+				const result = engine.merge(loan, mine, theirs, {
+					prefer: mine === edited ? "mine" : "theirs",
+				});
+				expect(result.conflicts.map((c) => c.path)).toEqual([path]);
+				expect([...engine.compile(result.series).originals()]).toEqual([
+					"2026-01-01",
+					"2026-02-01",
+					...days,
+				]);
+			}
+		}
+	});
+
+	it("lets a replacement cut an open phase at the chosen day", () => {
+		const from = "2026-02-15";
+		const loan = {
+			...base,
+			changes: [{ from, rule: { freq: "monthly" as const, count: 2 } }],
+		};
+		const first = engine.editFollowing(loan, loan.start, {
+			rule: { freq: "monthly", byMonthDay: [7] },
+		});
+		const second = engine.rescheduleFrom(loan, from, {
+			freq: "monthly",
+			byMonthDay: [5],
+		});
+		const result = engine.merge(loan, first, second);
+		expect(result.conflicts).toEqual([]);
+		expect([...engine.compile(result.series).originals()]).toEqual([
+			"2026-01-07",
+			"2026-02-05",
+			"2026-03-05",
+		]);
+	});
+
+	// The middle phase originally ends on the 21st after its edit. A
+	// later phase starting on that exact day would also cut it short.
+	it.each([19, 21])(
+		"keeps all three prices when both neighbours move and the last chooses day %i",
+		(day) => {
+			const middle = "2026-02-15",
+				last = "2026-02-25";
+			const rule = { freq: "monthly" as const, count: 2 };
+			const loan: Series<string, Bill> = {
+				start: base.start,
+				rule,
+				changes: [
+					{
+						from: middle,
+						rule: { freq: "daily", count: 3 },
+						patch: { amount: 1200 },
+					},
+					{ from: last, rule, patch: { amount: 2100 } },
+				],
+			};
+			const move = (
+				s: Series<string, Bill>,
+				from: string,
+				...byMonthDay: number[]
+			) => engine.rescheduleFrom(s, from, { freq: "monthly", byMonthDay });
+			const outside = (s: Series<string, Bill>, from: string) =>
+				move(move(s, s.start, 14), from, day);
+			const inside = (s: Series<string, Bill>) => move(s, middle, 5, 12, 21);
+			const a = outside(loan, last),
+				b = inside(loan);
+			const check = (s: Series<string, Bill>) => {
+				const plan = engine.compile(s);
+				expect(
+					[...plan.originals()].map((day) => [
+						day,
+						plan.occurrence(day)?.patch?.amount ?? 1000,
+					]),
+				).toEqual([
+					["2026-01-14", 1000],
+					["2026-02-14", 1000],
+					["2026-02-21", 1200],
+					["2026-03-05", 1200],
+					["2026-03-12", 1200],
+					[`2026-03-${day}`, 2100],
+					[`2026-04-${day}`, 2100],
+				]);
+			};
+			check(inside(a));
+			// Moving the first payment after the middle edit pushes the last
+			// schedule's first installment from 25 February to 25 March.
+			check(outside(b, "2026-03-25"));
+			for (const [mine, theirs] of [
+				[a, b],
+				[b, a],
+			] as const) {
+				for (const prefer of ["mine", "theirs"] as const) {
+					const result = engine.merge(loan, mine, theirs, { prefer });
+					expect(result).toMatchObject({
+						conflicts: [],
+						issues: [],
+						orphans: [],
+					});
+					check(result.series);
+				}
+			}
+		},
+	);
 
 	it("keeps separate phases that reuse an anchor", () => {
 		const phase = (from: string) => ({

@@ -404,7 +404,12 @@ describe("editing due dates separately from the schedule", () => {
 		expect(plan.occurrence("2026-07-10")?.dueDate).toBe("2026-07-16");
 		expect(plan.occurrence("2026-08-10")?.dueDate).toBe("2026-08-11");
 		const clear = changeGrace(saved, 0, date);
-		expect(clear).toEqual({ type: "setPayment", date, payment: null });
+		expect(clear).toEqual({
+			type: "setPayment",
+			date,
+			payment: null,
+			fields: ["grace"],
+		});
 		story.push({ op: clear, text: "clear", tone: "schedule" });
 		const base = changeGrace(await reopen(story), 2);
 		const updated = await reopen([

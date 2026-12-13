@@ -1,5 +1,6 @@
 import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { jsonKeyMarks, type Mark } from "./marks";
+import { scheduleDateIssue } from "./model";
 import type { PaymentPolicy, Rule } from "../../src";
 import { validateRule } from "../../src";
 import {
@@ -159,10 +160,8 @@ export function ScheduleEditor({
 	const result = fromForm(form);
 	const saved = fromForm(initial);
 	const issues = result.rule ? validateRule(result.rule) : [];
-	if (minStart && result.start < minStart)
-		issues.push("Choose the selected payment’s date or a later start.");
-	if (result.rule?.until && result.rule.until < result.start)
-		issues.push("Choose a last date on or after the start date.");
+	const dateIssue = scheduleDateIssue(result.start, result.rule, minStart);
+	if (dateIssue) issues.push(dateIssue);
 	if (form.freq === "weekly" && form.weekdays.length === 0)
 		issues.push("Pick at least one weekday.");
 	if (form.freq === "yearly" && form.months.length === 0)

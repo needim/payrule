@@ -1,5 +1,40 @@
+/// <reference types="node" />
+import { runInNewContext } from "node:vm";
 import { expect, it, vi } from "vite-plus/test";
 import { evaluate, type VitestRun } from "../scripts/mutation-result";
+import { guardSearches } from "../scripts/mutation-search";
+
+it.each([
+	["lo", "hi", "items.length"],
+	["lo", "hi", "items.length - 1"],
+	["k", "end", "items.length"],
+] as const)("checks progress of %s < %s starting at %s", (low, high, bound) => {
+	// A finite fallback keeps this test safe even if instrumentation regresses.
+	const search = (update: string) =>
+		guardSearches(`
+		const items = [1, 2, 3, 4, 5];
+		let ${low} = 0, turns = 0;
+		for (let ${high} = ${bound}; ${low} < ${high};) {
+			if (++turns > 5) break;
+			const mid = (${low} + ${high}) >> 1;
+			${low} = ${update};
+		}
+		${low} === ${bound}
+	`);
+	expect(runInNewContext(search("mid + 1"))).toBe(true);
+	for (const update of ["mid - 1", low])
+		expect(() => runInNewContext(search(update))).toThrow(
+			"Binary search interval did not shrink",
+		);
+});
+
+it("leaves ordinary walks and non-array bounds alone", () => {
+	const source = `
+		for (let i = 0; i < items.length; i++) {}
+		for (let hi = limit; lo < hi;) { lo++; }
+	`;
+	expect(guardSearches(source)).toBe(source);
+});
 
 const runVitest = () => vi.fn<(bail: boolean) => Promise<VitestRun | null>>();
 const pending = { status: "pending", fullName: "keeps the original date" };

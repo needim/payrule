@@ -59,6 +59,25 @@ function replacementAt(state: PlaygroundState, date: string) {
 		if (item.date === date) return item;
 }
 
+/** Which original debt does each replacement represent?
+ * Pairs are inserted in step order. A chain keeps the first source date. */
+export function replacementSources(
+	state: PlaygroundState,
+	date: string,
+	through: boolean,
+) {
+	const sources: Record<string, string> = {};
+	for (const [from, to] of state[postponed] ?? []) {
+		if (to.date > date) continue;
+		sources[to.date] = sources[from] ?? from;
+	}
+	return Object.fromEntries(
+		Object.entries(sources).filter(
+			([day]) => (through || day === date) && !isPostponed(state, day),
+		),
+	);
+}
+
 export function partOfPostponement(state: PlaygroundState, date: string) {
 	return isPostponed(state, date) || !!replacementAt(state, date);
 }
@@ -494,6 +513,28 @@ export function undoOccurrence(
 // in the form can instead leave the end or the recurrence up to replay.
 export type ScheduleChange = "repeat" | "end" | "both";
 
+// Replay can inherit a different start or end than the editor displayed.
+// The engine allows empty rules, but these dates must still fit the form.
+export function scheduleDateIssue(
+	start: string,
+	rule: Rule | null,
+	minStart?: string,
+) {
+	if (minStart && start < minStart)
+		return "Choose the selected payment’s date or a later start.";
+	if (rule?.until && rule.until < start)
+		return "Choose a last date on or after the start date.";
+}
+
+function checkScheduleDates(
+	start: string,
+	rule: Rule | null,
+	minStart?: string,
+) {
+	const issue = scheduleDateIssue(start, rule, minStart);
+	if (issue) throw new Error(issue);
+}
+
 /** Changes the schedule of the whole series. */
 export function setSchedule(
 	state: PlaygroundState,
@@ -502,13 +543,18 @@ export function setSchedule(
 	payment: PaymentPolicy | null | undefined,
 	change?: ScheduleChange,
 ): PlaygroundState {
-	if (change === "repeat" && rule) rule = withEnd(rule, state.series.rule);
+	if (change === "repeat" && rule) {
+		if (!state.series.rule)
+			throw new Error("A one-off payment has no recurring schedule.");
+		rule = withEnd(rule, state.series.rule);
+	}
 	if (change === "end") {
 		if (!state.series.rule)
 			throw new Error("A one-off payment has no schedule to end.");
 		rule = withEnd(state.series.rule, rule);
 		start = state.series.start;
 	}
+	if (change) checkScheduleDates(start, rule);
 	return withSeries(state, {
 		...state.series,
 		start,
@@ -677,7 +723,8 @@ export function scheduleFrom(
 		const current = scheduleAt(state.series, real, original);
 		if (!current.rule)
 			throw new Error("A one-off payment has no recurring schedule.");
-		if (change === "end")
+		if (change === "end") {
+			checkScheduleDates(original, rule);
 			return changeEnd(
 				real,
 				state,
@@ -687,10 +734,12 @@ export function scheduleFrom(
 				withEnd(current.rule, rule),
 				payment,
 			);
+		}
 		rule = withEnd(rule, current.rule);
 		// Never may have been inherited from a step which is gone now.
 		if (rule.count != null || rule.until != null) end = undefined;
 	}
+	if (change) checkScheduleDates(start, rule, original);
 	// A null rule in a stored change is a pause. The editor's Once still gives one payment.
 	if (end === "once") rule = oneOffRule;
 	const policy = {

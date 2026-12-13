@@ -1609,6 +1609,100 @@
 					}
 				]
 			}
+		},
+		{
+			"name": "A merged deferral carries the amount once and leaves the receipt on February",
+			"series": {
+				"start": "2026-01-15",
+				"rule": { "freq": "monthly", "count": 5 },
+				"changes": [
+					{
+						"from": "2026-03-15",
+						"rule": { "freq": "monthly", "interval": 2, "count": 3 }
+					}
+				],
+				"exceptions": [
+					{
+						"date": "2026-02-15",
+						"cancelled": true,
+						"patch": { "amount": 200, "paid": true, "note": "receipt" }
+					},
+					{ "date": "2026-07-15", "patch": { "amount": 200 } }
+				]
+			},
+			"query": {
+				"from": "2026-01-01",
+				"to": "2026-07-31",
+				"includeCancelled": true
+			}
+		},
+		{
+			"name": "A phase selected by its first payment keeps both installments at the new price",
+			"series": {
+				"start": "2026-01-01",
+				"rule": { "freq": "monthly", "count": 2 },
+				"changes": [
+					{
+						"from": "2026-01-01",
+						"rule": { "freq": "monthly", "byMonthDay": [7], "count": 2 }
+					},
+					{
+						"from": "2026-02-08",
+						"start": "2026-02-15",
+						"rule": { "freq": "monthly", "byMonthDay": [5], "count": 2 },
+						"patch": { "amount": 2500 }
+					}
+				]
+			}
+		},
+		{
+			"name": "A counted middle phase keeps all three payments after both neighbours move",
+			"series": {
+				"start": "2026-01-01",
+				"rule": { "freq": "monthly", "count": 2 },
+				"changes": [
+					{
+						"from": "2026-01-01",
+						"rule": { "freq": "monthly", "byMonthDay": [14], "count": 2 }
+					},
+					{
+						"from": "2026-02-15",
+						"start": "2026-02-15",
+						"rule": {
+							"freq": "monthly",
+							"byMonthDay": [5, 12, 21],
+							"count": 3
+						},
+						"patch": { "amount": 1200 }
+					},
+					{
+						"from": "2026-03-13",
+						"start": "2026-02-25",
+						"rule": { "freq": "monthly", "byMonthDay": [19], "count": 2 },
+						"patch": { "amount": 2100 }
+					}
+				]
+			}
+		},
+		{
+			"name": "Two devices split one loan at different installments and keep both prices",
+			"series": {
+				"start": "2026-01-15",
+				"rule": { "freq": "monthly", "count": 4 },
+				"changes": [
+					{
+						"from": "2026-01-15",
+						"rule": { "freq": "monthly", "byMonthDay": [7], "count": 2 },
+						"patch": { "amount": 1100 }
+					},
+					{
+						"from": "2026-03-08",
+						"start": "2026-03-15",
+						"rule": { "freq": "monthly", "byMonthDay": [5], "count": 2 },
+						"patch": { "amount": 1400 }
+					}
+				]
+			}
 		}
 	]
 }
