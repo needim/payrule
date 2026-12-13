@@ -431,7 +431,7 @@ describe("installment history", () => {
 			[180, "paid"],
 		]);
 	});
-	it("leaves a displaced exception unresolved if its replacement already has history", () => {
+	it("blocks giving an installment an unrelated paid history in preview and on save", () => {
 		let e = changeAmount(
 			engine,
 			createEntry("plan", draft),
@@ -449,22 +449,18 @@ describe("installment history", () => {
 				],
 			},
 		};
-		const saved = updateEntry(
-			engine,
-			e,
-			{ ...draft, plan: { ...draft.plan, repeat: "monthly" } },
-			start,
-		);
-		expect(
-			engine
-				.compile(saved.series)
-				.orphans()
-				.map((o) => o.date),
-		).toEqual(["2026-01-08"]);
-		expect(rowOf(engine, saved, "2026-02-01", start)).toMatchObject({
-			amount: 100,
-			status: "paid",
-		});
+		const before = structuredClone(e);
+		for (const save of [previewUpdate, updateEntry]) {
+			expect(() =>
+				save(
+					engine,
+					e,
+					{ ...draft, plan: { ...draft.plan, repeat: "monthly" } },
+					start,
+				),
+			).toThrow(/unrelated edit/);
+			expect(e).toEqual(before);
+		}
 	});
 	it("keeps the second exception when a shorter schedule has only one replacement", () => {
 		const weekly: Draft = { ...draft, plan: { ...draft.plan, count: null } };

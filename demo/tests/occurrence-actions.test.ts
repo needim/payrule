@@ -6,6 +6,7 @@ import { addDays, monthlyDate } from "../../tests/monthly.ts";
 import {
 	cancelOccurrence,
 	canDefer,
+	canResetOccurrence,
 	changeAmount,
 	createEntry,
 	deferPayment,
@@ -35,6 +36,8 @@ type Payment = {
 	due: string;
 	debt: string;
 	amount: number;
+	/** Price supplied by the original debt on a replacement. */
+	carried?: number;
 	paid: boolean;
 	cancelled: boolean;
 };
@@ -140,11 +143,17 @@ function choices(entry: Entry, { payments, reserved }: Ledger, price: number) {
 		const add = (name: string, apply: () => Entry, expected: Payment[]) =>
 			steps.push({ name: name + " " + date, apply, expected });
 
-		if (edited(p))
+		const canReset =
+			p.cancelled ||
+			p.paid ||
+			p.due !== p.date ||
+			p.amount !== (p.carried ?? amount);
+		expect(canResetOccurrence(engine, entry, date), date).toBe(canReset);
+		if (canReset)
 			add(
 				"reset",
 				() => resetOccurrence(engine, entry, date),
-				set({ ...initial(date), debt: p.debt }),
+				set({ ...initial(date), debt: p.debt, amount: p.carried ?? amount }),
 			);
 		if (cancelled) {
 			add(
@@ -179,11 +188,11 @@ function choices(entry: Entry, { payments, reserved }: Ledger, price: number) {
 		const row = rowOf(engine, entry, date, today);
 		if (!row) throw new Error("Payment missing");
 		const allowed = !paid && !reserved.has(next);
-		expect(canDefer(engine, row), date).toBe(allowed);
+		expect(canDefer(engine, row, today), date).toBe(allowed);
 		if (allowed) {
-			add("defer", () => deferPayment(engine, entry, date), [
+			add("defer", () => deferPayment(engine, entry, date, today), [
 				...set({ cancelled: true }),
-				{ ...p, date: next, due: next },
+				{ ...p, date: next, due: next, carried: p.amount },
 			]);
 		}
 	}
@@ -235,7 +244,7 @@ function changeSchedule(
 	repeat: "weekly" | "firstBusinessDay",
 	which: number,
 	price: number,
-	twice: boolean,
+	deferrals: number,
 ) {
 	const weekly = repeat === "weekly";
 	const before = weekly
@@ -247,11 +256,11 @@ function changeSchedule(
 	const expected = (dates: string[]) => {
 		const debt = dates[which];
 		if (!debt) throw new Error("Missing deferral");
-		return dates.slice(0, twice ? 5 : 4).map((date, i) => ({
+		return dates.slice(0, 3 + deferrals).map((date, i) => ({
 			...initial(date),
 			debt: i >= 3 ? debt : date,
 			amount: i === which || i >= 3 ? price : amount,
-			cancelled: i === which || (twice && i === 3),
+			cancelled: (deferrals > 0 && i === which) || (deferrals === 2 && i === 3),
 			paid: i === (which + 1) % 3,
 		}));
 	};
@@ -262,8 +271,9 @@ function changeSchedule(
 	if (!date || !paid || !added) throw new Error("Fixture missing a date");
 	const priced = changeAmount(engine, current(state), date, price, "one");
 	const marked = markPaid(engine, priced, paid, true);
-	const deferred = deferPayment(engine, marked, date);
-	const entry = twice ? deferPayment(engine, deferred, added) : deferred;
+	const deferred = deferrals ? deferPayment(engine, marked, date) : marked;
+	const entry =
+		deferrals === 2 ? deferPayment(engine, deferred, added) : deferred;
 	state = reduce(state, { type: "put", entry });
 	check(state, expected(before), "deferred");
 	if (weekly) {
@@ -308,8 +318,9 @@ describe("the occurrence sheet's actions on a loan", () => {
 				fc.property(
 					fc.nat(2),
 					fc.integer({ min: 200, max: 900 }),
-					fc.boolean(),
-					(which, price, twice) => changeSchedule(repeat, which, price, twice),
+					fc.nat(2),
+					(which, price, deferrals) =>
+						changeSchedule(repeat, which, price, deferrals),
 				),
 				{ numRuns: 25, seed: 20261212 },
 			);

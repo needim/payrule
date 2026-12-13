@@ -76,6 +76,8 @@ function validOp(op: Op, engine: Engine<string>): boolean {
 	switch (op.type) {
 		case "create": {
 			if (op.id !== undefined && typeof op.id !== "string") return false;
+			if (op.scenarioId !== undefined && typeof op.scenarioId !== "string")
+				return false;
 			if (op.entry === undefined) return true;
 			const { data, series } = op.entry;
 			return (

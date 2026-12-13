@@ -2,10 +2,35 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, test, vi } from "vite-plus/test";
 import { App } from "../src/App.tsx";
+import { cancelOccurrence, createEntry, makeEngine } from "../src/model.ts";
 import { initialState } from "../src/store.ts";
 
 const today = "2026-12-11";
 const newer = JSON.stringify({ entries: [{ series: { version: 2 } }] });
+
+test("Data still offers the entry after cancelling all payments and reloading", () => {
+	const loan = createEntry("loan", {
+		name: "Laptop",
+		kind: "expense",
+		person: "Can",
+		amount: 1000,
+		plan: { repeat: "weekly", roll: "none", count: 3 },
+		start: today,
+	});
+	const ended = cancelOccurrence(makeEngine(true), loan, today, "following");
+	const stored = JSON.stringify({ entries: [ended] });
+	vi.stubGlobal("window", { location: { hash: "#data" } });
+	try {
+		const html = renderToStaticMarkup(
+			createElement(App, { today, fixed: initialState(stored, today, "en") }),
+		);
+		expect(html).toContain("Entries with no payments");
+		const actions = html.match(/<button[^>]*mw-action[^>]*>.*?<\/button>/g);
+		expect(actions).toContainEqual(expect.stringContaining("Laptop · Can"));
+	} finally {
+		vi.unstubAllGlobals();
+	}
+});
 
 test.each(["month", "calendar", "forecast", "data"])(
 	"direct visits to #%s explain when the sample cannot be saved",

@@ -214,6 +214,9 @@ export const formatDate = (iso: string, withWeekday = false): string => {
 	return `${WEEKDAYS[(weekday + 6) % 7]?.short}, ${text}`;
 };
 
+export const dayUnit = (count: number, unit?: PaymentPolicy["graceUnit"]) =>
+	`${unit === "businessDays" ? "business " : ""}${Math.abs(count) === 1 ? "day" : "days"}`;
+
 /**
  * A schedule in words: the rule as the library's `describeRule` says it, then where it starts
  * and ends and how its due date is found. "Monthly on the last business day, from 03 Oct 2025,
@@ -238,7 +241,7 @@ export function describe(
 	if (count) text += count === 1 ? ", once" : `, ${count} times`;
 	else if (until) text += `, until ${formatDate(until)}`;
 	if (payment?.grace)
-		text += `; due ${payment.grace} ${payment.graceUnit === "businessDays" ? "business " : ""}days later`;
+		text += `; due ${payment.grace} ${dayUnit(payment.grace, payment.graceUnit)} later`;
 	if (payment?.roll && payment.roll !== "none") {
 		text += `; ${ROLLS.find((r) => r.value === payment.roll)?.label.toLowerCase()} if not a business day`;
 	}

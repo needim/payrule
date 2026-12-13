@@ -1,6 +1,5 @@
 import {
 	type Change,
-	type CompiledSeries,
 	type Engine,
 	type OccurrenceEdit,
 	type PaymentPolicy,
@@ -27,11 +26,12 @@ export type PlaygroundSeries = Series<string, Patch>;
 // Replay rebuilds this from the story. A symbol survives edits by spread but stays out of the
 // stored JSON, the shared link and PayRule's series.
 const postponed = Symbol("postponed");
+type Replacement = { date: string; carried?: Patch };
 
 export interface PlaygroundState {
 	data: EntryData;
 	series: PlaygroundSeries;
-	[postponed]?: ReadonlyMap<string, string>;
+	[postponed]?: ReadonlyMap<string, Replacement>;
 	/** The whole entry was deleted. */
 	removed?: boolean;
 }
@@ -44,24 +44,28 @@ export const isPostponed = (
 export const POSTPONED_HINT =
 	"Remove the postponement step from the story to restore this payment.";
 
-export function partOfPostponement(state: PlaygroundState, date: string) {
-	const pairs = state[postponed];
-	if (!pairs) return false;
-	return pairs.has(date) || Array.from(pairs.values()).includes(date);
+function replacementAt(state: PlaygroundState, date: string) {
+	for (const item of state[postponed]?.values() ?? [])
+		if (item.date === date) return item;
 }
 
-/** Ordinary edits may become orphans. A postponement needs both of its original dates. */
+export function partOfPostponement(state: PlaygroundState, date: string) {
+	return isPostponed(state, date) || !!replacementAt(state, date);
+}
+
+// A series end hides dates until Resume. The rule's own end still applies.
+const fullSchedule = (series: PlaygroundSeries) =>
+	series.until ? { ...series, until: undefined } : series;
+
 export function keepPostponements(
 	engine: Engine<string>,
-	before: PlaygroundState,
 	after: PlaygroundState,
 ): PlaygroundState {
-	const pairs = before[postponed];
+	const pairs = after[postponed];
 	if (!pairs) return after;
-	const old = engine.compile(before.series);
-	const next = engine.compile(after.series);
-	for (const pair of pairs) {
-		if (pair.some((date) => old.isOriginal(date) && !next.isOriginal(date)))
+	const next = engine.compile(fullSchedule(after.series));
+	for (const [source, replacement] of pairs) {
+		if (!next.isOriginal(source) || !next.isOriginal(replacement.date))
 			throw new Error(
 				"This schedule separates a payment from its replacement. Remove the postponement step first.",
 			);
@@ -195,6 +199,24 @@ export function editOnly(
 	});
 }
 
+// A deliberate overwrite also changes the values a later row reset should restore.
+function overwriteCarried(
+	state: PlaygroundState,
+	keys: (keyof Patch)[],
+	date?: string,
+): PlaygroundState {
+	const pairs = state[postponed];
+	if (!pairs || !keys.length) return state;
+	const updated = new Map(pairs);
+	for (const [source, replacement] of pairs) {
+		if (!replacement.carried || (date && replacement.date !== date)) continue;
+		const carried = { ...replacement.carried };
+		for (const key of keys) delete carried[key];
+		updated.set(source, { date: replacement.date, carried });
+	}
+	return { ...state, [postponed]: updated };
+}
+
 export function editFollowing(
 	engine: Engine<string>,
 	state: PlaygroundState,
@@ -218,7 +240,11 @@ export function editFollowing(
 			: null;
 	if (!moveTo && !next.series.exceptions?.some((e) => e.date === original))
 		return next;
-	return editException(engine, next, original, { unset: keys, moveTo });
+	return overwriteCarried(
+		editException(engine, next, original, { unset: keys, moveTo }),
+		keys,
+		original,
+	);
 }
 
 /** "All occurrences": edits the entry's own data; optionally drops the same fields from every patch. */
@@ -236,7 +262,7 @@ export function editAll(
 		return result;
 	};
 	return {
-		...state,
+		...overwriteCarried(state, Object.keys(patch) as (keyof Patch)[]),
 		data,
 		series: clean({
 			...state.series,
@@ -280,39 +306,50 @@ export const restore = (
  * "Pay it at the end": PayRule's `deferOccurrence` cancels this occurrence and lengthens the
  * series by one, and the added payment takes its data. Whether it was paid stays with the date.
  */
-const deferredSeries = (
+export function deferOccurrence(
 	engine: Engine<string>,
 	state: PlaygroundState,
 	original: string,
-) => {
-	const payment = engine.compile(state.series).occurrence(original);
-	if (payment?.patch?.paid ?? state.data.paid)
+	// Only a new action uses the simulated day. Existing story steps keep their dates.
+	today?: string,
+): PlaygroundState {
+	const before = engine.compile(state.series);
+	const payment = before.occurrence(original);
+	if (!payment) throw new Error("This payment is missing.");
+	if (payment.patch?.paid ?? state.data.paid)
 		throw new Error("This payment is already paid.");
 	// Everything but whether it was paid goes with the payment: its own amount, name or note.
 	// The entry's values stand in where the payment inherits them (a later "this and following"
 	// raise doesn't leave the added payment without its amount), and no note is an empty one.
 	const { paid: _, ...data } = state.data;
 	const defaults: Patch = { ...data, note: data.note ?? "" };
-	return engine.deferOccurrence(state.series, original, {
+	const series = engine.deferOccurrence(state.series, original, {
 		defaults,
 		carry: Object.keys(defaults) as (keyof Patch)[],
 	});
-};
-
-export function deferOccurrence(
-	engine: Engine<string>,
-	state: PlaygroundState,
-	original: string,
-): PlaygroundState {
-	const series = deferredSeries(engine, state, original);
 	// The added payment is the last original, even if it is moved or rolls to a different day.
+	const after = engine.compile(series);
 	let added: string | undefined;
-	for (const date of engine.compile(series).originals(original)) added = date;
-	if (!added || added === original)
+	for (const date of after.originals(original)) added = date;
+	const replacement = added && after.occurrence(added);
+	if (!replacement || replacement.originalDate === original)
 		throw new Error("No replacement payment was added.");
+	if (partOfPostponement(state, replacement.originalDate))
+		throw new Error("Another postponement already uses this replacement.");
+	if (
+		(today && replacement.dueDate < today) ||
+		before.next(replacement.dueDate, { by: "dueDate", inclusive: true })
+	)
+		throw new Error(
+			"The new payment must come due after all current payments and cannot be overdue.",
+		);
+	const carried = series.exceptions?.find((e) => e.date === added)?.patch;
 	return {
 		...withSeries(state, series),
-		[postponed]: new Map(state[postponed]).set(original, added),
+		[postponed]: new Map(state[postponed]).set(original, {
+			date: replacement.originalDate,
+			carried: carried ?? undefined,
+		}),
 	};
 }
 
@@ -320,12 +357,13 @@ export function deferCheck(
 	engine: Engine<string>,
 	state: PlaygroundState,
 	original: string,
+	today?: string,
 ): "ok" | "noEnd" | "once" | "blocked" {
 	if (!state.series.rule && !state.series.changes?.some((c) => c.rule))
 		return "once";
 	if (engine.compile(state.series).size() === null) return "noEnd";
 	try {
-		deferredSeries(engine, state, original);
+		deferOccurrence(engine, state, original, today);
 		return "ok";
 	} catch {
 		return "blocked";
@@ -337,7 +375,7 @@ export const deleteFollowing = (state: PlaygroundState, original: string) =>
 	withSeries(state, { ...state.series, until: addDays(original, -1) });
 
 export const resumeSeries = (state: PlaygroundState) =>
-	withSeries(state, { ...state.series, until: undefined });
+	withSeries(state, fullSchedule(state.series));
 
 export const removeEntry = (state: PlaygroundState): PlaygroundState => ({
 	...state,
@@ -358,14 +396,23 @@ export function setPaid(
 	);
 }
 
-/** Takes every edit off one occurrence. */
-export const undoOccurrence = (
+export function canUndoOccurrence(state: PlaygroundState, date: string) {
+	const row = state.series.exceptions?.find((e) => e.date === date);
+	if (!row || isPostponed(state, date)) return false;
+	if (row.cancelled || row.moveTo || row.dueDate) return true;
+	const carried = replacementAt(state, date)?.carried;
+	return (Object.keys(row.patch ?? {}) as (keyof Patch)[]).some(
+		(key) => row.patch?.[key] !== carried?.[key],
+	);
+}
+
+export function undoOccurrence(
 	engine: Engine<string>,
 	state: PlaygroundState,
 	original: string,
 	allowOrphan = false,
-) =>
-	editException(
+) {
+	const reset = editException(
 		engine,
 		state,
 		original,
@@ -377,6 +424,9 @@ export const undoOccurrence = (
 		},
 		allowOrphan,
 	);
+	const carried = replacementAt(state, original)?.carried;
+	return carried ? editOnly(engine, reset, original, carried) : reset;
+}
 
 /** Changes the schedule of the whole series. */
 export function setSchedule(
@@ -398,7 +448,7 @@ export function setSchedule(
 /** What the schedule editor should show for this occurrence and those still to come. */
 export function scheduleAt(
 	series: PlaygroundSeries,
-	compiled: CompiledSeries<string, Patch>,
+	engine: Engine<string>,
 	original: string,
 ) {
 	let rule = series.rule;
@@ -425,6 +475,7 @@ export function scheduleAt(
 	if (!rule) return { rule, payment };
 	rule = { ...rule };
 	if (rule.count != null) {
+		const compiled = engine.compile(fullSchedule(series));
 		let remaining = 0;
 		for (const day of compiled.originals(original)) {
 			if (until && day >= until) break;
@@ -478,8 +529,11 @@ export function scheduleFrom(
 		});
 	// "From this one on": PayRule's own, which keeps the occurrence's period paid when the
 	// new day comes earlier in it, and what is left of a count.
-	return withSeries(
-		state,
-		real.rescheduleFrom(state.series, original, rule, policy),
+	const changed = real.rescheduleFrom(
+		fullSchedule(state.series),
+		original,
+		rule,
+		policy,
 	);
+	return withSeries(state, { ...changed, until: state.series.until });
 }

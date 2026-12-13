@@ -26,7 +26,12 @@ import {
  */
 export type Op =
 	/** Starts the story with an entry; without one, the default salary. */
-	| { type: "create"; id?: string; entry?: PlaygroundState }
+	| {
+			type: "create";
+			id?: string;
+			scenarioId?: string;
+			entry?: PlaygroundState;
+	  }
 	| { type: "paid"; date: string; paid: boolean }
 	| { type: "paidUpTo"; date: string }
 	| { type: "editOnly"; date: string; patch: Patch; moveTo?: string }
@@ -74,13 +79,20 @@ export interface Step {
 }
 
 /** Give a newly created entry an identity that follows its story through edits and sharing. */
-export function newStory(steps: Step[]) {
+export function newStory(steps: Step[], scenarioId?: string) {
 	const [first, ...rest] = steps;
 	if (first?.op.type !== "create")
 		throw new Error("A new story starts with a create step");
 	return {
 		steps: [
-			{ ...first, op: { ...first.op, id: crypto.randomUUID() } },
+			{
+				...first,
+				op: {
+					...first.op,
+					id: crypto.randomUUID(),
+					...(scenarioId && { scenarioId }),
+				},
+			},
 			...rest,
 		],
 		selected: steps.length - 1,
@@ -208,11 +220,10 @@ export function applyOp(
 		case "restoreEntry":
 			return { ...state, removed: undefined };
 		case "resume":
-			return resumeSeries(state);
+			return keepPostponements(engine, resumeSeries(state));
 		case "setSchedule":
 			return keepPostponements(
 				engine,
-				state,
 				setSchedule(state, op.start, op.rule, op.payment),
 			);
 		case "scheduleFrom":
@@ -220,7 +231,6 @@ export function applyOp(
 				throw new Error("it starts before the series");
 			return keepPostponements(
 				engine,
-				state,
 				scheduleFrom(state, op.date, op.start, op.rule, op.payment, engine),
 			);
 		case "removeOrphans": {
@@ -230,6 +240,33 @@ export function applyOp(
 				.reduce((s, e) => undoOccurrence(engine, s, e.date, true), state);
 		}
 	}
+}
+
+// The replacement can begin earlier in the selected period. Start just after the
+// preceding original, which keeps earlier payments out even when they were moved.
+export function previewSchedule(
+	state: PlaygroundState,
+	op: Extract<Op, { type: "scheduleFrom" | "setSchedule" }>,
+	engine: Engine<string>,
+) {
+	const dates: { original: string; date: string; due: string }[] = [];
+	try {
+		const previous =
+			op.type === "scheduleFrom"
+				? engine.compile(state.series).previousOriginal(op.date)
+				: null;
+		const saved = engine.compile(applyOp(state, op, engine).series);
+		for (const original of saved.originals(previous ?? undefined)) {
+			if (original === previous) continue;
+			const payment = saved.occurrence(original);
+			if (!payment || payment.cancelled) continue;
+			dates.push({ original, date: payment.date, due: payment.dueDate });
+			if (dates.length === 3) break;
+		}
+	} catch {
+		return [];
+	}
+	return dates;
 }
 
 /** Runs every step from the initial state. A step that no longer fits is skipped and explained. */

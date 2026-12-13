@@ -22,6 +22,7 @@ import {
 	addMonths,
 	dayDiff,
 	monthEnd,
+	monthOf,
 	monthStart,
 	yearAheadEnd,
 } from "./dates.ts";
@@ -34,6 +35,10 @@ export const PEOPLE = ["Zeynep", "Can"] as const;
 /** What an occurrence can carry of its own; the rest comes from its entry. */
 export interface Patch {
 	amount?: number;
+	/** Price to restore on a replacement. Null means it follows the schedule. */
+	deferredAmount?: number | null;
+	/** Temporary price while a schedule change puts this installment across a raise. */
+	carriedAmount?: number;
 	paid?: boolean;
 	/** On a payment put off to the end (it is cancelled): the date of the one added for it. */
 	deferredTo?: string;
@@ -189,7 +194,7 @@ export interface Row {
 	occurrence: EntryOccurrence;
 	amount: number;
 	status: Status;
-	/** This occurrence has an amount of its own. */
+	/** The user set a one-off amount on this occurrence. */
 	ownAmount: boolean;
 }
 
@@ -198,6 +203,7 @@ const exceptionOf = (entry: Entry, date: string) =>
 
 function toRow(entry: Entry, occurrence: EntryOccurrence, today: string): Row {
 	const paid = occurrence.patch?.paid === true;
+	const patch = exceptionOf(entry, occurrence.originalDate)?.patch;
 	const status: Status = occurrence.cancelled
 		? "cancelled"
 		: paid
@@ -214,7 +220,8 @@ function toRow(entry: Entry, occurrence: EntryOccurrence, today: string): Row {
 		amount: occurrence.patch?.amount ?? entry.amount,
 		status,
 		ownAmount:
-			exceptionOf(entry, occurrence.originalDate)?.patch?.amount !== undefined,
+			patch?.amount !== undefined &&
+			patch.amount !== (patch.deferredAmount ?? patch.carriedAmount),
 	};
 }
 
@@ -589,6 +596,39 @@ export const markPaid = (
 		),
 	);
 
+/** An explicit raise replaces automatic prices in its span, leaving personal edits alone. */
+function clearCarriedPrices(series: EntrySeries, from: string): EntrySeries {
+	if (!series.exceptions?.some((e) => e.patch?.carriedAmount !== undefined))
+		return series;
+	let until: string | undefined;
+	for (const change of series.changes ?? [])
+		if (
+			change.patch?.amount !== undefined &&
+			change.from > from &&
+			(!until || change.from < until)
+		)
+			until = change.from;
+	const exceptions = series.exceptions.flatMap((row) => {
+		if (
+			row.date < from ||
+			(until && row.date >= until) ||
+			row.patch?.carriedAmount === undefined
+		)
+			return row;
+		return withoutCarriedPrice(row) ?? [];
+	});
+	return { ...series, exceptions };
+}
+
+function withoutCarriedPrice(row: Exception<string, Patch>) {
+	return mergeException<string, Patch>(row.date, row, {
+		unset:
+			row.patch?.amount === row.patch?.carriedAmount
+				? ["amount", "carriedAmount"]
+				: ["carriedAmount"],
+	});
+}
+
 /** A new amount for one occurrence, or from it on (a raise). */
 export function changeAmount(
 	engine: Engine<string>,
@@ -597,15 +637,32 @@ export function changeAmount(
 	amount: number,
 	scope: Scope,
 ): Entry {
-	if (scope === "one")
+	if (scope === "one") {
+		// Record the reset price before overwriting a replacement, even when
+		// a manual discount happens to match the original payment's amount.
+		const patch = exceptionOf(entry, date)?.patch;
+		const remember =
+			patch?.deferredAmount === undefined &&
+			patch?.carriedAmount === undefined &&
+			entry.series.exceptions?.some((e) => e.patch?.deferredTo === date);
 		return withSeries(
 			entry,
-			engine.editOccurrence(entry.series, date, { patch: { amount } }),
+			engine.editOccurrence(entry.series, date, {
+				patch: {
+					amount,
+					...(remember && {
+						deferredAmount: protectedPrice(engine, entry, date) ?? null,
+					}),
+				},
+			}),
 		);
+	}
 	// The occurrence's own amount would hide the new one on this date.
-	const series = exceptionOf(entry, date)
-		? engine.editOccurrence(entry.series, date, { unset: ["amount"] })
-		: entry.series;
+	let series = clearCarriedPrices(entry.series, date);
+	if (exceptionOf(entry, date))
+		series = engine.editOccurrence(series, date, {
+			unset: ["amount", "deferredAmount"],
+		});
 	return withSeries(
 		entry,
 		engine.editFollowing(series, date, { patch: { amount } }),
@@ -711,6 +768,48 @@ export function withCount(
 	return { ...entry, series, plan: { ...entry.plan, count } };
 }
 
+/** Reset a user's edits, preserving prices supplied by the schedule or deferral. */
+function protectedPrice(engine: Engine<string>, entry: Entry, date: string) {
+	const patch = exceptionOf(entry, date)?.patch;
+	if (patch?.carriedAmount !== undefined) return patch.carriedAmount;
+	if (patch?.deferredAmount !== undefined)
+		return patch.deferredAmount ?? undefined;
+	if (patch?.amount === undefined) return undefined;
+	// Older entries store only the link and the amount on the replacement.
+	const source = entry.series.exceptions?.find(
+		(e) => e.date < date && e.patch?.deferredTo === date,
+	);
+	if (!source) return undefined;
+	const amount = amountOn(engine, entry, source.date);
+	if (
+		patch.amount !== amount ||
+		entry.series.changes?.some(
+			(c) => c.from === date && c.patch?.amount !== undefined,
+		)
+	)
+		return undefined;
+	const scheduled =
+		engine.compile<Patch>({ ...entry.series, exceptions: [] }).occurrence(date)
+			?.patch?.amount ?? entry.amount;
+	return amount === scheduled ? undefined : amount;
+}
+
+export function canResetOccurrence(
+	engine: Engine<string>,
+	entry: Entry,
+	date: string,
+): boolean {
+	const row = exceptionOf(entry, date);
+	if (!row || deferredTo(engine, entry, date)) return false;
+	return !!(
+		row.cancelled ||
+		row.moveTo ||
+		row.dueDate ||
+		row.patch?.paid ||
+		row.patch?.amount !== protectedPrice(engine, entry, date)
+	);
+}
+
 /**
  * When every date of a deferred payment is cancelled, any one can bring it back.
  * Redirect the other cancelled dates to it so they cannot also be restored.
@@ -721,6 +820,7 @@ function reinstate(
 	date: string,
 	reset: boolean,
 ): Entry {
+	if (reset && !canResetOccurrence(engine, entry, date)) return entry;
 	const plan = compiledOf(engine, entry.series);
 	const last = lastPayment(plan, date);
 	if (last && !last.cancelled && last.originalDate !== date) return entry;
@@ -735,13 +835,20 @@ function reinstate(
 		);
 		series = { ...series, exceptions };
 	}
+	const amount = reset ? protectedPrice(engine, entry, date) : undefined;
 	return withSeries(
 		entry,
 		engine.editOccurrence(
 			series,
 			date,
 			reset
-				? { cancelled: null, moveTo: null, dueDate: null, patch: null }
+				? {
+						cancelled: null,
+						moveTo: null,
+						dueDate: null,
+						patch: amount === undefined ? null : { amount },
+						unset: ["paid", "deferredTo"],
+					}
 				: { cancelled: null, unset: ["deferredTo"] },
 		),
 	);
@@ -760,12 +867,16 @@ export const resetOccurrence = (
 ): Entry => reinstate(engine, entry, date, true);
 
 /**
- * Whether a payment can be put off to the end of its entry: one of a series with an end (a
- * loan, an installment plan) that is still to pay, and whose next date after the last is free.
+ * Whether this unpaid installment can be put off to a free date at the end of its entry.
+ * The replacement must fall after the latest active due date and not already be overdue.
  * (A plan ended early keeps the edits of the payments it no longer has; one of those on that
  * date would stop the deferral.)
  */
-export function canDefer(engine: Engine<string>, row: Row): boolean {
+export function canDefer(
+	engine: Engine<string>,
+	row: Row,
+	today?: string,
+): boolean {
 	if (
 		row.entry.plan.repeat === "once" ||
 		!(
@@ -777,7 +888,7 @@ export function canDefer(engine: Engine<string>, row: Row): boolean {
 	)
 		return false;
 	try {
-		deferPayment(engine, row.entry, row.occurrence.originalDate);
+		deferPayment(engine, row.entry, row.occurrence.originalDate, today);
 		return true;
 	} catch (error) {
 		if (!(error instanceof PayruleError)) throw error;
@@ -794,6 +905,7 @@ export function deferPayment(
 	engine: Engine<string>,
 	entry: Entry,
 	date: string,
+	today?: string,
 ): Entry {
 	const before = compiledOf(engine, entry.series);
 	if (before.occurrence(date)?.patch?.paid)
@@ -809,12 +921,29 @@ export function deferPayment(
 	);
 	// The added date: the one original the old series doesn't have, after the last it had.
 	let added: string | null = null;
-	for (const original of compiledOf(engine, series).originals(date))
+	const extended = compiledOf(engine, series);
+	for (const original of extended.originals(date))
 		if (!before.isOriginal(original)) {
 			added = original;
 			break;
 		}
 	if (added === null) throw new Error(`Deferring ${date} added no payment`);
+	const due = extended.occurrence(added)?.dueDate;
+	// The last original may come due before another moved or rolled payment.
+	if (
+		!due ||
+		(today && due < today) ||
+		before.next(due, { by: "dueDate", inclusive: true })
+	)
+		throw new PayruleError(
+			"A deferred payment must be due after every current payment and cannot be overdue",
+		);
+	const amount = series.exceptions?.find((e) => e.date === added)?.patch
+		?.amount;
+	if (amount !== undefined)
+		series = engine.editOccurrence(series, added, {
+			patch: { deferredAmount: amount },
+		});
 	series = engine.editOccurrence(series, date, {
 		patch: { deferredTo: added },
 	});
@@ -830,7 +959,7 @@ export function previewDefer(
 ): Row | null {
 	let deferred: Entry;
 	try {
-		deferred = deferPayment(engine, entry, date);
+		deferred = deferPayment(engine, entry, date, today);
 	} catch (error) {
 		if (!(error instanceof PayruleError)) throw error;
 		return null;
@@ -892,8 +1021,8 @@ function carryOrphans(
 }
 
 /**
- * A deferral's cancellation and its replacement must travel together. Pair the
- * original dates first, then move every affected record in one batch. A target
+ * Pair a loan's original dates first, then move every affected record in one batch.
+ * A deferral's cancellation and its replacement must travel together. A target
  * that is itself moving is free, but an unrelated saved edit must never be taken.
  */
 function carryInstallments(
@@ -903,7 +1032,7 @@ function carryInstallments(
 	series: EntrySeries,
 	from: string,
 	at: string,
-	keepAmounts: boolean,
+	keepAmounts: "all" | "paid" | "none",
 ): EntrySeries {
 	const before = compiledOf(beforeEngine, entry.series);
 	const after = compiledOf(afterEngine, series);
@@ -921,9 +1050,9 @@ function carryInstallments(
 	}
 	let hasRaise = false;
 	for (const change of series.changes ?? []) {
-		if (!keepAmounts || change.patch?.amount == null) continue;
+		if (keepAmounts === "none" || change.patch?.amount == null) continue;
 		hasRaise = true;
-		if (change.from > lastEdit) lastEdit = change.from;
+		if (keepAmounts === "all" && change.from > lastEdit) lastEdit = change.from;
 	}
 	if (!lastEdit) return series;
 	const pairs = new Map<string, string>();
@@ -940,6 +1069,10 @@ function carryInstallments(
 	const records = new Map<string, Exception<string, Patch>>();
 	for (const e of exceptions) {
 		const date = pairs.get(e.date) ?? e.date;
+		if (beforeEngine !== afterEngine && monthOf(date) !== monthOf(e.date))
+			throw new PayruleError(
+				"The holiday calendar would move an edit to a different month",
+			);
 		const to = e.patch?.deferredTo;
 		const target = to && pairs.get(to);
 		const prior = records.get(date);
@@ -956,10 +1089,30 @@ function carryInstallments(
 		const schedule = compiledOf(afterEngine, { ...series, exceptions: [] });
 		for (const [old, date] of pairs) {
 			const row = records.get(date);
+			// Ordinary open payments still take the price in effect on their new date.
+			if (
+				keepAmounts === "paid" &&
+				!row?.patch?.paid &&
+				row?.patch?.carriedAmount === undefined
+			)
+				continue;
+			const scheduled =
+				schedule.occurrence(date)?.patch?.amount ?? entry.amount;
+			if (row?.patch?.carriedAmount === scheduled) {
+				// A round trip back across the raise should not leave a personal override.
+				const personal = withoutCarriedPrice(row);
+				if (personal) records.set(date, personal);
+				else records.delete(date);
+				continue;
+			}
 			if (row?.patch?.amount !== undefined) continue;
 			const amount = before.occurrence(old)?.patch?.amount ?? entry.amount;
-			if (amount !== (schedule.occurrence(date)?.patch?.amount ?? entry.amount))
-				records.set(date, { ...row, date, patch: { ...row?.patch, amount } });
+			if (amount !== scheduled)
+				records.set(date, {
+					...row,
+					date,
+					patch: { ...row?.patch, amount, carriedAmount: amount },
+				});
 		}
 	}
 	if (!records.size && !series.exceptions?.length) return series;
@@ -977,21 +1130,31 @@ export function changeCalendar(
 	entry: Entry,
 ): Entry {
 	const { series } = entry;
-	if (
-		series.rule?.byDayType !== "businessDay" &&
-		!series.changes?.some((c) => c.rule?.byDayType === "businessDay")
-	)
-		return entry;
-	const saved = carryInstallments(
-		before,
-		after,
-		entry,
-		series,
-		series.start,
-		series.start,
-		true,
-	);
-	return withSeries(entry, saved);
+	const changesDates =
+		series.rule?.byDayType === "businessDay" ||
+		series.changes?.some((c) => c.rule?.byDayType === "businessDay");
+	const saved = changesDates
+		? carryInstallments(
+				before,
+				after,
+				entry,
+				series,
+				series.start,
+				series.start,
+				"all",
+			)
+		: series;
+	// Even a fixed original can move a paid expense across months when its due date rolls.
+	for (const edit of series.exceptions ?? []) {
+		if (!edit.patch?.paid) continue;
+		const old = compiledOf(before, series).occurrence(edit.date);
+		const next = compiledOf(after, saved).occurrence(edit.date);
+		if (old && next && monthOf(old.dueDate) !== monthOf(next.dueDate))
+			throw new PayruleError(
+				"The holiday calendar would move a paid bill to another month",
+			);
+	}
+	return saved === series ? entry : withSeries(entry, saved);
 }
 
 /**
@@ -1069,17 +1232,20 @@ export function updateEntry(
 		}
 		at = replacement?.from ?? from;
 		const deferred = entry.series.exceptions?.some((e) => e.patch?.deferredTo);
-		series = deferred
-			? carryInstallments(
-					engine,
-					engine,
-					entry,
-					series,
-					from,
-					at,
-					!amountChanged,
-				)
-			: carryOrphans(engine, entry.series, series, from, at);
+		// An open subscription cut short on a fixed date can have fewer slots after
+		// the edit. Otherwise pair all edited dates, even ones on both schedules.
+		series =
+			deferred || entry.plan.count !== null || entry.series.until == null
+				? carryInstallments(
+						engine,
+						engine,
+						entry,
+						series,
+						from,
+						at,
+						amountChanged ? "none" : deferred ? "all" : "paid",
+					)
+				: carryOrphans(engine, entry.series, series, from, at);
 		// The form shows the selected payment's price. Its new date can precede
 		// a dated raise. Check after carrying any one-off amount to that date.
 		if (
@@ -1103,8 +1269,13 @@ export function updateEntry(
 		const first = compiledOf(engine, series).nextOriginal(at, {
 			inclusive: true,
 		});
-		if (first !== null && series.exceptions?.some((e) => e.date === first))
-			series = engine.editOccurrence(series, first, { unset: ["amount"] });
+		if (first !== null) {
+			series = clearCarriedPrices(series, first);
+			if (series.exceptions?.some((e) => e.date === first))
+				series = engine.editOccurrence(series, first, {
+					unset: ["amount", "deferredAmount"],
+				});
+		}
 	}
 	return { ...base, plan, series };
 }

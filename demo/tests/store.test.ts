@@ -6,7 +6,7 @@ import {
 	reduce,
 	save,
 } from "../src/store.ts";
-import { createEntry } from "../src/model.ts";
+import { createEntry, makeEngine, markPaid, monthRows } from "../src/model.ts";
 
 const today = "2026-02-28";
 const bill = createEntry("bill", {
@@ -67,7 +67,7 @@ it.each([
 
 it("keeps an unreadable ledger intact even after editing or clearing the sample", () => {
 	const setItem = vi.fn();
-	vi.stubGlobal("localStorage", { setItem });
+	vi.stubGlobal("localStorage", { getItem: () => null, setItem });
 	try {
 		const fallback = initialState("bad-json", today, "tr");
 		save(fallback);
@@ -111,4 +111,85 @@ it("does not write a sample over storage when reading it failed", () => {
 	} finally {
 		vi.unstubAllGlobals();
 	}
+});
+
+it("refuses a stale tab's settings even if it opened a valid ledger", () => {
+	let stored: string | null = JSON.stringify({ entries: [bill] });
+	const setItem = vi.fn((_key: string, value: string) => {
+		stored = value;
+	});
+	vi.stubGlobal("localStorage", { getItem: () => stored, setItem });
+	vi.stubGlobal("navigator", { language: "en" });
+	try {
+		const a = load(today);
+		const b = load(today);
+		const paid = markPaid(makeEngine(true), bill, today, true);
+		const changed = reduce(a, { type: "put", entry: paid });
+		const result = save(changed);
+		if (result.status !== "saved") throw new Error(result.status);
+		expect(save(reduce(b, { type: "lang", lang: "tr" })).status).toBe("stale");
+		expect(load(today).entries).toEqual([paid]);
+		expect(setItem).toHaveBeenCalledTimes(1);
+		const next = reduce(changed, { type: "lang", lang: "tr" });
+		expect(save(next, result.source).status).toBe("saved");
+		expect(load(today)).toMatchObject({ lang: "tr", entries: [paid] });
+		expect(JSON.parse(stored)).not.toHaveProperty("source");
+		for (const other of [
+			null,
+			"bad",
+			JSON.stringify({ entries: [{ series: { version: 2 } }] }),
+		]) {
+			stored = other;
+			expect(save(reduce(b, { type: "reminder", reminder: null })).status).toBe(
+				"stale",
+			);
+			expect(stored).toBe(other);
+		}
+	} finally {
+		vi.unstubAllGlobals();
+	}
+});
+
+it("reports a failed write and allows retry against the last successful snapshot", () => {
+	const setItem = vi.fn().mockImplementationOnce(() => {
+		throw new Error("full");
+	});
+	vi.stubGlobal("localStorage", { getItem: () => null, setItem });
+	try {
+		const state = reduce(initialState(null, today, "en"), {
+			type: "put",
+			entry: bill,
+		});
+		expect(save(state).status).toBe("failed");
+		expect(save(state).status).toBe("saved");
+		expect(setItem.mock.calls[1]).toEqual(setItem.mock.calls[0]);
+	} finally {
+		vi.unstubAllGlobals();
+	}
+});
+
+it("reloads the sample in the selected calendar and keeps both May salaries paid", () => {
+	const date = "2026-06-12";
+	const before = initialState(
+		JSON.stringify({ entries: [bill], holidays: false }),
+		date,
+		"en",
+	);
+	const loaded = reduce(before, { type: "sample", today: date });
+	expect(reduce(loaded, { type: "undo" }).entries).toEqual([bill]);
+	const reopened = initialState(JSON.stringify(loaded), date, "en");
+	const salaries = (state: typeof reopened) =>
+		monthRows(makeEngine(state.holidays), state.entries, "2026-05", date)
+			.filter((row) => row.entry.kind === "income")
+			.map((row) => [row.occurrence.dueDate, row.amount, row.status]);
+	expect(salaries(reopened)).toEqual([
+		["2026-05-01", 62000, "paid"],
+		["2026-05-29", 85000, "paid"],
+	]);
+	const on = reduce(reopened, { type: "holidays", on: true });
+	expect(on.holidays).toBe(true);
+	expect(salaries(on)).toEqual([
+		["2026-05-04", 62000, "paid"],
+		["2026-05-26", 85000, "paid"],
+	]);
 });

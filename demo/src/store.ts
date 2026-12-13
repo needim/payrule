@@ -1,5 +1,5 @@
 // The app's state: the entries, three settings, and the versions before each edit for Undo.
-// A reducer over plain data; the browser's storage is read once and written after a change.
+// The reducer stays independent of browser storage.
 import { isoDateAdapter, PayruleError, SERIES_VERSION } from "payrule";
 import type { Lang } from "./i18n.ts";
 import {
@@ -15,6 +15,8 @@ import {
 import { seedEntries } from "./seed.ts";
 
 export interface State {
+	/** Exact bytes at startup, before validation or migration. Never included in the ledger. */
+	source?: string | null;
 	entries: Entry[];
 	lang: Lang;
 	holidays: boolean;
@@ -32,6 +34,7 @@ export type Action =
 	| { type: "put"; entry: Entry }
 	| { type: "remove"; id: string }
 	| { type: "replace"; entries: Entry[] }
+	| { type: "sample"; today: string }
 	| { type: "undo" }
 	| { type: "lang"; lang: Lang }
 	| { type: "holidays"; on: boolean }
@@ -84,6 +87,11 @@ export function reduce(state: State, action: Action): State {
 			);
 		case "replace":
 			return edited(state, action.entries);
+		case "sample":
+			return edited(
+				state,
+				seedEntries(makeEngine(state.holidays), action.today, state.lang),
+			);
 		case "undo": {
 			const previous = state.past.at(-1);
 			if (!previous) return state;
@@ -136,6 +144,9 @@ const validReminder = (r: unknown): r is ReminderSetting | null =>
 // added payment, but the date itself must still be safe to pass to occurrence().
 const validPatch = ({ patch }: { patch?: Patch | null }) =>
 	(patch?.amount === undefined || Number.isFinite(patch.amount)) &&
+	(patch?.carriedAmount === undefined ||
+		Number.isFinite(patch.carriedAmount)) &&
+	(patch?.deferredAmount == null || Number.isFinite(patch.deferredAmount)) &&
 	(patch?.paid === undefined || typeof patch.paid === "boolean") &&
 	(patch?.deferredTo === undefined ||
 		isoDateAdapter.fromParts(isoDateAdapter.toParts(patch.deferredTo)) ===
@@ -241,13 +252,19 @@ export function load(today: string): State {
 		return {
 			...initialState(null, today, navigator.language),
 			unreadable: true,
+			source: null,
 		};
 	}
-	return initialState(stored, today, navigator.language);
+	return { ...initialState(stored, today, navigator.language), source: stored };
 }
 
-export function save(state: State): void {
-	if (state.unreadable) return;
+export type SaveIssue = "stale" | "failed";
+
+export function save(
+	state: State,
+	expected: string | null = state.source ?? null,
+): { status: "saved"; source: string } | { status: SaveIssue | "temporary" } {
+	if (state.unreadable) return { status: "temporary" };
 	const stored: Ledger = {
 		entries: state.entries,
 		lang: state.lang,
@@ -255,8 +272,20 @@ export function save(state: State): void {
 		reminder: state.reminder,
 	};
 	try {
-		localStorage.setItem(KEY, JSON.stringify(stored));
+		const source = JSON.stringify(stored);
+		const current = localStorage.getItem(KEY);
+		if (current !== source) {
+			if (current !== expected) return { status: "stale" };
+			localStorage.setItem(KEY, source);
+		}
+		return { status: "saved", source };
 	} catch {
-		// Nothing to do: the session keeps working without it.
+		return { status: "failed" };
 	}
+}
+
+// Serialize the check and write across tabs where the browser supports Web Locks.
+export function saveInTurn(write: () => void, failed: () => void): void {
+	if (navigator.locks) void navigator.locks.request(KEY, write).catch(failed);
+	else write();
 }

@@ -100,6 +100,16 @@ body {
 	margin: 4px var(--mw-gutter) 12px;
 }
 
+.mw-storage {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+}
+
+.mw-storage .mw-pill {
+	flex: none;
+}
+
 .mw-main {
 	flex: 1;
 	min-height: 0;
@@ -799,6 +809,12 @@ body {
 .mw-action > svg:first-child {
 	flex: none;
 	color: var(--muted-foreground);
+}
+
+.mw-action > span {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
 }
 
 .mw-action .mw-chevron {

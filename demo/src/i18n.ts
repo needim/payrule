@@ -73,6 +73,9 @@ const en = {
 	newDate: "New date",
 	cancelOne: "This payment is skipped; the rest stay.",
 	cancelFollowing: "The series ends before this payment.",
+	cancelAllDates:
+		"This ends the series before its first payment. You can still edit or delete the entry in Data.",
+	noPayments: "Entries with no payments",
 	confirmCancel: "Cancel it",
 	newEntry: "New entry",
 	editing: "Edit entry",
@@ -85,8 +88,13 @@ const en = {
 	count: "Number of payments",
 	countNone: "No end",
 	preview: "Preview",
-	fromNext: "The past stays as it is: changes apply from the next payment on",
-	willChange: "payments change in the year ahead",
+	fromNext: "Amount and schedule changes start with the next payment",
+	kindHistory:
+		"Changing income or expense also changes past totals, including payments already marked paid.",
+	kindTitle: "Change the type for every payment?",
+	kindConfirm: "Change type",
+	willChange: (count: number) =>
+		`${count} ${count === 1 ? "payment changes" : "payments change"} in the year ahead`,
 	willAdd: "added",
 	willRemove: "removed",
 	noChange: "No payment changes.",
@@ -97,7 +105,6 @@ const en = {
 	deleteText:
 		"The entry and every payment of it, paid ones included, are removed.",
 	deleteConfirm: "Delete forever",
-	keep: "Keep",
 	create: "Add entry",
 	language: "Language",
 	holidays: "Turkish public holidays",
@@ -106,12 +113,21 @@ const en = {
 	exportIcs: "Export calendar (.ics)",
 	exportHint: "The next 12 months of due dates, for any calendar app.",
 	resetSample: "Load the sample household",
+	samplePrompt: "Replace your entries?",
+	sampleReplace:
+		"Loading the sample replaces all current entries and their payment history.",
+	sampleConfirm: "Replace all",
 	clearAll: "Delete everything",
 	clearTitle: "Delete every entry?",
 	clearConfirm: "Delete all entries",
 	storedHere: "Everything is stored in this browser only.",
 	undo: "Undo",
 	saved: "Saved",
+	notSaved: "Not saved",
+	saveFailed: "Couldn’t save. Changes are only in this tab.",
+	retry: "Try again",
+	stale:
+		"Stored data changed in another tab. Changes here are unsaved. Copy them from Data before reloading.",
 	deleted: "Entry deleted",
 	markedPaid: "Marked paid",
 	markedUnpaid: "Marked unpaid",
@@ -129,6 +145,7 @@ const en = {
 	dataHint:
 		"This is all the app keeps: each entry with its PayRule series. Lists, totals and due dates are computed from it.",
 	copy: "Copy",
+	copyFailed: "Copy failed",
 	copied: "Copied",
 	entry: "Entry",
 	orphans: "edits no longer have a date (the calendar changed under them).",
@@ -169,7 +186,7 @@ const en = {
 	scheduleConflict:
 		"This schedule would lose a payment or overwrite an edit. Choose a different schedule.",
 	calendarConflict:
-		"The holiday setting stayed the same because changing it would alter the payment count or overwrite an edit.",
+		"Holiday setting unchanged. This would change the payment count, move a paid installment to another month or overwrite an edit.",
 	calendarRestored:
 		"Undo also restored the holiday setting to keep all payments and edits.",
 	newer: "Your saved data needs a newer Mini Wageso.",
@@ -248,6 +265,9 @@ const tr: Strings = {
 	newDate: "Yeni tarih",
 	cancelOne: "Bu ödeme atlanır; diğerleri kalır.",
 	cancelFollowing: "Seri bu ödemeden önce biter.",
+	cancelAllDates:
+		"Seri ilk ödemeden önce biter. Kaydı Veri sekmesinden düzenleyebilir veya silebilirsin.",
+	noPayments: "Ödemesi olmayan kayıtlar",
 	confirmCancel: "İptal et",
 	newEntry: "Yeni kayıt",
 	editing: "Kaydı düzenle",
@@ -261,8 +281,12 @@ const tr: Strings = {
 	countNone: "Bitiş yok",
 	preview: "Önizleme",
 	fromNext:
-		"Geçmiş olduğu gibi kalır: değişiklikler bir sonraki ödemeden itibaren geçerli",
-	willChange: "ödeme önümüzdeki bir yılda değişir",
+		"Tutar ve plan değişiklikleri bir sonraki ödemeden itibaren geçerli",
+	kindHistory:
+		"Gelir ve gider türünü değiştirmek, ödenmiş tutarlar dahil geçmiş ayların toplamlarını da değiştirir.",
+	kindTitle: "Tüm ödemelerin türü değişsin mi?",
+	kindConfirm: "Türü değiştir",
+	willChange: (count) => `Önümüzdeki bir yılda ${count} ödeme değişir`,
 	willAdd: "eklenir",
 	willRemove: "kalkar",
 	noChange: "Hiçbir ödeme değişmiyor.",
@@ -271,7 +295,6 @@ const tr: Strings = {
 	deleteTitle: "Bu kayıt silinsin mi?",
 	deleteText: "Kayıt ve ödenenler dahil bütün ödemeleri kaldırılır.",
 	deleteConfirm: "Kalıcı olarak sil",
-	keep: "Vazgeç",
 	create: "Kaydı ekle",
 	language: "Dil",
 	holidays: "Türkiye resmî tatilleri",
@@ -281,12 +304,21 @@ const tr: Strings = {
 	exportHint:
 		"Önümüzdeki 12 ayın vadeleri, herhangi bir takvim uygulaması için.",
 	resetSample: "Örnek haneyi yükle",
+	samplePrompt: "Kayıtların değiştirilsin mi?",
+	sampleReplace:
+		"Örnek hane yüklenince mevcut tüm kayıtların ve ödeme geçmişin silinir.",
+	sampleConfirm: "Tümünü değiştir",
 	clearAll: "Her şeyi sil",
 	clearTitle: "Bütün kayıtlar silinsin mi?",
 	clearConfirm: "Bütün kayıtları sil",
 	storedHere: "Her şey yalnızca bu tarayıcıda saklanır.",
 	undo: "Geri al",
 	saved: "Kaydedildi",
+	notSaved: "Kaydedilemedi",
+	saveFailed: "Kaydedilemedi. Değişiklikler yalnızca bu sekmede.",
+	retry: "Tekrar dene",
+	stale:
+		"Başka bir sekmede kayıtlar değişti. Buradaki değişiklikler kaydedilmedi. Yenilemeden önce Veri sekmesinden kopyalayabilirsin.",
 	deleted: "Kayıt silindi",
 	markedPaid: "Ödendi işaretlendi",
 	markedUnpaid: "Ödenmedi yapıldı",
@@ -303,6 +335,7 @@ const tr: Strings = {
 	dataHint:
 		"Uygulamanın tuttuğu her şey bu: her kayıt ve PayRule serisi. Listeler, toplamlar ve vadeler bundan hesaplanır.",
 	copy: "Kopyala",
+	copyFailed: "Kopyalanamadı",
 	copied: "Kopyalandı",
 	entry: "Kayıt",
 	orphans: "düzenlemenin artık tarihi yok (takvim altlarından değişti).",
@@ -343,7 +376,7 @@ const tr: Strings = {
 	scheduleConflict:
 		"Bu plan bir ödemenin kaybolmasına veya bir düzenlemenin silinmesine yol açıyor. Farklı bir plan seç.",
 	calendarConflict:
-		"Ödemeleri ve düzenlemelerini korumak için tatil ayarı değiştirilmedi.",
+		"Tatil ayarı değişmedi. Bu işlem ödeme sayısını veya ödenmiş bir taksitin ayını değiştirir ya da bir düzenlemeyi siler.",
 	calendarRestored:
 		"Ödemelerin ve düzenlemelerin korunması için tatil ayarı da geri alındı.",
 	newer:

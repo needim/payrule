@@ -1,6 +1,6 @@
 import type { Calendar, Engine, PaymentPolicy, Rule } from "../../src";
 import type { PlaygroundState } from "./model";
-import { describe, formatDate, WEEKDAYS } from "./schedule";
+import { dayUnit, describe, formatDate, WEEKDAYS } from "./schedule";
 import { HOLIDAYS_KNOWN, holidayName, type Row } from "./support";
 
 /** Whether the occurrence depends on a day outside the calendar's `covers`. */
@@ -101,7 +101,7 @@ export function derive(
 		steps.push({
 			label: "Shifted",
 			date: addDays(row.original, shift),
-			why: `${shift > 0 ? "+" : ""}${shift} days, by the change from ${formatDate(shiftFrom)} on`,
+			why: `${shift > 0 ? "+" : ""}${shift} ${dayUnit(shift)}, by the change from ${formatDate(shiftFrom)} on`,
 		});
 	}
 	if (exception?.moveTo) {
@@ -138,7 +138,7 @@ export function derive(
 		steps.push({
 			label: "Grace",
 			date: beforeRoll,
-			why: `${grace} ${payment?.graceUnit === "businessDays" ? "business days" : "days"} later`,
+			why: `${grace} ${dayUnit(grace, payment?.graceUnit)} later`,
 		});
 	}
 	if (occurrence.dueDate !== beforeRoll) {

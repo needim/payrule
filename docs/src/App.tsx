@@ -48,13 +48,7 @@ import {
 	type Rule,
 	type WeekdayCode,
 } from "../../src";
-import {
-	DataDiff,
-	MarkedJson,
-	type PreviewDate,
-	ScheduleEditor,
-	type ScheduleValue,
-} from "./components";
+import { DataDiff, MarkedJson, ScheduleEditor } from "./components";
 import { type Derivation, derive } from "./explain";
 import { Mark } from "./site/Chrome";
 import { exportCode, exportICS, exportInput, exportTest } from "./export";
@@ -75,6 +69,7 @@ import {
 import { decodeShared, encodeShared, isSharedLink } from "./share";
 import {
 	CashFlow,
+	flowCompanions,
 	type Companion,
 	DateCard,
 	Derivations,
@@ -85,19 +80,21 @@ import {
 	type PlaygroundState,
 	type EntryData,
 	type Patch,
+	canUndoOccurrence,
 	deferCheck,
 	partOfPostponement,
 	POSTPONED_HINT,
 	patchesTouching,
 	scheduleAt,
 } from "./model";
-import { describe, formatDate, WEEKDAYS } from "./schedule";
+import { dayUnit, describe, formatDate, WEEKDAYS } from "./schedule";
 import {
 	followingEdit,
 	followingSchedule,
 	newStory,
 	numberOf,
 	type Op,
+	previewSchedule,
 	replay,
 	type Step,
 	type Tone,
@@ -217,7 +214,7 @@ const WEEKDAY_OPTIONS = WEEKDAYS.map((w) => ({
 }));
 
 const firstStep: Step = {
-	op: { type: "create" },
+	op: { type: "create", scenarioId: "salary" },
 	text: "Created Salary",
 	detail:
 		"₺50.000 income, monthly on the second-to-last business day from 1 Nov 2025",
@@ -333,9 +330,9 @@ export function App() {
 	const selectedSchedule = useMemo(
 		() =>
 			modal?.kind === "schedule" && compiled.series
-				? scheduleAt(state.series, compiled.series, modal.row.original)
+				? scheduleAt(state.series, engine, modal.row.original)
 				: null,
-		[modal, compiled.series, state.series],
+		[modal, compiled.series, state.series, engine],
 	);
 
 	const orphans = useMemo(
@@ -356,25 +353,6 @@ export function App() {
 			setModal(null);
 		},
 		[commit],
-	);
-
-	/** The first dates a schedule would produce, for the form's preview. */
-	const previewDates = useCallback(
-		(value: ScheduleValue): PreviewDate[] => {
-			try {
-				const series = engine.compile({
-					start: value.start,
-					rule: value.rule,
-					payment: value.payment ?? null,
-				});
-				return series
-					.upcoming(value.start, 3)
-					.map((o) => ({ date: o.date, due: o.dueDate }));
-			} catch {
-				return [];
-			}
-		},
-		[engine],
 	);
 
 	const [composerOpen, setComposerOpen] = useState(false);
@@ -405,8 +383,7 @@ export function App() {
 	const playScenario = (id: string) => {
 		const scenario = scenarioById(id);
 		if (!scenario) return;
-		const list = scenario.build(engine);
-		const story = newStory(list);
+		const story = newStory(scenario.build(engine), scenario.id);
 		commit(`Play “${scenario.name}”`, () => story);
 		setLimit(18);
 	};
@@ -419,7 +396,7 @@ export function App() {
 		const scenario = scenarioFromHash(opening);
 		if (!scenario) return;
 		setHistory({
-			now: newStory(scenario.build(engine)),
+			now: newStory(scenario.build(engine), scenario.id),
 			past: [],
 			future: [],
 		});
@@ -597,18 +574,11 @@ export function App() {
 		};
 	}, [ready, history.now, steps, selected, weekendDays, useHolidays, today]);
 
-	/** The other stories' entries as they end, for the cash flow next to this one. */
-	const companions = useMemo(
-		(): Companion[] =>
-			SCENARIOS.flatMap((scenario) => {
-				const last = replay(scenario.build(engine), engine).at(-1)?.state;
-				return last
-					? [{ key: scenario.id, name: last.data.name, state: last }]
-					: [];
-			}),
-		[engine],
+	const creation = steps[0].op;
+	const others = useMemo(
+		() => flowCompanions(engine, scenarioSteps, creation),
+		[engine, scenarioSteps, creation],
 	);
-	const others = companions.filter((c) => c.name !== state.data.name);
 	const flowEntries: Companion[] = [
 		{ key: "current", name: state.data.name, state },
 		...others.filter((c) => flowKeys.includes(c.key)),
@@ -758,7 +728,13 @@ export function App() {
 								rule={state.series.rule}
 								payment={state.series.payment}
 								submitLabel="Update for all occurrences"
-								preview={previewDates}
+								preview={(value) =>
+									previewSchedule(
+										state,
+										{ type: "setSchedule", ...value },
+										engine,
+									)
+								}
 								note={
 									(state.series.changes ?? []).some(
 										(c) => c.rule !== undefined,
@@ -931,7 +907,7 @@ export function App() {
 						)}
 						{view !== "flow" && hasMore && (
 							<Button className="more" onClick={() => setLimit(limit + 12)}>
-								Show 12 more
+								Show 12 more{view === "month" && " payments"}
 							</Button>
 						)}
 					</div>
@@ -1051,9 +1027,9 @@ export function App() {
 								>
 									<StoryComposer
 										rows={rows}
-										disabled={!!state.removed}
+										state={state}
 										deferrable={(original) =>
-											deferCheck(engine, state, original)
+											deferCheck(engine, state, original, today)
 										}
 										replaces={viewingPast ? steps.length - 1 - selected : 0}
 										onAdd={(action) => {
@@ -1171,7 +1147,7 @@ export function App() {
 					onDelete={() => setModal({ kind: "delete", row: modal.row })}
 					onSchedule={() => setModal({ kind: "schedule", row: modal.row })}
 					onDefer={
-						deferCheck(engine, state, modal.row.original) === "ok"
+						deferCheck(engine, state, modal.row.original, today) === "ok"
 							? () =>
 									run(
 										{ type: "defer", date: modal.row.original },
@@ -1264,11 +1240,18 @@ export function App() {
 						rule={selectedSchedule.rule}
 						payment={selectedSchedule.payment}
 						submitLabel={`Apply from ${formatIndex(modal.row.n, width)}`}
-						preview={previewDates}
+						preview={(value) =>
+							previewSchedule(
+								state,
+								followingSchedule(modal.row.original, value),
+								engine,
+							)
+						}
 						note={
 							<p className="hint">
-								Saved as a change:{" "}
-								<code>{`{ from: "${modal.row.original}", rule, … }`}</code>
+								{state.series.until
+									? "The count includes payments hidden until you resume the series."
+									: "An earlier day can move this payment back within the same period."}
 							</p>
 						}
 						onSubmit={({
@@ -1902,7 +1885,7 @@ function changeSummary(
 					label="Due"
 					now={
 						now.grace
-							? `+${now.grace} ${now.graceUnit === "businessDays" ? "business " : ""}days`
+							? `+${now.grace} ${dayUnit(now.grace, now.graceUnit)}`
 							: "on the date"
 					}
 				/>,
@@ -2183,7 +2166,10 @@ function DetailsDialog({
 					<Button onClick={onEdit}>Edit…</Button>
 					<Button onClick={onSchedule}>Change schedule from here…</Button>
 					{onDefer && <Button onClick={onDefer}>Postpone to the end</Button>}
-					<Button disabled={!exception} onClick={onUndo}>
+					<Button
+						disabled={!canUndoOccurrence(state, row.original)}
+						onClick={onUndo}
+					>
 						Undo changes to {formatIndex(row.n, width)}
 					</Button>
 					<Button className="danger" onClick={onDelete}>
@@ -2355,19 +2341,20 @@ const SCOPE_LABEL: Record<Scope, string> = {
 
 function StoryComposer({
 	rows,
-	disabled,
+	state,
 	deferrable,
 	replaces,
 	onAdd,
 }: {
 	rows: Row[];
-	disabled: boolean;
+	state: PlaygroundState;
 	/** Whether an occurrence can be postponed to the end (`deferCheck`). */
 	deferrable: (original: string) => ReturnType<typeof deferCheck>;
 	/** Steps after the selected one, which a new step replaces. */
 	replaces: number;
 	onAdd: (action: ComposerAction) => void;
 }) {
+	const disabled = !!state.removed;
 	const [n, setN] = useState(1);
 	const row = rows.find((r) => r.n === n) ?? rows[0];
 	const width = indexWidth(rows);
@@ -2513,7 +2500,7 @@ function StoryComposer({
 								noop: true,
 							}
 						: {
-								text: "This schedule has no free date for another payment.",
+								text: "This schedule has no free later date for another payment.",
 								noop: true,
 							};
 			}
@@ -2529,7 +2516,9 @@ function StoryComposer({
 						),
 				};
 			case "undo":
-				return { text: `${at} goes back to what the schedule gives` };
+				return canUndoOccurrence(state, row.original)
+					? { text: `Undo edits made to ${at}` }
+					: { text: `${at} has no edits to undo`, noop: true };
 			default:
 				return {
 					text: (

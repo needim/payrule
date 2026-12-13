@@ -37,6 +37,7 @@ import {
 	around,
 	calendarFile,
 	canDefer,
+	canResetOccurrence,
 	cancelOccurrence,
 	changeAmount,
 	createEntry,
@@ -50,7 +51,6 @@ import {
 	installment,
 	provisional,
 	type Kind,
-	makeEngine,
 	markPaid,
 	moveOccurrence,
 	nextOriginal,
@@ -73,7 +73,6 @@ import {
 	untouched,
 	updateEntry,
 } from "./model.ts";
-import { seedEntries } from "./seed.ts";
 import {
 	ActionRow,
 	AmountInput,
@@ -392,7 +391,7 @@ function StepBody({
 					disabled={!added}
 					onClick={() => {
 						if (!added) return;
-						apply(deferPayment(engine, entry, date), t.deferred);
+						apply(deferPayment(engine, entry, date, today), t.deferred);
 						onDone();
 					}}
 				>
@@ -413,7 +412,11 @@ function StepBody({
 			</Group>
 			{recurring && <ScopeChoice value={scope} onChange={setScope} />}
 			<p className="mw-sheet-note">
-				{scope === "one" ? t.cancelOne : t.cancelFollowing}
+				{scope === "one"
+					? t.cancelOne
+					: engine.compile(entry.series).ordinal(date) === 1
+						? t.cancelAllDates
+						: t.cancelFollowing}
 			</p>
 			<Button
 				className="mw-primary"
@@ -462,7 +465,7 @@ function OccurrenceView({
 	const recurring = entry.plan.repeat !== "once";
 	const cancelled = row.status === "cancelled";
 	const paid = row.status === "paid";
-	const hasEdits = entry.series.exceptions?.some((e) => e.date === date);
+	const hasEdits = canResetOccurrence(engine, entry, date);
 	const KindIcon = entry.kind === "income" ? ArrowDownLeft : ArrowUpRight;
 
 	return (
@@ -559,7 +562,7 @@ function OccurrenceView({
 				>
 					{t.moveDate}
 				</ActionRow>
-				{canDefer(engine, row) && (
+				{canDefer(engine, row, today) && (
 					<ActionRow icon={CalendarPlus} onPress={() => onStep("defer")}>
 						{t.defer}
 					</ActionRow>
@@ -657,7 +660,7 @@ function EntryForm({
 	entry: Entry | undefined;
 	onClose: () => void;
 }) {
-	const { engine, today, f, apply, dispatch, notify } = useApp();
+	const { engine, today, f, apply, dispatch, person, newEntryDate } = useApp();
 	const { t, lang } = f;
 	const [draft, setDraft] = useState<Draft>(() =>
 		entry
@@ -666,12 +669,17 @@ function EntryForm({
 					name: "",
 					kind: "expense",
 					amount: 0,
-					person: PEOPLE[0],
-					start: today,
+					person: person === "all" ? PEOPLE[0] : person,
+					start: newEntryDate,
 					plan: { repeat: "monthly", roll: "none", count: null },
 				},
 	);
 	const [tried, setTried] = useState(false);
+	const [confirmType, setConfirmType] = useState(false);
+	const changesHistory =
+		entry &&
+		entry.kind !== draft.kind &&
+		(!untouched(entry) || entry.series.start < today);
 	const set = (part: Partial<Draft>) => setDraft((d) => ({ ...d, ...part }));
 	const setPlan = (part: Partial<Draft["plan"]>) =>
 		setDraft((d) => ({ ...d, plan: { ...d.plan, ...part } }));
@@ -704,11 +712,15 @@ function EntryForm({
 		}
 	}
 
-	const submit = () => {
+	const submit = (confirmed = false) => {
 		setTried(true);
 		if (!valid) return;
 		if (conflict) {
 			conflictMessage.current?.focus();
+			return;
+		}
+		if (changesHistory && !confirmed) {
+			setConfirmType(true);
 			return;
 		}
 		const clean = { ...draft, name: draft.name.trim() };
@@ -745,6 +757,11 @@ function EntryForm({
 					]}
 				/>
 
+				{changesHistory && (
+					<p className="mw-note" data-mark="moved">
+						{t.kindHistory}
+					</p>
+				)}
 				{!ended && (
 					<div>
 						<AmountInput
@@ -872,7 +889,7 @@ function EntryForm({
 									{change.changed + change.added + change.removed === 0
 										? t.noChange
 										: [
-												change.changed && `${change.changed} ${t.willChange}`,
+												change.changed && t.willChange(change.changed),
 												change.added && `${change.added} ${t.willAdd}`,
 												change.removed && `${change.removed} ${t.willRemove}`,
 											]
@@ -901,37 +918,70 @@ function EntryForm({
 				)}
 			</form>
 
-			{/* Outside the form: the confirmation dialog holds buttons of its own. */}
 			{entry && (
 				<Group>
+					<AlertDialog open={confirmType} onOpenChange={setConfirmType}>
+						<Confirmation
+							title={t.kindTitle}
+							text={t.kindHistory}
+							confirm={t.kindConfirm}
+							onConfirm={() => submit(true)}
+						/>
+					</AlertDialog>
 					<AlertDialog>
 						<AlertDialogTrigger className="mw-action" data-danger>
 							<Trash2 size={18} aria-hidden="true" />
 							<span>{t.delete}</span>
 						</AlertDialogTrigger>
-						<AlertDialogBackdrop />
-						<AlertDialogContent>
-							<AlertDialogTitle>{t.deleteTitle}</AlertDialogTitle>
-							<AlertDialogDescription>{t.deleteText}</AlertDialogDescription>
-							<div className="mw-dialog-actions">
-								<AlertDialogClose>{t.keep}</AlertDialogClose>
-								<AlertDialogClose
-									value="confirm"
-									data-danger
-									data-agent-confirm={t.deleteText}
-									action={() => {
-										dispatch({ type: "remove", id: entry.id });
-										notify(t.deleted);
-										onClose();
-									}}
-								>
-									{t.deleteConfirm}
-								</AlertDialogClose>
-							</div>
-						</AlertDialogContent>
+						<Confirmation
+							title={t.deleteTitle}
+							text={t.deleteText}
+							confirm={t.deleteConfirm}
+							danger
+							onConfirm={() => {
+								dispatch({ type: "remove", id: entry.id }, t.deleted);
+								onClose();
+							}}
+						/>
 					</AlertDialog>
 				</Group>
 			)}
+		</>
+	);
+}
+
+function Confirmation({
+	title,
+	text,
+	confirm,
+	danger,
+	onConfirm,
+}: {
+	title: string;
+	text: string;
+	confirm: string;
+	danger?: boolean;
+	onConfirm: () => void;
+}) {
+	const { f } = useApp();
+	return (
+		<>
+			<AlertDialogBackdrop />
+			<AlertDialogContent>
+				<AlertDialogTitle>{title}</AlertDialogTitle>
+				<AlertDialogDescription>{text}</AlertDialogDescription>
+				<div className="mw-dialog-actions">
+					<AlertDialogClose>{f.t.dismiss}</AlertDialogClose>
+					<AlertDialogClose
+						value="confirm"
+						data-danger={danger || undefined}
+						data-agent-confirm={`${title} ${text}`}
+						action={onConfirm}
+					>
+						{confirm}
+					</AlertDialogClose>
+				</div>
+			</AlertDialogContent>
 		</>
 	);
 }
@@ -955,7 +1005,7 @@ export function SettingsSheet({
 	onClose: () => void;
 	request?: number;
 }) {
-	const { engine, today, f, state, dispatch, notify } = useApp();
+	const { engine, today, f, state, dispatch } = useApp();
 	const { t } = f;
 	const reminder = state.reminder;
 	const unit = reminder?.unit ?? "businessDays";
@@ -1068,44 +1118,37 @@ export function SettingsSheet({
 			</Group>
 
 			<Group note={t.storedHere}>
-				<ActionRow
-					icon={RotateCcw}
-					onPress={() => {
-						dispatch({
-							type: "replace",
-							entries: seedEntries(makeEngine(true), today, state.lang),
-						});
-						notify(t.loaded);
-						onClose();
-					}}
-				>
-					{t.resetSample}
-				</ActionRow>
+				<AlertDialog>
+					<AlertDialogTrigger className="mw-action">
+						<RotateCcw size={18} aria-hidden="true" />
+						<span>{t.resetSample}</span>
+					</AlertDialogTrigger>
+					<Confirmation
+						title={t.samplePrompt}
+						text={t.sampleReplace}
+						confirm={t.sampleConfirm}
+						danger
+						onConfirm={() => {
+							dispatch({ type: "sample", today }, t.loaded);
+							onClose();
+						}}
+					/>
+				</AlertDialog>
 				<AlertDialog>
 					<AlertDialogTrigger className="mw-action" data-danger>
 						<Trash2 size={18} aria-hidden="true" />
 						<span>{t.clearAll}</span>
 					</AlertDialogTrigger>
-					<AlertDialogBackdrop />
-					<AlertDialogContent>
-						<AlertDialogTitle>{t.clearTitle}</AlertDialogTitle>
-						<AlertDialogDescription>{t.storedHere}</AlertDialogDescription>
-						<div className="mw-dialog-actions">
-							<AlertDialogClose>{t.keep}</AlertDialogClose>
-							<AlertDialogClose
-								value="confirm"
-								data-danger
-								data-agent-confirm={t.clearTitle}
-								action={() => {
-									dispatch({ type: "replace", entries: [] });
-									notify(t.cleared);
-									onClose();
-								}}
-							>
-								{t.clearConfirm}
-							</AlertDialogClose>
-						</div>
-					</AlertDialogContent>
+					<Confirmation
+						title={t.clearTitle}
+						text={t.storedHere}
+						confirm={t.clearConfirm}
+						danger
+						onConfirm={() => {
+							dispatch({ type: "replace", entries: [] }, t.cleared);
+							onClose();
+						}}
+					/>
 				</AlertDialog>
 			</Group>
 

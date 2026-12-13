@@ -17,17 +17,11 @@ import {
 	ChevronLeft,
 	ChevronRight,
 	Infinity as InfinityIcon,
+	SlidersHorizontal,
 } from "lucide-react";
 import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import { useApp } from "./App.tsx";
-import {
-	addDays,
-	addMonths,
-	inMonth,
-	monthEnd,
-	monthOf,
-	monthStart,
-} from "./dates.ts";
+import { addDays, addMonths, monthEnd, monthOf, monthStart } from "./dates.ts";
 import { holidayOn } from "./holidays.ts";
 import { STATUS_LABELS } from "./i18n.ts";
 import {
@@ -46,7 +40,7 @@ import {
 	rowsBetween,
 	totals,
 } from "./model.ts";
-import { Avatar, Choice, fit, Segmented } from "./ui.tsx";
+import { ActionRow, Avatar, Choice, fit, Group, Segmented } from "./ui.tsx";
 
 const avatar = (person: string) =>
 	`${import.meta.env.BASE_URL}avatars/${person.toLowerCase()}.svg`;
@@ -557,10 +551,16 @@ export function MonthView() {
 }
 
 export function CalendarView() {
-	const { engine, today, f, month, setMonth } = useApp();
+	const {
+		engine,
+		today,
+		f,
+		month,
+		setMonth,
+		selectedDay: picked,
+		setSelectedDay,
+	} = useApp();
 	const entries = usePeople();
-	const [selection, setPicked] = useState(today);
-	const picked = inMonth(selection, month);
 	// The grid shows the ends of the months beside it too.
 	const byDay = useMemo(() => {
 		const map = new Map<string, Row[]>();
@@ -593,7 +593,7 @@ export function CalendarView() {
 				today={today}
 				value={picked}
 				onValueChange={(next) => {
-					if (typeof next === "string") setPicked(next);
+					if (typeof next === "string") setSelectedDay(next);
 				}}
 				month={month}
 				onMonthChange={setMonth}
@@ -811,10 +811,18 @@ export function ForecastView() {
 }
 
 export function DataView() {
-	const { engine, f, state } = useApp();
+	const { engine, f, state, openEntry } = useApp();
 	const { t } = f;
-	const [id, setId] = useState("all");
-	const [copied, setCopied] = useState(false);
+	const [selected, setId] = useState("all");
+	const id = state.entries.some((e) => e.id === selected) ? selected : "all";
+	const [copyStatus, setCopyStatus] = useState<
+		"copy" | "copied" | "copyFailed"
+	>("copy");
+	useEffect(() => {
+		if (copyStatus === "copy") return;
+		const timer = setTimeout(() => setCopyStatus("copy"), 1800);
+		return () => clearTimeout(timer);
+	}, [copyStatus]);
 	const shown = state.entries.filter(
 		(entry) => id === "all" || entry.id === id,
 	);
@@ -823,23 +831,29 @@ export function DataView() {
 		null,
 		2,
 	);
-	const orphans = state.entries.reduce(
-		(count, entry) => count + engine.compile(entry.series).orphans().length,
-		0,
-	);
+	const ended: Entry[] = [];
+	let orphans = 0;
+	for (const entry of shown) {
+		const plan = engine.compile(entry.series);
+		if (plan.size() === 0) ended.push(entry);
+		orphans += plan.orphans().length;
+	}
 	return (
 		<div className="mw-view">
 			<div className="mw-title">
 				<h2>{t.dataTitle}</h2>
 				<Button
 					className="mw-pill"
-					onClick={() => {
-						void navigator.clipboard?.writeText(json);
-						setCopied(true);
-						setTimeout(() => setCopied(false), 1500);
+					onClick={async () => {
+						try {
+							await navigator.clipboard.writeText(json);
+							setCopyStatus("copied");
+						} catch {
+							setCopyStatus("copyFailed");
+						}
 					}}
 				>
-					{copied ? t.copied : t.copy}
+					{t[copyStatus]}
 				</Button>
 			</div>
 			<p className="mw-lede">{t.dataHint}</p>
@@ -867,6 +881,19 @@ export function DataView() {
 					</div>
 				</div>
 			</div>
+			{ended.length > 0 && (
+				<Group title={t.noPayments}>
+					{ended.map((entry) => (
+						<ActionRow
+							key={entry.id}
+							icon={SlidersHorizontal}
+							onPress={() => openEntry(entry)}
+						>
+							{entry.name} · {entry.person}
+						</ActionRow>
+					))}
+				</Group>
+			)}
 			{orphans > 0 && (
 				<p className="mw-note" data-mark="moved">
 					{orphans} {t.orphans}

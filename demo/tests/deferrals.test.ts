@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
 	cancelOccurrence,
+	canDefer,
+	canResetOccurrence,
 	changeAmount,
 	createEntry,
 	deferPayment,
@@ -10,6 +12,7 @@ import {
 	installment,
 	makeEngine,
 	markPaid,
+	monthRows,
 	moveOccurrence,
 	previewDefer,
 	previewUpdate,
@@ -17,6 +20,7 @@ import {
 	restoreOccurrence,
 	rowOf,
 	scheduleOf,
+	totals,
 	updateEntry,
 	type Repeat,
 	type Roll,
@@ -107,6 +111,98 @@ describe("each installment has at most one live payment", () => {
 			deferPayment(engine, markPaid(engine, loan(), jan, true), jan),
 		).toThrow(/paid/);
 	});
+	it.each([
+		[jan, "2026-05-25"],
+		["2026-01-12", "2026-05-25"],
+		["2026-01-12", "2026-01-19"],
+	])(
+		"cannot defer before or onto the due date of %s moved to %s",
+		(date, target) => {
+			const entry = moveOccurrence(
+				engine,
+				loan("weekly", jan, 2),
+				date,
+				target,
+			);
+			const row = rowOf(engine, entry, jan, today);
+			if (!row) throw new Error("Loan missing");
+			expect(canDefer(engine, row, today)).toBe(false);
+			expect(previewDefer(engine, entry, jan, today)).toBeNull();
+			expect(() => deferPayment(engine, entry, jan, today)).toThrow(/due/);
+		},
+	);
+	it("won't create an already overdue payment even on a long-finished loan", () => {
+		const entry = loan("weekly", jan, 2);
+		const now = "2026-05-15";
+		const row = rowOf(engine, entry, jan, now);
+		if (!row) throw new Error("Loan missing");
+		expect(canDefer(engine, row, now)).toBe(false);
+		expect(previewDefer(engine, entry, jan, now)).toBeNull();
+		expect(() => deferPayment(engine, entry, jan, now)).toThrow(/due/);
+	});
+	it("reset undoes only personal edits to a replacement and keeps the agreed price", () => {
+		const raised = changeAmount(
+			engine,
+			loan("weekly"),
+			"2026-01-12",
+			1500,
+			"following",
+		);
+		const moved = only(load(deferPayment(engine, raised, jan)));
+		const date = "2026-01-26";
+		const cost = (entry: Entry) =>
+			totals(monthRows(engine, [entry], "2026-01", today)).expense;
+		expect(cost(moved)).toBe(4000);
+		expect(canResetOccurrence(engine, moved, date)).toBe(false);
+		expect(resetOccurrence(engine, moved, date)).toEqual(moved);
+		const edited = markPaid(
+			engine,
+			changeAmount(engine, moved, date, 900, "one"),
+			date,
+			true,
+		);
+		expect(canResetOccurrence(engine, edited, date)).toBe(true);
+		const reset = resetOccurrence(engine, only(load(edited)), date);
+		expect(cost(reset)).toBe(4000);
+		expect(rowOf(engine, reset, date, today)).toMatchObject({
+			status: "upcoming",
+			amount: 1000,
+		});
+		expect(canResetOccurrence(engine, reset, date)).toBe(false);
+		const legacy = {
+			...moved,
+			series: engine.editOccurrence(moved.series, date, {
+				unset: ["deferredAmount"],
+			}),
+		};
+		expect(canResetOccurrence(engine, legacy, date)).toBe(false);
+		const discounted = changeAmount(engine, legacy, date, 900, "one");
+		expect(cost(resetOccurrence(engine, only(load(discounted)), date))).toBe(
+			4000,
+		);
+		expect(
+			cost(resetOccurrence(engine, markPaid(engine, legacy, date, true), date)),
+		).toBe(4000);
+	});
+	it("reset on a replacement respects a raise made after deferring", () => {
+		const raised = changeAmount(engine, loan(), feb, 1200, "following");
+		for (const [entry, from] of [
+			[deferPayment(engine, raised, jan), apr],
+			[deferPayment(engine, loan(), jan), feb],
+		] as const) {
+			const priced = changeAmount(engine, entry, from, 1500, "following");
+			expect(rowOf(engine, priced, apr, today)?.amount).toBe(1500);
+			for (const personal of [1000, 1600]) {
+				const edited = only(
+					load(changeAmount(engine, priced, apr, personal, "one")),
+				);
+				expect(canResetOccurrence(engine, edited, apr)).toBe(true);
+				const reset = resetOccurrence(engine, edited, apr);
+				expect(rowOf(engine, reset, apr, today)?.amount).toBe(1500);
+				expect(canResetOccurrence(engine, reset, apr)).toBe(false);
+			}
+		}
+	});
 	it("counts only dates through the end in the schedule caption", () => {
 		const oct = "2026-10-05";
 		const ended = cancelOccurrence(
@@ -141,7 +237,139 @@ describe("each installment has at most one live payment", () => {
 		);
 	});
 });
-describe("a schedule change preserves a deferred loan", () => {
+describe("a schedule change preserves a loan with or without deferrals", () => {
+	const change = (e: Entry, repeat: Repeat) =>
+		updateEntry(
+			engine,
+			e,
+			{ ...draftOf(engine, e, today), plan: { ...e.plan, repeat } },
+			today,
+		);
+	it.each([3, null])(
+		"carries the second payment onto a former third date with count %s",
+		(count) => {
+			const second = "2026-01-12";
+			const third = "2026-01-19";
+			const entry = markPaid(
+				engine,
+				cancelOccurrence(engine, loan("weekly", jan, count), third, "one"),
+				second,
+				true,
+			);
+			const replacement = {
+				...draftOf(engine, entry, today),
+				plan: { ...entry.plan, repeat: "biweekly" as const },
+			};
+			const saved = only(load(updateEntry(engine, entry, replacement, today)));
+			expect(rowOf(engine, saved, third, today)).toMatchObject({
+				status: "paid",
+				amount: 1000,
+			});
+			expect(rowOf(engine, saved, "2026-02-02", today)).toMatchObject({
+				status: "cancelled",
+			});
+			expect(engine.compile(saved.series).orphans()).toEqual([]);
+		},
+	);
+	it("rejects a new month for a paid rolled due date even when the original stays put", () => {
+		const date = "2026-05-01";
+		const entry = markPaid(
+			engine,
+			loan("monthly", date, 2, "preceding"),
+			date,
+			true,
+		);
+		const before = load(entry);
+		expect(rowOf(engine, entry, date, today)?.occurrence.dueDate).toBe(
+			"2026-04-30",
+		);
+		const after = reduce(before, { type: "holidays", on: false });
+		expect(after.holidays).toBe(true);
+		expect(after.calendarConflict).toBe("change");
+		expect(
+			totals(monthRows(engine, after.entries, "2026-04", today)).spent,
+		).toBe(1000);
+	});
+	it.each([3, null])(
+		"moving a paid installment across a raise preserves its price (count %s)",
+		(count) => {
+			const entry = loan("monthly", jan, count);
+			const raised = changeAmount(engine, entry, feb, 1200, "following");
+			const paid = markPaid(engine, raised, feb, true);
+			const weekly = only(load(change(paid, "weekly")));
+			expect(rowOf(engine, weekly, "2026-01-12", today)).toMatchObject({
+				status: "paid",
+				amount: 1200,
+				ownAmount: false,
+			});
+			expect(totals(monthRows(engine, [weekly], "2026-01", today)).spent).toBe(
+				1200,
+			);
+			const restored = only(load(change(weekly, "monthly")));
+			expect(rowOf(engine, restored, feb, today)).toMatchObject({
+				status: "paid",
+				amount: 1200,
+				ownAmount: false,
+			});
+		},
+	);
+	it("rescheduling back to monthly doesn't leave accidental one-off prices behind", () => {
+		const entry = deferPayment(
+			engine,
+			changeAmount(engine, loan(), feb, 1200, "following"),
+			jan,
+		);
+		const weekly = only(load(change(entry, "weekly")));
+		const cycled = only(load(change(weekly, "monthly")));
+		expect(
+			active(changeAmount(engine, weekly, "2026-01-12", 1500, "following")),
+		).toEqual([
+			["2026-01-12", 1500, false],
+			["2026-01-19", 1500, false],
+			["2026-01-26", 1000, false],
+		]);
+		expect(active(cycled)).toEqual(active(entry));
+		const expected = [
+			[feb, 1500, false],
+			["2026-03-05", 1500, false],
+			[apr, 1000, false],
+		];
+		for (const value of [entry, cycled])
+			expect(
+				active(changeAmount(engine, value, feb, 1500, "following")),
+			).toEqual(expected);
+	});
+	it("a one-off price set explicitly survives the same round trip and later raise", () => {
+		const raised = changeAmount(engine, loan(), feb, 1200, "following");
+		const entry = deferPayment(
+			engine,
+			changeAmount(engine, raised, "2026-03-05", 1200, "one"),
+			jan,
+		);
+		const cycled = only(load(change(change(entry, "weekly"), "monthly")));
+		expect(
+			active(changeAmount(engine, cycled, feb, 1500, "following")),
+		).toEqual([
+			[feb, 1500, false],
+			["2026-03-05", 1200, false],
+			[apr, 1000, false],
+		]);
+	});
+	it.each(["2026-05-04", "2027-01-04"])(
+		"does not give a subsequent month the payment made on %s",
+		(date) => {
+			const paid = markPaid(engine, loan("firstBusinessDay", date), date, true);
+			const before = load(paid);
+			const after = reduce(before, { type: "holidays", on: false });
+			expect(after.calendarConflict).toBe("change");
+			expect(after.holidays).toBe(true);
+			expect(after.entries).toEqual(before.entries);
+			const month = date.slice(0, 7);
+			expect(totals(monthRows(engine, after.entries, month, today)).spent).toBe(
+				1000,
+			);
+		},
+	);
 	it("refuses to give an unrelated paid edit to a replacement in preview and on save", () => {
 		const deferred = deferPayment(engine, loan("weekly"), "2026-01-12");
 		const entry = {

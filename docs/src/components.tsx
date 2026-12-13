@@ -4,6 +4,7 @@ import type { PaymentPolicy, Rule } from "../../src";
 import { validateRule } from "../../src";
 import {
 	type DayTarget,
+	dayUnit,
 	describe,
 	fromForm,
 	MONTHS,
@@ -79,13 +80,15 @@ const POSITION_OPTIONS = POSITIONS.map((p) => ({
 	value: String(p.value),
 	label: p.label,
 }));
-const GRACE_UNITS: Option<ScheduleForm["graceUnit"]>[] = [
-	{ value: "days", label: "days later" },
-	{ value: "businessDays", label: "business days later" },
-];
+const graceUnits = (count: number): Option<ScheduleForm["graceUnit"]>[] =>
+	(["days", "businessDays"] as const).map((value) => ({
+		value,
+		label: `${dayUnit(count, value)} later`,
+	}));
 
 /** One upcoming occurrence in the form's preview: its date and when it's due. */
 export interface PreviewDate {
+	original: string;
 	date: string;
 	due: string;
 }
@@ -315,7 +318,7 @@ export function ScheduleEditor({
 					<Choice
 						label="Grace period unit"
 						value={form.graceUnit}
-						options={GRACE_UNITS}
+						options={graceUnits(form.grace)}
 						onChange={(v) => set("graceUnit", v)}
 					/>
 				</FieldRow>
@@ -341,7 +344,7 @@ export function ScheduleEditor({
 					dates.length > 0 && (
 						<ol className="preview" aria-label="Next occurrences">
 							{dates.map((d) => (
-								<li key={d.date}>
+								<li key={d.original}>
 									<span className="preview-date">{shortDate(d.date)}</span>
 									{d.due !== d.date && (
 										<>
