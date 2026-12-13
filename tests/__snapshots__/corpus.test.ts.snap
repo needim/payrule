@@ -105,6 +105,12 @@ exports[`corpus > A deferred leap-day installment keeps its price while the occu
 2028-07-05 → 2028-07-05 due 2028-07-06 {"amount":240}"
 `;
 
+exports[`corpus > A later anchor keeps February's payment on 1 March 1`] = `
+"2026-01-31 → 2026-01-31 due 2026-01-31
+2026-03-01 → 2026-03-01 due 2026-03-02 {"amount":200}
+2026-03-31 → 2026-03-31 due 2026-03-31 {"amount":200}"
+`;
+
 exports[`corpus > A merged deferral carries the amount once and leaves the receipt on February 1`] = `
 "2026-01-15 → 2026-01-15 due 2026-01-15
 2026-02-15 → 2026-02-15 due 2026-02-15 cancelled {"amount":200,"paid":true,"note":"receipt"}
@@ -2007,6 +2013,11 @@ exports[`corpus > Sunday-start fortnight across New Year 1`] = `
 2026-01-13 → 2026-01-13 due 2026-01-13
 2026-01-25 → 2026-01-25 due 2026-01-25
 2026-01-27 → 2026-01-27 due 2026-01-27"
+`;
+
+exports[`corpus > The annual payment moves to 1 March when February has no 29th 1`] = `
+"2025-06-15 → 2025-06-15 due 2025-06-15
+2026-03-01 → 2026-03-01 due 2026-03-01"
 `;
 
 exports[`corpus > Three merged schedules keep a dated price before the two pushed phases 1`] = `

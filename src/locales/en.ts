@@ -133,7 +133,7 @@ function on(
 						.map((code, k) => {
 							const n = days.positions[k] as number;
 							return n
-								? `the ${position(n)} ${WEEKDAYS[code]}`
+								? `the ${position(n)} ${WEEKDAYS[code]}${days.everyMonth ? " of the year" : ""}`
 								: `a ${WEEKDAYS[code]}`;
 						})
 						.join(

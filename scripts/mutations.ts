@@ -24,6 +24,14 @@ const faults = [
 		after: "if (!winner) continue;",
 	},
 	{
+		name: "a new schedule hides the other device's change of length",
+		test: "tests/sync.tear.ts",
+		assertion: "merged-payments",
+		file: "src/engine.ts",
+		before: "merged = reconcileLimits(merged, originalPlan, left, right);",
+		after: "merged = aligned;",
+	},
+	{
 		name: "unmarking paid leaves the patch in place",
 		test: "tests/exceptions.tear.ts",
 		assertion: "exception-payments",

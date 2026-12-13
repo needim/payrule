@@ -246,6 +246,7 @@ export interface CompiledRule {
 export function compileRule(
 	rule: Rule<unknown>,
 	anchor: CivilDate,
+	ruleFrom: EpochDay,
 	calendar: BusinessCalendar,
 ): CompiledRule {
 	const step = rule.interval ?? 1;
@@ -255,6 +256,11 @@ export function compileRule(
 	/** Days from the start of the week to ISO weekday `weekday`. */
 	const intoWeek = (weekday: number) => (weekday - weekStart + 7) % 7;
 	const skip = rule.skip ?? "backward";
+	// An active month may spill even after a later re-anchor. An earlier
+	// anchor can also preserve the source month when restarting on the spill.
+	// Yearly positions use the whole year before clipping to the segment.
+	const forwardFrom =
+		rule.freq === "yearly" ? -Infinity : Math.min(ruleFrom, anchorDay);
 	const weekdays = rule.byWeekday?.length
 		? rule.byWeekday.map((s) => parseWeekday(s) as ParsedWeekday)
 		: null;
@@ -310,10 +316,7 @@ export function compileRule(
 		if (value < 0) return toEpochDay(year, month, 1);
 		const lastDay = toEpochDay(year, month, length);
 		if (skip === "backward") return lastDay;
-		// Forward: the 1st of the next month. A month before the anchor's isn't part of the
-		// rule, so its missing day doesn't land on the first days of the series.
-		const beforeAnchor = year * 12 + month < anchor.year * 12 + anchor.month;
-		return beforeAnchor ? null : lastDay + 1;
+		return lastDay < forwardFrom ? null : lastDay + 1;
 	};
 
 	/** Candidate days of one month for monthly/yearly rules, before set positions. */

@@ -206,3 +206,80 @@ describe.each([
 		}
 	});
 });
+
+it("keeps the receipt already on the payment just before a deferred replacement", () => {
+	const prior = "2026-04-05";
+	const base: Loan = {
+		...direct,
+		exceptions: [{ date: prior, patch: { paid: true, amount: 710 } }],
+	};
+	// One device restores the old dates, keeping April's receipt, and then
+	// postpones February. Only the new May installment is a replacement.
+	const restored = engine.rescheduleFrom(base, march, {
+		freq: "monthly",
+		byMonthDay: [5],
+	});
+	const longer = engine.deferOccurrence(restored, february);
+	for (const merged of sync(base, base, longer)) {
+		expect(merged).toMatchObject({ issues: [], conflicts: [], orphans: [] });
+		expect(active(merged.series)).toEqual([
+			start,
+			"2026-03-05",
+			prior,
+			"2026-05-05",
+		]);
+		const compiled = engine.compile(merged.series);
+		expect(compiled.occurrence(prior)?.patch).toEqual({
+			paid: true,
+			amount: 710,
+		});
+		expect(compiled.occurrence("2026-05-05")?.patch).toBeUndefined();
+	}
+});
+
+it("attributes cancel versus defer to the schedule when a later cap is unchanged", () => {
+	const base = { ...scheduled, until: "2026-12-15" };
+	const cancelled = engine.editOccurrence(base, february, { cancelled: true });
+	const deferred = engine.deferOccurrence(base, february);
+	for (const merged of sync(base, cancelled, deferred)) {
+		expect(merged.conflicts.map((c) => c.path)).toEqual([
+			"changes[2026-01-15].schedule.rule",
+		]);
+		expect(merged.series.until).toBe(base.until);
+		expect(active(merged.series)).toEqual([start, march, april, may]);
+	}
+});
+
+it("reports a newly invalid boundary before trying to replay a deferral", () => {
+	const laterStart = { ...direct, start: "2026-01-20" };
+	const repriced = engine.editFollowing(direct, "2026-01-16", {
+		patch: { amount: 175 },
+	});
+	const deferred = engine.deferOccurrence(repriced, february);
+	for (const result of sync(direct, laterStart, deferred)) {
+		expect(result.issues).toMatchObject([
+			{ path: "changes[0].from", code: "before-start" },
+		]);
+		expect(result.series.exceptions).toEqual([
+			{ date: february, cancelled: true },
+		]);
+	}
+});
+
+it("does not replay a deferral from an unavailable calendar while resolving the calendar conflict", () => {
+	const known = { ...direct, calendar: "default" };
+	const unknown = {
+		...engine.deferOccurrence(direct, february),
+		calendar: "missing",
+	};
+	for (const result of sync(direct, known, unknown)) {
+		expect(result.conflicts.map((c) => c.path)).toEqual(["calendar"]);
+		if (result.series.calendar === "default") {
+			expect(result.issues).toEqual([]);
+			expect(active(result.series)).toEqual([start, march, april, may]);
+		} else
+			expect(result.issues).toMatchObject([
+				{ path: "calendar", code: "unknown-calendar" },
+			]);
+	}
+});

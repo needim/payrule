@@ -123,6 +123,7 @@ export function referencePlan(
 	const rows: Occurrence[] = [];
 	const provisional = new Set<string>();
 	let rule: Rule | null = series.rule ?? { freq: "daily", count: 1 };
+	let ruleStart = start;
 	let anchor = start;
 	let remaining = rule.count ?? Infinity;
 	let policy = series.payment;
@@ -154,6 +155,7 @@ export function referencePlan(
 			for (const original of referenceDates(
 				rule,
 				anchor,
+				ruleStart,
 				cursor,
 				stop,
 				calendar,
@@ -196,6 +198,7 @@ export function referencePlan(
 		cursor = next;
 		if (change.rule !== undefined) {
 			rule = change.rule;
+			ruleStart = cursor;
 			countedFrom = undefined;
 			remaining = rule?.count ?? Infinity;
 			anchor = cursor;

@@ -498,7 +498,12 @@ export function compileSeries<D, P>(
 
 	const push = (from: EpochDay, field: string) => {
 		const compiled = rule
-			? compileRule(rule as Rule<unknown>, fromEpochDay(anchor), calendar)
+			? compileRule(
+					rule as Rule<unknown>,
+					fromEpochDay(anchor),
+					ruleFrom,
+					calendar,
+				)
 			: null;
 		segments.push({
 			from,

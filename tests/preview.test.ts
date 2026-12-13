@@ -1276,6 +1276,49 @@ describe("describeRule", () => {
 			"Her yılın ilk pazartesi günü",
 		],
 		[
+			{ freq: "yearly", byMonthDay: [1], byWeekday: ["1MO"] },
+			"2026-01-01",
+			"Yearly on the 1st of every month when it is the first Monday of the year",
+			"Her yıl her ayın 1. günü, yılın ilk pazartesi gününe denk gelirse",
+		],
+		[
+			{
+				freq: "yearly",
+				byMonthDay: [-1],
+				byWeekday: ["FR", "-1TH"],
+				byDayType: "businessDay",
+				bySetPos: [1],
+				setPosScope: "month",
+			},
+			undefined,
+			"Yearly on the last day of every month when it is a Friday or the last Thursday of the year and a business day",
+			"Her yıl her ayın son günü, cuma veya yılın son perşembe gününe denk gelirse ve iş günüyse",
+		],
+		[
+			{ freq: "yearly", byMonth: [6], byMonthDay: [1], byWeekday: ["1MO"] },
+			undefined,
+			"Yearly on June 1st when it is the first Monday",
+			"Her yıl 1 Haziran, ayın ilk pazartesi gününe denk gelirse",
+		],
+		[
+			{ freq: "yearly", byMonth: [1, 1], bySetPos: [2] },
+			"2026-01-01",
+			"No occurrences",
+			"Ödeme oluşmaz",
+		],
+		[
+			{
+				freq: "yearly",
+				byMonth: [6, 6],
+				byMonthDay: [1, 1, 15],
+				byWeekday: ["1MO", "01MO", "FR", "FR"],
+				bySetPos: [1, 1],
+			},
+			undefined,
+			"Yearly on the 1st and the 15th of June when it is the first Monday or a Friday, the first of these each year",
+			"Her yıl haziran ayının 1. ve 15. günü, ayın ilk pazartesi veya cuma gününe denk gelirse, bunlardan ilki",
+		],
+		[
 			{ freq: "yearly", byWeekday: ["FR"], bySetPos: [-1] },
 			undefined,
 			"Yearly on the last Friday of the year",
@@ -1449,6 +1492,34 @@ describe("describeRule", () => {
 		);
 		expect(describeRule(rule, { start: start ?? null, locale: trLocale })).toBe(
 			turkish,
+		);
+	});
+
+	it("keeps the weekday's scope independent of where bySetPos counts", () => {
+		// January 1, 2024 and June 1, 2026 are Mondays. Only January 1
+		// can be both the first of the month and the year's first Monday.
+		const annual: Rule = {
+			freq: "yearly",
+			byMonthDay: [1],
+			byWeekday: ["1MO"],
+			bySetPos: [1],
+			setPosScope: "month",
+		};
+		const dates = (rule: Rule) =>
+			engine
+				.compile({ start: "2024-01-01", rule })
+				.between("2024-01-01", "2026-12-31")
+				.map((o) => o.originalDate);
+		expect(dates(annual)).toEqual(["2024-01-01"]);
+		const named = { ...annual, byMonth: [1, 6] };
+		expect(dates(named)).toEqual(["2024-01-01", "2026-06-01"]);
+		expect(describeRule(annual)).toContain("first Monday of the year");
+		expect(describeRule(annual, { locale: trLocale })).toContain(
+			"yılın ilk pazartesi",
+		);
+		expect(describeRule(named)).not.toContain("of the year");
+		expect(describeRule(named, { locale: trLocale })).toContain(
+			"ayın ilk pazartesi",
 		);
 	});
 

@@ -352,6 +352,22 @@ When one device moves the second schedule earlier, it can cut off the last insta
 
 Two devices can also choose different installments of the same loan. Suppose four monthly payments start on 15 January. One device switches to the 7th from the first payment, the other to the 5th from the third. Both edits keep the remaining count. The first schedule gets two payments, on 7 February and 7 March. The second gets the other two, on 5 April and 5 May. Each keeps its own price.
 
+If one device changes four installments to six while the other moves the third and following payments to the 5th, the new schedule inherits four remaining installments. A replacement with a different explicit count keeps its own length. The stored rule has no flag for inheritance, so a count equal to the old remaining count is treated as inherited.
+
+```ts twoslash
+import { createEngine, type Series } from "payrule";
+const engine = createEngine();
+// ---cut---
+const loan: Series = { start: "2026-01-15", rule: { freq: "monthly", count: 4 } };
+const longer: Series = { ...loan, rule: { freq: "monthly", count: 6 } };
+const moved = engine.rescheduleFrom(loan, "2026-03-15", { freq: "monthly", byMonthDay: [5] });
+const result = engine.merge(loan, longer, moved);
+[...engine.compile(result.series).originals()];
+// => ["2026-01-15", "2026-02-15", "2026-03-05", "2026-04-05", "2026-05-05", "2026-06-05"]
+```
+
+An end on the selected payment can move with it. For example, one device uses `endBefore` to keep payments through 15 March. If the other moves that installment to 25 March, the series ends on 25 March. An end on 20 March could be a fixed deadline. PayRule keeps that date and reports an `until` conflict if the payment no longer fits. Check `conflicts` before saving, including when a shorter agreement removes the selected payment or a new payment would reuse an old receipt.
+
 Suppose a pause sets a new price on 4 February. One device pushes the pause to 8 February. The other changes the price on 4 February and moves the next payment to 8 February. The merged payment takes the price from the pushed pause. The edit on 4 February appears in `conflicts`, even though the pause and the payment now share a date.
 
 A new schedule can also hide an extension. Suppose a loan has four monthly installments starting on 15 January. One device changes the payment day to the 5th from March on. The other defers February. PayRule can reapply the single deferral on the combined schedule, leaving four payments on 15 January, 5 March, 5 April and 5 May.

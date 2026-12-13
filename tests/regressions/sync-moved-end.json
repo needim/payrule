@@ -1,0 +1,9 @@
+{
+	"model": "payrule-sync",
+	"actions": [
+		{ "op": "endBefore", "count": 3, "day": 31, "amount": 285, "grace": 2 },
+		{ "op": "sync", "prefer": "mine", "reverse": false },
+		{ "op": "bill", "date": "2026-03-31", "amount": 270, "other": null },
+		{ "op": "sync", "prefer": "theirs", "reverse": true }
+	]
+}

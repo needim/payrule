@@ -148,10 +148,12 @@ function on(
 	if (days.type === "monthDays")
 		return `${date || monthDays(days.monthDays, days.everyMonth)}${note}${
 			days.positions.some(Boolean)
-				? `, ayın ${list(
+				? `, ${list(
 						days.weekdays.map((code, k) => {
 							const n = days.positions[k] as number;
-							return n ? `${position(n)} ${WEEKDAYS[code]}` : WEEKDAYS[code];
+							return n
+								? `${days.everyMonth ? "yılın" : "ayın"} ${position(n)} ${WEEKDAYS[code]}`
+								: WEEKDAYS[code];
 						}),
 						"veya",
 					)} gününe denk gelirse${days.dayType ? ` ve ${DAY_TYPES[days.dayType]}yse` : ""}`

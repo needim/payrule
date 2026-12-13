@@ -1,5 +1,5 @@
-// A finite ledger of obligations. These examples always use days 1–28, so
-// resolving a month needs neither a short-month policy nor a business calendar.
+// A finite ledger of obligations. Compute dates directly from the agreed
+// installments, independently of the schedules stored by either device.
 import { addDays, monthlyDate } from "./monthly";
 
 export interface Terms {
@@ -176,6 +176,32 @@ export function splitLoan(
 			payment(monthlyDate(month, offset + i, target), { amount: 2100 }),
 		);
 	return rows;
+}
+
+/** Each phase starts a fixed number of months after the loan starts.
+ * The first receipt overrides the rate. A short February only changes
+ * February's day. The two days of grace start after the payment shifts. */
+export function loanWithReceipt(
+	start: string,
+	shift: number,
+	phases: readonly {
+		from: number;
+		count: number;
+		amount: number;
+		day?: number;
+	}[],
+): Payment[] {
+	return phases.flatMap(({ from, count, amount, day }) =>
+		Array.from({ length: count }, (_, i) => {
+			const original = monthlyDate(start, from + i, day);
+			const date = addDays(original, shift);
+			const terms =
+				original === start
+					? { amount: 711, paid: true, note: "receipt" }
+					: { amount };
+			return { ...payment(original, terms, date), due: addDays(date, 2) };
+		}),
+	);
 }
 
 export interface Postponement {

@@ -88,9 +88,10 @@ function icsDate({ year, month, day }: CivilDate): string {
  * `includeCancelled`); this only writes them. A cancelled one is written with
  * `STATUS:CANCELLED`, so a subscribed calendar removes the event it showed before.
  *
- * Every event's `UID` is the key and the original date, which no edit changes: a moved or
- * rolled payment updates its event instead of adding another. Keys must be unique across
- * everything a calendar app holds, so for a feed per user, put the user in the key.
+ * A moved or rolled payment keeps its `UID` because the key and original date stay the same.
+ * Give each series a unique text key across all feeds a calendar app can receive. For example,
+ * `1` and `"1"` both become `"1"`. If two events in one file would have the same `UID`,
+ * `formatICS` throws a `PayruleError`.
  *
  * @example
  * ```ts
@@ -137,6 +138,7 @@ export function formatICS<
 	];
 	if (options.name != null) lines.push(`X-WR-CALNAME:${text(options.name)}`);
 	const stamp = `${dateOf(day(options.stamp, "stamp"))}T000000Z`;
+	const uids = new Set<string>();
 
 	for (const occurrence of occurrences) {
 		const date = day(occurrence.date, "date");
@@ -147,10 +149,18 @@ export function formatICS<
 				: on === "dueDate"
 					? [due, due]
 					: [Math.min(date, due), Math.max(date, due)];
-		const uid = `${String(occurrence.key)}-${dateOf(day(occurrence.originalDate, "originalDate"))}@${domain}`;
+		// Compare the value the calendar reads. Different line endings escape identically.
+		const uid = text(
+			`${String(occurrence.key)}-${dateOf(day(occurrence.originalDate, "originalDate"))}@${domain}`,
+		);
+		if (uids.has(uid))
+			throw new PayruleError(
+				`Duplicate iCalendar UID ${uid}. Use a unique text key for each series and export each occurrence once.`,
+			);
+		uids.add(uid);
 		lines.push(
 			"BEGIN:VEVENT",
-			`UID:${text(uid)}`,
+			`UID:${uid}`,
 			`DTSTAMP:${stamp}`,
 			`DTSTART;VALUE=DATE:${dateOf(first)}`,
 			`DTEND;VALUE=DATE:${dateOf(last + 1)}`,
