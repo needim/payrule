@@ -271,6 +271,8 @@ Which occurrences go in is up to `between`: the range, `by`, `includeCancelled`.
 
 Every event's `UID` is `<key>-<original date>@<domain>`. No edit changes an original date, so a moved or rolled payment updates its event instead of adding a second one. Calendar apps can match a `UID` across calendars, so in a feed per user, put the user in the key (`"u42:rent"`).
 
+Keys must be unique as text across feeds. For example, the number `1` and the string `"1"` both give `1-20261201@payrule` for 1 December 2026. If your IDs mix numbers and strings, give each type a consistent prefix such as `"number:1"` and `"string:1"` from the first export. Changing an existing key creates a new event. `formatICS` throws a `PayruleError` if two events in the same file would share a `UID`. It cannot check other files.
+
 A downloaded file is a copy: it doesn't see later edits. To keep a calendar current, serve the file at a URL the calendar subscribes to (`webcal://…`, `Content-Type: text/calendar`), made on each request for the months ahead.
 
 ## Errors

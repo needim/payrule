@@ -130,6 +130,62 @@ describe("formatICS", () => {
 		expect(uids(moved)).toEqual(uids(rent));
 	});
 
+	it.each([
+		[1, "1"],
+		["a\rb", "a\nb"],
+		["a\r\nb", "a\nb"],
+		["rent", "rent"],
+	] as const)(
+		"rejects keys %j and %j that write the same event UID",
+		(a, b) => {
+			const start = "2027-01-31";
+			const rows = engine.between<string | number>(
+				[
+					{ key: a, series: { start, payment: { roll: "following" } } },
+					{
+						key: b,
+						series: {
+							start,
+							exceptions: [
+								{ date: start, moveTo: "2027-01-25", cancelled: true },
+							],
+						},
+					},
+				],
+				"2027-01-01",
+				"2027-02-01",
+				{ by: "dueDate", includeCancelled: true },
+			);
+			expect(rows.map((o) => o.dueDate)).toEqual(["2027-01-25", "2027-02-01"]);
+			const write = () => formatICS(rows, { summary: () => "", stamp: start });
+			expect(write).toThrow(PayruleError);
+			expect(write).toThrow(/Duplicate iCalendar UID .*?-20270131@payrule/);
+		},
+	);
+
+	it("keeps distinct escaped UIDs across overlapping exports and tied due dates", () => {
+		const keys = ["a\nb", "a\\nb", 1, "s:1"];
+		const entries = keys.map((key) => ({ key, series: rent }));
+		const uids = (from: string) =>
+			lines(
+				formatICS(
+					engine.between(entries, from, "2027-02-01", { by: "dueDate" }),
+					{ summary: () => "", stamp: "2026-12-11" },
+				),
+			).filter((line) => line.startsWith("UID:"));
+		const expected = [
+			"UID:a\\nb-20270131@payrule",
+			"UID:a\\\\nb-20270131@payrule",
+			"UID:1-20270131@payrule",
+			"UID:s:1-20270131@payrule",
+		];
+		expect(uids("2027-02-01")).toEqual(expected);
+		expect(uids("2026-12-01")).toEqual([
+			...expected.map((uid) => uid.replace("20270131", "20261231")),
+			...expected,
+		]);
+	});
+
 	it("writes the patch through summary and description, escaped", () => {
 		const ics = formatICS(
 			[

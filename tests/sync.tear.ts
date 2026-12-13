@@ -15,9 +15,17 @@ type Row = {
 	paid: boolean;
 	ownAmount?: number;
 };
+type NewTerms = {
+	count: number;
+	day: number;
+	amount: number;
+	grace: number;
+};
 type Fork =
 	| { op: "reschedule"; phone: number; laptop: number }
 	| { op: "split"; first: number; second: number; month: number }
+	| ({ op: "count" } & NewTerms)
+	| ({ op: "endBefore" } & NewTerms)
 	| { op: "push"; anchor: string | null; grace: number }
 	| { op: "bill"; date: string; amount: number; other: number | null };
 type Action =
@@ -29,6 +37,12 @@ type State = {
 	pending?: { edit: Fork; phone: Loan; laptop: Loan };
 };
 const weekly = { freq: "weekly", count: 2 } as const;
+const monthly = { freq: "monthly", skip: "backward" } as const;
+const newTerms = {
+	day: g.element([1, 5, 15, 20, 28, 29, 30, 31]),
+	amount: g.int(200, 300),
+	grace: g.int(1, 10),
+};
 const row = (date: string, grace = 0): Row => ({
 	date,
 	grace,
@@ -42,7 +56,7 @@ const sync: Model<State, Action> = model<State, Action>({
 	open: () => ({
 		base: {
 			start: "2026-01-15",
-			rule: { freq: "monthly", count: 12, skip: "backward" },
+			rule: { ...monthly, count: 12 },
 		},
 		rows: [],
 	}),
@@ -84,6 +98,18 @@ const sync: Model<State, Action> = model<State, Action>({
 						anchor: g.option(g.element(["2026-01-01", "2026-01-08"])),
 						grace: g.int(4, 10),
 					}),
+				),
+				generated(
+					"count",
+					g.object({
+						op: "count",
+						count: g.element([4, 6, 9, 14, 16]),
+						...newTerms,
+					}),
+				),
+				generated(
+					"endBefore",
+					g.object({ op: "endBefore", count: g.int(2, 11), ...newTerms }),
 				),
 			];
 		return [
@@ -152,6 +178,26 @@ const sync: Model<State, Action> = model<State, Action>({
 				phone: move(s.base.start, a.first, 1200),
 				laptop: move(monthlyDate(s.base.start, a.month), a.second, 2100),
 			};
+		} else if (a.op === "count" || a.op === "endBefore") {
+			// Both devices have the same January receipt. The phone changes
+			// the length. The laptop edits March or the last payment kept.
+			const { start } = s.base;
+			s.base = engine.editOccurrence(s.base, start, {
+				patch: { paid: true, amount: 250 },
+			});
+			s.pending = {
+				edit: a,
+				phone:
+					a.op === "count"
+						? { ...s.base, rule: { ...monthly, count: a.count } }
+						: engine.endBefore(s.base, monthlyDate(start, a.count)),
+				laptop: engine.rescheduleFrom(
+					s.base,
+					monthlyDate(start, a.op === "count" ? 2 : a.count - 1),
+					{ ...monthly, byMonthDay: [a.day] },
+					{ payment: { grace: a.grace }, patch: { amount: a.amount } },
+				),
+			};
 		} else if (a.op === "bill") {
 			const item = s.rows.find((r) => r.date === a.date);
 			if (!item) throw new Error("Unknown bill");
@@ -207,6 +253,23 @@ const sync: Model<State, Action> = model<State, Action>({
 						first ? edit.first : edit.second,
 					);
 					return { ...row(date), amount: first ? 1200 : 2100 };
+				});
+				conflict = false;
+			} else if (edit.op === "count" || edit.op === "endBefore") {
+				// Only January's price is an exception. The new rate and grace
+				// are inherited, including when a later bill is edited again.
+				const selected = edit.op === "count" ? 2 : edit.count - 1;
+				s.rows = Array.from({ length: edit.count }, (_, i) => {
+					if (i === 0)
+						return {
+							...row(s.base.start),
+							amount: 250,
+							ownAmount: 250,
+							paid: true,
+						};
+					if (i < selected) return row(monthlyDate(s.base.start, i));
+					const date = monthlyDate(s.base.start, i, edit.day);
+					return { ...row(date, edit.grace), amount: edit.amount };
 				});
 				conflict = false;
 			} else {

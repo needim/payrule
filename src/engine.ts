@@ -85,9 +85,9 @@ export interface MergeConflict {
 export interface SeriesMerge<D = string, P = Record<string, unknown>> {
 	series: Series<D, P>;
 	/**
-	 * Fields both versions changed differently, plus extensions that need review.
+	 * Fields both versions changed differently, plus schedule limits that need review.
 	 * Two devices can defer different payments and extend the same rule just once.
-	 * A later rule can also hide an extension the merge cannot safely reapply.
+	 * A new rule can also hide an extension or move a payment past a fixed end.
 	 */
 	conflicts: MergeConflict[];
 	/**
@@ -310,7 +310,10 @@ export interface Engine<D> {
 	 * the same original payment, the merge keeps only the preferred one.
 	 *
 	 * A replacement moving earlier makes room for a counted installment moved
-	 * later on the other device. If a new schedule hides a single deferral,
+	 * later on the other device. A replacement that copied the remaining count
+	 * or rule end inherits a change to that limit. A series end on the selected
+	 * original can move with it. A fixed deadline that would lose a payment
+	 * needs review. If a new schedule hides a single deferral,
 	 * the merge tries to defer that original on the combined schedule. Check
 	 * `conflicts` before saving, especially for competing extensions.
 	 *
@@ -1044,6 +1047,8 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 			const schedules = changesOf(true);
 			const [b, m, t] = schedules;
 			const originalPhases = [...b];
+			const minePhases = [...m],
+				theirPhases = [...t];
 			const dated = changesOf(false);
 			const anchorOf = (day: EpochDay, row: Change<D, unknown>) =>
 				row.rule === null
@@ -1116,7 +1121,11 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 			const pending: Change<D, unknown>[] = [];
 			// Map an unambiguous new boundary back to the original payment the
 			// user chose. A boundary edited on both devices has no single owner.
-			type Selection = { original: EpochDay; plan: InternalSeries<D, unknown> };
+			type Selection = {
+				original: EpochDay;
+				plan: InternalSeries<D, unknown>;
+				split?: boolean;
+			};
 			const selections = new Map<EpochDay, Selection | null>();
 			const prepare = (
 				edited: typeof b,
@@ -1390,6 +1399,7 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 					)
 						continue;
 					earlier.rule = { ...earlier.rule, count: prefix };
+					second.split = true;
 					const through = kth(first.plan[DAYS].originals(from), prefix, from);
 					protect.set(boundary, { through, plan: first.plan });
 				}
@@ -1595,7 +1605,7 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 					return aligned;
 				}
 				const day = toDay(last.from, "from");
-				conflicts.push({
+				dispute({
 					path: `changes[${iso(last.from)}].schedule.rule`,
 					base: b.get(day)?.rule,
 					mine: m.get(day)?.rule,
@@ -1603,11 +1613,204 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 				});
 				return aligned;
 			};
+			// A reschedule stores a copy of the remaining count or end. Merging
+			// the records alone leaves that copy stale when the other device
+			// changes the length of the same agreement. Only carry a limit across
+			// a replacement that still has the base's remaining terms.
+			const reconcileLimits = (
+				saved: Series<D, unknown>,
+				original: InternalSeries<D, unknown>,
+				local: InternalSeries<D, unknown>,
+				remote: InternalSeries<D, unknown>,
+			) => {
+				const bound = (d: D | null | undefined) =>
+					d == null ? Infinity : toDay(d, "until");
+				if (!saved.changes) return saved;
+				const updates = new Map<Change<D, unknown>, Rule<D>>();
+				const checks: {
+					review: () => Series<D, unknown>;
+					from: EpochDay;
+					count?: number;
+					expected?: number | null;
+				}[] = [];
+				let proposed = saved;
+				for (const [i, row] of phases.entries()) {
+					const from = toDay(row.from, "from");
+					const selected = selections.get(from);
+					if (!selected || !row.rule || selected.split) continue;
+					const at = selected.original;
+					const originalDay = original[DAYS].at(at);
+					if (!originalDay) continue;
+					const limit = selected.plan === local ? theirs : mine;
+					const other = selected.plan === local ? remote : local;
+					const rows = selected.plan === local ? theirPhases : minePhases;
+					// Use the device's original boundaries. Resolving moves can
+					// detach rows or put them at another date in the merged maps.
+					const nextPhase = rows.findIndex(([day]) => day > at);
+					const active =
+						rows[nextPhase === -1 ? rows.length - 1 : nextPhase - 1];
+					const phase = active?.[1];
+					const boundary = active?.[0] ?? toDay(limit.start, "start");
+					const previous = b.get(originalDay.segment.ruleFrom);
+					const before = previous ? previous.rule : base.rule;
+					const after = phase ? phase.rule : limit.rule;
+					const capChanged =
+						bound(limit.until) !== bound(base.until) &&
+						bound(limit.until) !==
+							bound(selected.plan === local ? mine.until : theirs.until);
+					const stop = rows[nextPhase]?.[0] ?? Infinity;
+					// A new anchor alone can change how many installments fit
+					// before the replacement. Compare the actual remaining payments
+					// even when both devices stored the same rule.
+					const ruleChanged =
+						before &&
+						after &&
+						((before.count ?? null) !== (after.count ?? null) ||
+							bound(before.until) !== bound(after.until) ||
+							(after.count != null &&
+								!capChanged &&
+								boundary >= originalDay.segment.ruleFrom &&
+								!hasCount(
+									other,
+									Math.max(boundary, from),
+									stop,
+									row.rule.count,
+								)));
+					if (!capChanged && !ruleChanged) continue;
+
+					const review = () => {
+						if (capChanged)
+							dispute({
+								path: "until",
+								base: base.until,
+								mine: mine.until,
+								theirs: theirs.until,
+							});
+						else if (phase) {
+							const day = toDay(phase.from, "from");
+							dispute({
+								path: `changes[${iso(phase.from)}].schedule.rule`,
+								base: b.get(day)?.rule,
+								mine: m.get(day)?.rule,
+								theirs: t.get(day)?.rule,
+							});
+						} else
+							dispute({
+								path: "rule",
+								base: base.rule,
+								mine: mine.rule,
+								theirs: theirs.rule,
+							});
+						return saved;
+					};
+					const first = selected.plan[DAYS].originals(from).next().value;
+					if (ruleChanged) {
+						const end =
+							originalPhases.find(([day]) => day > at)?.[0] ?? Infinity;
+						// A replacement with its own length is independent. The
+						// inherited rule end moves along with a later first payment.
+						const inherited =
+							before.count != null
+								? hasCount(original, at, end, row.rule.count)
+								: row.rule.count == null &&
+									bound(row.rule.until) ===
+										Math.max(bound(before.until), first ?? at);
+						if (!inherited) continue;
+						// Moving earlier must not cut off another payment the
+						// other device added before the selected original.
+						if (
+							first == null ||
+							!other[DAYS].at(at) ||
+							(from < at && !other[DAYS].originals(from, at - 1).next().done)
+						)
+							return review();
+						// Another replacement before the old end can have been
+						// selected on a date created by this replacement. There
+						// is no shared original to match that second edit against.
+						const following = phases[i + 1];
+						if (following && toDay(following.from, "from") < end)
+							return review();
+						const rule: Rule<D> = { ...row.rule };
+						delete rule.count;
+						delete rule.until;
+						if (after.count != null) rule.count = countBefore(other, at, stop);
+						if (after.until != null) {
+							const until = bound(after.until);
+							if (until < first && until !== at) return review();
+							rule.until = dateOf(Math.max(until, first));
+						}
+						updates.set(row, rule);
+					}
+					// endBefore stores the last retained original. A deadline
+					// between payments must never move without review.
+					if (capChanged && bound(limit.until) === at && first != null)
+						proposed = withReach(proposed, first);
+					const count = updates.get(row)?.count;
+					checks.push({
+						review,
+						from,
+						...(count != null && { count }),
+						...(capChanged && { expected: other.size() }),
+					});
+				}
+				if (!checks.length) return saved;
+				// Apply all phases together. One stale suffix can conceal an
+				// error in another if we check the intermediate plan.
+				if (updates.size)
+					proposed = {
+						...proposed,
+						changes: saved.changes.map((c) => {
+							const rule = updates.get(c);
+							return rule ? { ...c, rule } : c;
+						}),
+					};
+				// Compare each counted phase separately. A later, independent
+				// loan can grow on either side without changing this one.
+				const consumed = new Map<EpochDay, number>();
+				const plan = compileSeries(
+					proposed,
+					adapter,
+					calendars,
+					writeDate,
+					consumed,
+				);
+				// A payment on one device does not authorize a dormant receipt
+				// from the other. Check the actual fields, since one device can
+				// supply the price and the other a now obsolete paid flag.
+				const revived = exceptions.some((e) => {
+					if (!plan.isOriginal(e.date)) return false;
+					const here = local.isOriginal(e.date);
+					const there = remote.isOriginal(e.date);
+					if (here === there) return !here;
+					const day = toDay(e.date, "date");
+					if (!edits[here ? 2 : 1].has(day)) return false;
+					const live = edits[here ? 1 : 2].get(day);
+					return (["cancelled", "moveTo", "dueDate", "patch"] as const).some(
+						(key) =>
+							comparable(key, live?.[key], false) !==
+							comparable(key, e[key], false),
+					);
+				});
+				for (const { expected, review, from, count } of checks) {
+					if (revived || (count != null && consumed.get(from) !== count))
+						return review();
+					if (expected !== undefined) {
+						const size = plan.size();
+						if (size !== null && size !== expected) return review();
+					}
+				}
+				return proposed;
+			};
 			let merged = candidate;
 			if (!issues.length && left && right) {
 				if (originalPlan && selections.size > 1) splitCounts(originalPlan);
 				merged = alignPhases();
-				if (!disputedSchedule) merged = reconcileEnd(merged, left, right);
+				if (!disputedSchedule) {
+					const aligned = merged;
+					merged = reconcileEnd(aligned, left, right);
+					if (originalPlan && merged === aligned && !disputedSchedule)
+						merged = reconcileLimits(merged, originalPlan, left, right);
+				}
 			}
 			// The orphans the merge made: neither side had them.
 			const orphaned = new Set(
@@ -2012,6 +2215,23 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 		},
 	};
 	return engine;
+
+	// When matching an inherited length, a single extra payment is enough
+	// to rule out a match. An open schedule has no count to match.
+	function hasCount<P>(
+		plan: InternalSeries<D, P>,
+		from: EpochDay,
+		end: EpochDay,
+		expected: number | null | undefined,
+	) {
+		if (expected == null) return false;
+		let remaining = expected;
+		for (const _ of plan[DAYS].originals(from, end - 1)) {
+			if (remaining === 0) return false;
+			remaining--;
+		}
+		return remaining === 0;
+	}
 
 	function countBefore<P>(
 		plan: InternalSeries<D, P>,

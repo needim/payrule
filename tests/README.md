@@ -10,7 +10,7 @@ Run `pnpm docs:build` followed by `pnpm test:browser` to test the built Playgrou
 
 `properties.test.ts` builds 180 eligible edit histories independently, including custom weekends, observed holidays, limited coverage, cancelled and moved payments. It compares original dates, size, ordinals, orphans, provisional flags, order and navigation before and after edits and compaction. The separate walk from the beginning checks index consistency. `reference.test.ts` adds 100 monthly schedules with ties and both storage orders.
 
-`pnpm test:cycle` checks all 146,097 days from 2000 through 2399 in five-year windows. Nine rules exercise short months, leap years, weeks, negative dates, ordinal weekdays, positions, business-day grace, rolls, Easter and substitute holidays. The 400-year repetition applies to Gregorian weekdays and leap days. Holidays are calculated for each year.
+`pnpm test:cycle` checks all 146,097 days from 2000 through 2399 in five-year windows. Nine rules exercise short months, leap years, weeks, negative dates, ordinal weekdays, positions, business-day grace, rolls, Easter and substitute holidays. The 400-year repetition applies to Gregorian weekdays and leap days. Holidays are calculated for each year. For every missing day of a short month, 40,545 additional cases check whether a forward skip survives a change of anchor or rule. Temporal supplies the expected first of the next month and the following weekday.
 
 ## Finite model
 
@@ -20,11 +20,13 @@ Run `pnpm docs:build` followed by `pnpm test:browser` to test the built Playgrou
 
 `pnpm test:exhaustive` tries every valid selected day and every pair of replacement days, with both conflict preferences, in one 28-, 29-, 30- and 31-day month. The loan has twelve monthly installments starting in January with short months clamped backward. The test checks the exact originals, conflict count, issues and orphans. The 206,264 cases exhaust this domain. Other rules, calendars and sequences use generated or named tests.
 
-The same command runs `tests/merge-reference.exhaustive.ts`. Its expected ledger in `tests/merge-reference.ts` uses civil dates and the agreed installment prices, without importing PayRule. It compares both sequential edit orders (29,360 runs) and, after a JSON round trip, both device orders and conflict preferences (76,820 merges). It checks each original, payment date, due date, amount, receipt, note and cancellation, including the exact conflict paths and any orphaned edits. The two orders can put a payment in different months, so each order has its own expected dates.
+The same command runs `tests/merge-reference.exhaustive.ts`. Its expected ledger in `tests/merge-reference.ts` uses civil dates and the agreed installment prices, without importing PayRule. It compares both sequential edit orders (29,360 runs) and, after a JSON round trip, both device orders and conflict preferences (96,500 merges). It checks each original, payment date, due date, amount, receipt, note and cancellation, including the exact conflict paths and any orphaned edits. The two orders can put a payment in different months, so each order has its own expected dates.
 
 The 49,984 phase merges vary the rule boundary separately from the first installment, including pushes, pauses, empty rules, explicit anchors, prices and an unrelated conflict over a paid date. Another 10,400 merges check a price edited on a former boundary while the other device moves the pause or empty rule. A further 1,820 merges move both neighbours of a three-payment phase and check the resulting seven payments at three different prices. The 8,736 cancellation and deferral merges vary the end, the replacement date and the fields copied to it. These targeted cases use days 1–28.
 
-The remaining 5,880 merges split one counted loan at two different installments. The reference assigns each price to its share of the debt, then lays out weekly or monthly dates. Both the series rule and a schedule stored at the start must give the same ledger. `tests/merge-deferral-conflicts.test.ts` checks both representations when a deferral meets an earlier end, a cancellation or a receipt left by an old schedule.
+Another 5,880 merges split one counted loan at two different installments. The reference assigns each price to its share of the debt, then lays out weekly or monthly dates. Both the series rule and a schedule stored at the start must give the same ledger. `tests/merge-deferral-conflicts.test.ts` checks both representations when a deferral meets an earlier end, a cancellation or a receipt left by an old schedule.
+
+The remaining 19,680 merges combine a new payment day with a different end or an independent phase. They include a count that restarts in February with the same number of payments as in January. They cover January starts on the 1st, 15th, 28th, 30th and 31st in 2024 and 2026. The reference applies the agreed number of installments, two prices, the first receipt, a shift and two days of grace. It calculates every date from its own month, so a February clamp cannot change March. `tests/merge-ends.test.ts` also compares paid and outstanding totals after compaction and reload. It checks multiple phases, old receipts and fixed deadlines that require review.
 
 For the apps, `docs/src/replay-intent.test.ts` removes earlier story steps and reopens the shared link. Later form edits retain the controls they changed or made visible. A reused replacement date cannot take another debt's receipt or cancellation. `demo/tests/occurrence-actions.test.ts` tracks each debt through undo and reload. A bulk raise preserves a deferred debt's agreed price unless the user explicitly reprices the replacement itself. A restored original receives the raise in either edit order.
 
@@ -32,13 +34,13 @@ For the apps, `docs/src/replay-intent.test.ts` removes earlier story steps and r
 
 `pnpm test:tear` runs 500 sequences per model. Each step checks the resulting state. Use `pnpm test:tear --seeds 1..5` for a repeatable longer run or `pnpm exec tear test tests/sync.tear.ts --seed 42 --runs 500` for one model.
 
-| Model                         | What it checks                                                                                                                         |
-| ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `tests/edits.tear.ts`         | Changes to real originals, past payments, counts, pauses, anchors, exception adoption, ordered queries and navigation                  |
-| `tests/sync.tear.ts`          | Two devices change a schedule offline and then keep editing their merged payments. Both argument orders and preferences are exercised. |
-| `tests/exceptions.tear.ts`    | Leap-day edits, cancellations, moves, payment flags, overrides, deferrals, orphan collisions and compaction                            |
-| `demo/tests/wageso.tear.ts`   | Monthly income and expenses after a raise, an earlier first business day, individual edits, undo and reload                            |
-| `docs/src/playground.tear.ts` | A shift followed by a new rule or grace period, paid and amount edits, shared links, replay, undo, redo and branching                  |
+| Model                         | What it checks                                                                                                        |
+| ----------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `tests/edits.tear.ts`         | Changes to real originals, past payments, counts, pauses, anchors, exception adoption, ordered queries and navigation |
+| `tests/sync.tear.ts`          | Offline schedule, count and end edits, both merge orders and preferences, then further edits to the merged payments   |
+| `tests/exceptions.tear.ts`    | Leap-day edits, cancellations, moves, payment flags, overrides, deferrals, orphan collisions and compaction           |
+| `demo/tests/wageso.tear.ts`   | Monthly income and expenses after a raise, an earlier first business day, individual edits, undo and reload           |
+| `docs/src/playground.tear.ts` | A shift followed by a new rule or grace period, paid and amount edits, shared links, replay, undo, redo and branching |
 
 ## Nightly histories and failures
 
@@ -51,7 +53,7 @@ For the apps, `docs/src/replay-intent.test.ts` removes earlier story steps and r
 
 ## Mutation checks
 
-`pnpm test:mutation` runs each model against clean sources, then reintroduces six known faults in a temporary copy. Each fault must trigger its designated assertion or named runtime guard. A surviving fault, an unrelated failure or an outdated source match fails the check.
+`pnpm test:mutation` runs each model against clean sources, then reintroduces seven known faults in a temporary copy, including a schedule that ignores an edited loan end. Each fault must trigger its designated assertion or named runtime guard. A surviving fault, an unrelated failure or an outdated source match fails the check.
 
 `pnpm test:mutation:sweep` walks TypeScript syntax trees under `src/` and tries 16 mutations spread across modules. It changes comparisons, logical operators, booleans, negations and arithmetic with numeric literals. Loop controls are excluded. Use `--list` to count candidates, `--file src/invariants.ts --all` for one module or `--all` for the full set. Nightly runs advance by 128 candidates at a time.
 

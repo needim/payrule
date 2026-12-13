@@ -167,6 +167,7 @@ function distinct(values: Day[]) {
 export function referenceDates(
 	rule: Rule,
 	anchor: Day,
+	ruleStart: Day,
 	start: Day,
 	stop: Day,
 	calendar: ReferenceCalendar,
@@ -199,8 +200,7 @@ export function referenceDates(
 		if (day >= 1 && day <= first.daysInMonth) return [first.with({ day })];
 		if (rule.skip === "omit") return [];
 		if (day < 1) return [first];
-		if (rule.skip === "forward")
-			return month(first) < month(anchor) ? [] : [first.add({ months: 1 })];
+		if (rule.skip === "forward") return [first.add({ months: 1 })];
 		return [first.with({ day: first.daysInMonth })];
 	};
 	const inMonth = (first: Day) => {
@@ -213,6 +213,8 @@ export function referenceDates(
 		return list.filter((d) => allowedType(d) && ordinal(d, first));
 	};
 	const result: Day[] = [];
+	const includesPreviousMonth = (first: Day) =>
+		compare(first, ruleStart) > 0 || compare(first, anchor) > 0;
 	if (rule.freq === "daily") {
 		for (let d = start; compare(d, stop) <= 0; d = d.add({ days: 1 })) {
 			if (
@@ -231,6 +233,7 @@ export function referenceDates(
 			if (
 				matches(first) ||
 				(d.day === 1 &&
+					includesPreviousMonth(d) &&
 					rule.byMonthDay?.length &&
 					rule.skip === "forward" &&
 					matches(first.subtract({ months: 1 })))
@@ -260,7 +263,8 @@ export function referenceDates(
 		}
 	} else if (rule.freq === "monthly") {
 		let first = start.with({ day: 1 });
-		if (rule.skip === "forward") first = first.subtract({ months: 1 });
+		if (rule.skip === "forward" && includesPreviousMonth(first))
+			first = first.subtract({ months: 1 });
 		for (; compare(first, stop) <= 0; first = first.add({ months: 1 })) {
 			if ((month(first) - month(anchor)) % step === 0)
 				result.push(...selected(inMonth(first)));

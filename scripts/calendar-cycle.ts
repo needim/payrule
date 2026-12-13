@@ -1,6 +1,7 @@
 // A full Gregorian weekday/leap cycle. Use five-year windows to bound memory.
 // Holiday dates are computed for the actual year, including at window edges.
 import assert from "node:assert/strict";
+import { Temporal } from "temporal-polyfill";
 import { createEngine, type CalendarSpec, type Series } from "../src";
 import { referencePlan } from "../tests/reference-engine";
 
@@ -93,3 +94,61 @@ for (const [name, params] of Object.entries(cases)) {
 	console.log(name, count);
 }
 console.log("Gregorian cycle 2000–2399 verified,", total, "occurrences");
+
+// For every missing day, the payment can only be the next month's first.
+// Compute the following weekday on a calendar with no holidays, independently
+// of both the expander and the reference plan.
+const weekdays = createEngine();
+let checks = 0;
+for (let year = 2000; year < 2400; year++) {
+	for (const month of [2, 4, 6, 9, 11]) {
+		const first = Temporal.PlainDate.from({ year, month, day: 1 });
+		const next = first.add({ months: 1 });
+		const start = first.toString();
+		const from = first.with({ day: 10 }).toString();
+		const anchor = next.with({ day: 10 }).toString();
+		const until = next.toString();
+		const due = next
+			.add({ days: next.dayOfWeek > 5 ? 8 - next.dayOfWeek : 0 })
+			.toString();
+		for (let day = first.daysInMonth + 1; day <= 31; day++) {
+			const filter = {
+				byMonth: [month],
+				byMonthDay: [day],
+				skip: "forward",
+			} as const;
+			for (const freq of ["daily", "monthly", "yearly"] as const) {
+				const rule = { freq, ...filter };
+				for (const [change, active] of [
+					[{ from, start: anchor }, true],
+					[{ from: until, start: anchor }, true],
+					[{ from, start: anchor, rule }, true],
+					[{ from: until, start, rule }, true],
+					[{ from: until, rule }, freq === "yearly"],
+				] as const) {
+					const plan = weekdays.compile({
+						start,
+						rule,
+						until,
+						changes: [change],
+						payment: { roll: "following" },
+					});
+					const expected = active ? [until] : [];
+					const label = JSON.stringify({ start, rule, change });
+					assert.deepEqual([...plan.originals()], expected, label);
+					const rows = plan.between(due, due, { by: "dueDate" });
+					assert.deepEqual(
+						rows.map((o) => o.originalDate),
+						expected,
+						label,
+					);
+					const nextDue = plan.next(from)?.dueDate;
+					assert.equal(nextDue, active ? due : undefined, label);
+					checks++;
+				}
+			}
+		}
+	}
+}
+assert.equal(checks, 40_545);
+console.log("Forward skips across rule changes verified,", checks, "cases");

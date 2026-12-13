@@ -1,7 +1,8 @@
 /// <reference types="node" />
 import { isDeepStrictEqual } from "node:util";
-import { createEngine, type Series, type SeriesMerge } from "../src";
+import { createEngine, type Rule, type Series, type SeriesMerge } from "../src";
 import {
+	loanWithReceipt,
 	mergedPhases,
 	postponed,
 	splitLoan,
@@ -327,6 +328,141 @@ for (const count of [4, 6]) {
 	}
 }
 
+// One device changes the end, the other changes the day and price.
+// The first installment keeps its receipt even if its payment date shifts
+// out of January. Later installments get exactly the price for their phase.
+let limits = 0;
+function verifyLimits(first: string, target: number, shift: number) {
+	const loan = (rule: Rule, stored: boolean): Plan => ({
+		start: first,
+		...(stored ? {} : { rule }),
+		changes: [
+			...(stored ? [{ from: first, rule }] : []),
+			{ from: first, shift, patch: { amount: 970 } },
+		],
+		payment: { grace: 2 },
+		exceptions: [
+			{ date: first, patch: { amount: 711, paid: true, note: "receipt" } },
+		],
+	});
+	const verify = (
+		base: Plan,
+		phone: Plan,
+		selected: number,
+		expected: Payment[],
+	) => {
+		const laptop = engine.rescheduleFrom(
+			base,
+			monthlyDate(first, selected),
+			day(target),
+			{
+				patch: { amount: 1385 },
+			},
+		);
+		for (const { merged, order } of combinations(base, phone, laptop)) {
+			check(
+				merged.series,
+				100,
+				expected,
+				{ base, phone, selected, target, order },
+				merged,
+			);
+			limits++;
+		}
+	};
+	for (const selected of [1, 2]) {
+		const expected = (count: number) =>
+			loanWithReceipt(first, shift, [
+				{ from: 0, count: selected, amount: 970 },
+				{ from: selected, count: count - selected, day: target, amount: 1385 },
+			]);
+		for (const stored of [false, true]) {
+			// The installment that moves is the last one the phone retains.
+			for (const count of [null, 5]) {
+				const base = loan({ freq: "monthly", count }, stored);
+				const cut = engine.endBefore(base, monthlyDate(first, selected + 1));
+				verify(base, cut, selected, expected(selected + 1));
+			}
+			// A changed count or month-end date can be on the series itself,
+			// on a stored schedule or on a new replacement at the start.
+			for (const end of ["count", "until"]) {
+				const rule = (n: number): Rule => ({
+					freq: "monthly",
+					...(end === "count"
+						? { count: n }
+						: { until: monthlyDate(first, n - 1, 31) }),
+				});
+				const base = loan(rule(5), stored);
+				for (const n of [3, 7]) {
+					const rows = expected(n);
+					verify(base, loan(rule(n), stored), selected, rows);
+					if (!stored)
+						verify(
+							base,
+							engine.rescheduleFrom(base, first, rule(n)),
+							selected,
+							rows,
+						);
+				}
+			}
+		}
+	}
+	// Starting another five installments in February is a change of
+	// length even though the number on the January rule was also five.
+	for (const stored of [false, true]) {
+		const base = loan({ freq: "monthly", count: 5 }, stored);
+		for (const count of [3, 4, 5, 6]) {
+			const phone = engine.rescheduleFrom(base, monthlyDate(first, 1), {
+				...day(Number(first.slice(-2))),
+				count,
+			});
+			verify(
+				base,
+				phone,
+				2,
+				loanWithReceipt(first, shift, [
+					{ from: 0, count: 2, amount: 970 },
+					{ from: 2, count: count - 1, day: target, amount: 1385 },
+				]),
+			);
+		}
+	}
+	// Extending January's phase through March leaves the separate May
+	// schedule intact. Only June and July get the replacement terms.
+	const initial = loan(monthly, false);
+	const base: Plan = {
+		...initial,
+		changes: [
+			...(initial.changes ?? []),
+			{
+				from: monthlyDate(first, 4),
+				rule: { ...monthly, count: 3 },
+				patch: { amount: 1600 },
+			},
+		],
+	};
+	verify(
+		base,
+		{ ...base, rule: { ...monthly, count: 3 } },
+		5,
+		loanWithReceipt(first, shift, [
+			{ from: 0, count: 3, amount: 970 },
+			{ from: 4, count: 1, amount: 1600 },
+			{ from: 5, count: 2, day: target, amount: 1385 },
+		]),
+	);
+}
+for (const year of [2024, 2026])
+	for (const original of [1, 15, 28, 30, 31])
+		for (const target of [1, 5, 15, 28, 29, 30, 31])
+			if (original !== target)
+				for (const shift of [-3, 2])
+					verifyLimits(
+						monthlyDate(`${year}-01-01`, 0, original),
+						target,
+						shift,
+					);
+
 let extensions = 0;
 function verifyEnd(input: Postponement, end: "count" | "until") {
 	const { count, change, cancel, terms, carry, day: target, interval } = input;
@@ -402,11 +538,12 @@ if (
 	prices !== 10400 ||
 	chains !== 1820 ||
 	splits !== 5880 ||
+	limits !== 19680 ||
 	extensions !== 8736
 )
 	throw Error(
-		`Unexpected sample size: ${phases} phase merges, ${prices} price conflicts, ${chains} three-phase merges, ${splits} same-phase merges, ${extensions} cancellation and deferral merges`,
+		`Unexpected sample size: ${phases} phase merges, ${prices} price conflicts, ${chains} three-phase merges, ${splits} same-phase merges, ${limits} end and schedule merges, ${extensions} cancellation and deferral merges`,
 	);
 console.log(
-	`${phases} phase merges, ${prices} price conflicts, ${chains} three-phase merges, ${splits} same-phase merges and ${extensions} cancellation and deferral merges passed`,
+	`${phases} phase merges, ${prices} price conflicts, ${chains} three-phase merges, ${splits} same-phase merges, ${limits} end and schedule merges and ${extensions} cancellation and deferral merges passed`,
 );

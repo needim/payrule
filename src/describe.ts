@@ -48,9 +48,9 @@ export type RuleDays =
 	/**
 	 * Days of the month: "the 1st and the 15th". With `dayType` or `weekdays`, only when the
 	 * day is one ("the 13th when it is a Friday"). `positions` go with `weekdays`, one each,
-	 * 0 for any of that weekday: with 1, only when the day is the month's first of it ("the
-	 * 1st to the 7th when it is the first Monday"). `everyMonth` is set for a yearly rule that
-	 * names no months, whose days are those of every month.
+	 * 0 for any of that weekday. With `everyMonth`, a yearly rule names no months, so the
+	 * month days repeat in every month and weekday positions count within the whole year.
+	 * Otherwise, weekday positions count within the month.
 	 */
 	| {
 			type: "monthDays";
@@ -174,20 +174,24 @@ export function describeRule(
 	const interval = rule.interval ?? 1;
 	const dayType = rule.byDayType ?? null;
 
-	const weekdays = (rule.byWeekday ?? []).map((spec) => {
-		// A valid rule's weekdays are a position and a code.
-		const [, n, code] = /^([+-]?\d+)?(\w\w)$/.exec(spec) as RegExpExecArray;
-		return { day: code as WeekdayCode, nth: n ? Number(n) : 0 };
-	});
+	// Only distinct candidates take a position. Repeating January cannot
+	// supply a second month, and 01MO and 1MO are the same Monday.
+	const byWeekday = new Map<string, { day: WeekdayCode; nth: number }>();
+	for (const spec of rule.byWeekday ?? []) {
+		const day = spec.slice(-2) as WeekdayCode;
+		const nth = Number(spec.slice(0, -2));
+		byWeekday.set(`${nth}${day}`, { day, nth });
+	}
+	const weekdays = [...byWeekday.values()];
 	const codes = weekdays.map((w) => w.day);
-	const monthDays = rule.byMonthDay ?? [];
-	const positions = rule.bySetPos ?? [];
+	const monthDays = [...new Set(rule.byMonthDay)];
+	const positions = [...new Set(rule.bySetPos)];
 	const yearly = freq === "yearly";
 	const picksDays = Boolean(dayType || weekdays.length || monthDays.length);
 	// The months a rule names. A yearly rule that picks its own days runs through the whole
 	// year; one that doesn't takes its month, like its day, from the start.
 	const months = rule.byMonth?.length
-		? rule.byMonth
+		? [...new Set(rule.byMonth)]
 		: yearly && !picksDays && startMonth !== null
 			? [startMonth]
 			: [];
@@ -210,8 +214,9 @@ export function describeRule(
 			? [startDay]
 			: [];
 
-	// A yearly rule that names no months has its days of the month in every one.
-	const everyMonth = yearly && !months.length;
+	// Without named months, a yearly rule tests every month's days against
+	// weekdays counted within the year. setPosScope affects only bySetPos.
+	const wholeYear = yearly && !months.length;
 
 	// A kind of day, weekdays, days of the month, or the start's own.
 	let days: RuleDays | null = null;
@@ -227,7 +232,7 @@ export function describeRule(
 		days = {
 			type: "weekdays",
 			weekdays,
-			ofYear: yearly && !months.length,
+			ofYear: wholeYear,
 			dayType,
 		};
 	} else if (dayType) {
@@ -253,7 +258,7 @@ export function describeRule(
 				dayType,
 				weekdays: codes,
 				positions: weekdays.map((w) => w.nth),
-				everyMonth,
+				everyMonth: wholeYear,
 			};
 		else days = { type: "every", dayType, weekdays: codes };
 	} else if (weekdays.length && monthDays.length) {
@@ -263,7 +268,7 @@ export function describeRule(
 			dayType,
 			weekdays: codes,
 			positions: weekdays.map((w) => w.nth),
-			everyMonth,
+			everyMonth: wholeYear,
 		};
 	} else if (weekdays.length) {
 		days =
@@ -283,7 +288,7 @@ export function describeRule(
 					{
 						type: "weekdays",
 						weekdays,
-						ofYear: yearly && !months.length,
+						ofYear: wholeYear,
 						dayType: null,
 					};
 	} else if (dayNumbers.length) {
@@ -293,7 +298,7 @@ export function describeRule(
 			dayType,
 			weekdays: codes,
 			positions: [],
-			everyMonth,
+			everyMonth: wholeYear,
 		};
 	} else if (start && freq === "weekly") {
 		const day = WEEKDAY_CODES[

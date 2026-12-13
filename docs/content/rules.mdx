@@ -33,7 +33,7 @@ export const meta = {
 
 A rule's `count` and `until` end that rule; a series also has an `until` of its own, which ends the whole series whatever rule is in effect, and is what "cancel this and following" sets. When a [change](/editing#changes-this-and-following) sets a new `rule`, its `count` starts again there.
 
-`start` anchors the rule: it gives the phase of `interval` and the default day, weekday and month. The rule gives no date before it (a negative `shift` or a `moveTo` can still put an occurrence earlier), and `start` itself is not an occurrence unless the rule produces it.
+The series' `start` is the earliest possible original date. It becomes an occurrence only if the rule selects it. It also anchors the first rule, setting the phase of `interval` and the default day, weekday and month. A change takes effect on `from`, even if its `start` sets the anchor to a different date. A negative `shift` or a `moveTo` can put a payment before the series starts.
 
 ## Month ends
 
@@ -42,6 +42,10 @@ A rule's `count` and `until` end that rule; a series also has an `until` of its 
 - `"backward"`, the default: the last day of the month (Jan 31 → Feb 28 → Mar 31). This is what people mean by rent due "at the end of the month".
 - `"forward"`: the first day of the next month (Jan 31 → Mar 1).
 - `"omit"`: no occurrence that month, as in RRULE.
+
+Suppose a monthly rule for the 31st starts in January with `skip: "forward"`. Changing just the anchor in February to 10 March keeps February's payment on 1 March. A new monthly rule starting on 1 March carries over February's payment only if you set its anchor to February or earlier. This lets you restart the count on 1 March and keep that payment. The same boundary applies to daily rules that filter by day of the month.
+
+Yearly rules select days from the whole year before dropping dates outside the schedule. For example, a yearly rule for 29 February with `skip: "forward"` can give 1 March 2026 even when the rule starts on that day.
 
 Pick a value and the dates follow:
 
@@ -161,7 +165,7 @@ The parts, `RuleParts`, and what each one asks a locale to say:
 | `type` | Holds | In English |
 | --- | --- | --- |
 | `"nth"` | `positions` among a kind of day (`dayType`, `weekdays`, maybe only `monthDays`), counted within `of` | "the last business day", "the first of the Mondays and Tuesdays of the year" |
-| `"monthDays"` | days of the month, filtered by `dayType` or `weekdays`. Each weekday has a matching `positions` entry, zero for any occurrence of that weekday. `everyMonth` marks a yearly rule without named months | "the 1st and the 15th", "the 13th when it is a Friday" |
+| `"monthDays"` | days of the month, filtered by `dayType` or `weekdays`. Each weekday has a matching `positions` entry, zero for any occurrence of that weekday. With `everyMonth`, the rule checks each month but counts weekday positions within the year. Otherwise it counts them within the month. | "the 1st and the 15th", "the 13th when it is a Friday" |
 | `"every"` | every day of a `dayType`, maybe only on `weekdays` | "every business day" |
 | `"weekdays"` | weekdays, each with its position (`nth`, 0 for every one); `ofYear` when positions count within the year | "Monday and Thursday", "the first Monday and the last Friday" |
 
@@ -187,11 +191,11 @@ function days(d: RuleDays): string {
   if (d.type === "monthDays") {
     const weekdays = d.weekdays.map((w, i) => {
       const position = d.positions[i];
-      return position ? `${nth(position)} ${w}` : w;
+      return position ? `${nth(position)} ${w}${d.everyMonth ? " of year" : ""}` : w;
     });
     const condition = [d.dayType, weekdays.join("/")].filter(Boolean).join(" & ");
     const when = condition ? ` if ${condition}` : "";
-    return `day ${d.monthDays.map(nth).join(",")}${when}${d.everyMonth ? " of every month" : ""}`;
+    return `day ${d.monthDays.map(nth).join(",")}${d.everyMonth ? " of every month" : ""}${when}`;
   }
   if (d.type === "every") return `every ${kind(d)}`;
   return d.weekdays
@@ -216,6 +220,9 @@ describeRule({ freq: "monthly", byDayType: "businessDay", bySetPos: [-1] }, { lo
 
 describeRule({ freq: "monthly" }, { start: "2026-01-31", locale: terse });
 // => "1× monthly · day #31 · else lastDay"
+
+describeRule({ freq: "yearly", byMonthDay: [1], byWeekday: ["1MO"] }, { locale: terse });
+// => "1× yearly · day #1 of every month if #1 MO of year"
 
 describeRule({ freq: "weekly", interval: 2, byWeekday: ["MO", "TH"], count: 10 }, { locale: terse });
 // => "2× weekly · MO,TH · ×10"
