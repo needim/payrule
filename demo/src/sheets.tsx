@@ -16,6 +16,7 @@ import {
 	ArrowUpRight,
 	Ban,
 	CalendarClock,
+	CalendarPlus,
 	Download,
 	PencilLine,
 	RotateCcw,
@@ -23,8 +24,10 @@ import {
 	Sparkles,
 	Trash2,
 } from "lucide-react";
+import { PayruleError } from "payrule";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { useApp } from "./App.tsx";
+import { yearAheadEnd } from "./dates.ts";
 import {
 	type Lang,
 	REPEAT_LABELS,
@@ -34,23 +37,33 @@ import {
 import {
 	around,
 	calendarFile,
+	canDefer,
+	canResetOccurrence,
+	cancelledReceipts,
 	cancelOccurrence,
 	changeAmount,
 	createEntry,
+	daysUntil,
+	deferPayment,
+	deferredTo,
+	REMIND_BEFORE,
 	type Draft,
 	draftOf,
 	type Entry,
 	installment,
 	provisional,
 	type Kind,
-	makeEngine,
 	markPaid,
 	moveOccurrence,
-	nextOriginal,
+	isLocked,
+	nextPayment,
 	PEOPLE,
 	planRule,
 	previewDates,
-	previewUpdate,
+	previewDefer,
+	previewEdit,
+	PriceConflict,
+	type ReminderSetting,
 	REPEATS,
 	type Repeat,
 	resetOccurrence,
@@ -61,10 +74,8 @@ import {
 	rowOf,
 	scheduleOf,
 	type Scope,
-	untouched,
 	updateEntry,
 } from "./model.ts";
-import { seedEntries } from "./seed.ts";
 import {
 	ActionRow,
 	AmountInput,
@@ -85,6 +96,18 @@ const avatar = (person: string) =>
 	`${import.meta.env.BASE_URL}avatars/${person.toLowerCase()}.svg`;
 
 const sign = (kind: Kind) => (kind === "income" ? "+" : "−");
+
+type Strings = ReturnType<typeof useApp>["f"]["t"];
+
+/** "day", "days", "business days": what a count of the unit is called. */
+const unitWord = (t: Strings, unit: ReminderSetting["unit"], n: number) =>
+	unit === "businessDays"
+		? n === 1
+			? t.businessDay
+			: t.businessDays
+		: n === 1
+			? t.day
+			: t.days;
 
 /** A row that only states something: its label and the value. */
 function Fact({ label, children }: { label: string; children: ReactNode }) {
@@ -235,7 +258,7 @@ export function OccurrenceSheet({
 	);
 }
 
-type Step = "amount" | "move" | "cancel";
+type Step = "amount" | "move" | "defer" | "cancel";
 
 /** One thing done to a payment, in a sheet over the payment's own. */
 function StepSheet({
@@ -255,6 +278,7 @@ function StepSheet({
 	const titles: Record<Step, string> = {
 		amount: f.t.changeAmount,
 		move: f.t.moveDate,
+		defer: f.t.defer,
 		cancel: f.t.cancel,
 	};
 	return (
@@ -286,7 +310,7 @@ function StepBody({
 	step: Step;
 	onDone: () => void;
 }) {
-	const { engine, f, apply } = useApp();
+	const { engine, today, f, apply } = useApp();
 	const { t } = f;
 	const { entry, occurrence } = row;
 	const date = occurrence.originalDate;
@@ -294,24 +318,51 @@ function StepBody({
 	const [amount, setAmount] = useState(row.amount);
 	const [moveTo, setMoveTo] = useState(occurrence.date);
 	const [scope, setScope] = useState<Scope>("one");
+	const summaryId = useId();
 
-	if (step === "amount")
+	// A later original may already have been paid in an earlier month. Check
+	// the exact result before offering Save, including on the cancellation sheet.
+	let edited: Entry | undefined;
+	let warning: ReactNode;
+	try {
+		if (
+			step === "amount" &&
+			amount > 0 &&
+			(scope !== "one" || amount !== row.amount)
+		)
+			edited = changeAmount(engine, entry, date, amount, scope, today);
+		if (edited === entry) edited = undefined;
+		if (step === "cancel")
+			edited = cancelOccurrence(engine, entry, date, scope, today);
+	} catch (error) {
+		if (!(error instanceof PayruleError) || scope !== "following") throw error;
+		warning = (
+			<p role="alert" className="mw-error">
+				{t.pastConflict}
+			</p>
+		);
+	}
+
+	if (step === "amount") {
 		return (
 			<>
 				<AmountInput
 					label={t.newAmount}
+					error={t.wholeAmount}
 					value={amount}
 					onChange={setAmount}
 					locale={f.locale}
 					sign={sign(entry.kind)}
 				/>
 				{recurring && <ScopeChoice value={scope} onChange={setScope} />}
+				{warning}
 				<Button
 					className="mw-primary"
 					data-variant="solid"
-					disabled={!(amount > 0)}
+					disabled={!edited}
 					onClick={() => {
-						apply(changeAmount(engine, entry, date, amount, scope), t.saved);
+						if (!edited) return;
+						apply(edited, t.saved);
 						onDone();
 					}}
 				>
@@ -319,15 +370,25 @@ function StepBody({
 				</Button>
 			</>
 		);
+	}
 
 	if (step === "move")
 		return (
-			<>
+			<form
+				className="mw-form"
+				onSubmit={(event) => {
+					event.preventDefault();
+					if (moveTo === occurrence.date) return;
+					apply(moveOccurrence(engine, entry, date, moveTo), t.saved);
+					onDone();
+				}}
+			>
 				<Group>
 					<Fact label={t.ruleDate}>{f.fullDay(occurrence.originalDate)}</Fact>
 					<Line label={t.newDate}>
 						<DateInput
 							label={t.newDate}
+							error={t.invalidDate}
 							value={moveTo}
 							onChange={setMoveTo}
 							locale={f.locale}
@@ -337,16 +398,57 @@ function StepBody({
 				<Button
 					className="mw-primary"
 					data-variant="solid"
-					onClick={() => {
-						apply(moveOccurrence(engine, entry, date, moveTo), t.saved);
-						onDone();
-					}}
+					type="submit"
+					disabled={moveTo === occurrence.date}
 				>
 					{t.save}
 				</Button>
-			</>
+			</form>
 		);
 
+	if (step === "defer") {
+		const added = previewDefer(engine, entry, date, today);
+		return (
+			<>
+				<Group>
+					<Fact label={t.amount}>
+						{sign(entry.kind)}
+						{f.money(row.amount)}
+					</Fact>
+					<Fact label={t.dueDate}>{f.fullDay(occurrence.dueDate)}</Fact>
+					{added && (
+						<Fact label={t.deferAdded}>
+							{f.fullDay(added.occurrence.dueDate)}
+						</Fact>
+					)}
+				</Group>
+				<p className="mw-sheet-note">{t.deferText}</p>
+				<Button
+					className="mw-primary"
+					data-variant="solid"
+					disabled={!added}
+					onClick={() => {
+						if (!added) return;
+						apply(deferPayment(engine, entry, date, today), t.deferred);
+						onDone();
+					}}
+				>
+					{t.confirmDefer}
+				</Button>
+			</>
+		);
+	}
+
+	const summary =
+		scope === "one"
+			? t.cancelOne
+			: engine.compile(entry.series).ordinal(date) === 1
+				? t.cancelAllDates
+				: t.cancelFollowing;
+	const lost = edited && cancelledReceipts(engine, entry, edited);
+	const receipts = lost?.count
+		? t.cancelPaid(lost.count, f.money(lost.amount))
+		: "";
 	return (
 		<>
 			<Group>
@@ -357,14 +459,23 @@ function StepBody({
 				<Fact label={t.dueDate}>{f.fullDay(occurrence.dueDate)}</Fact>
 			</Group>
 			{recurring && <ScopeChoice value={scope} onChange={setScope} />}
-			<p className="mw-sheet-note">
-				{scope === "one" ? t.cancelOne : t.cancelFollowing}
-			</p>
+			<div id={summaryId} aria-live="polite">
+				{warning ?? <p className="mw-sheet-note">{summary}</p>}
+				{receipts && (
+					<p className="mw-note" data-mark="moved">
+						{receipts}
+					</p>
+				)}
+			</div>
 			<Button
 				className="mw-primary"
 				data-danger
+				aria-describedby={summaryId}
+				data-agent-confirm={receipts ? `${summary} ${receipts}` : summary}
+				disabled={!edited}
 				onClick={() => {
-					apply(cancelOccurrence(engine, entry, date, scope), t.cancelled);
+					if (!edited) return;
+					apply(edited, t.cancelled);
 					onDone();
 				}}
 			>
@@ -389,15 +500,25 @@ function OccurrenceView({
 	const figure = useRef<HTMLParagraphElement>(null);
 	const away = useScrolledPast(figure, ".mw-sheet-body");
 	useEffect(() => onAway(away), [away, onAway]);
-	const { engine, f, apply } = useApp();
+	const { engine, today, f, state, apply } = useApp();
 	const { t } = f;
 	const { entry, occurrence } = row;
 	const date = occurrence.originalDate;
 	const schedule = scheduleOf(entry, date);
+	// Counted the way reminders count, so the two agree.
+	const unit = state.reminder?.unit ?? "businessDays";
+	const left =
+		row.status === "upcoming"
+			? daysUntil(engine, today, occurrence.dueDate, unit)
+			: null;
+	// Put off to the end: restoring it alone would leave the plan a payment longer.
+	const replacement = deferredTo(engine, entry, date);
+	const movedTo =
+		replacement && rowOf(engine, entry, replacement, today)?.occurrence.dueDate;
 	const recurring = entry.plan.repeat !== "once";
 	const cancelled = row.status === "cancelled";
 	const paid = row.status === "paid";
-	const hasEdits = entry.series.exceptions?.some((e) => e.date === date);
+	const hasEdits = canResetOccurrence(engine, entry, date);
 	const KindIcon = entry.kind === "income" ? ArrowDownLeft : ArrowUpRight;
 
 	return (
@@ -438,10 +559,21 @@ function OccurrenceView({
 
 			<Group
 				note={
-					!cancelled && provisional(engine, entry, date) ? t.provisional : null
+					replacement !== null
+						? t.deferredNote
+						: !cancelled && provisional(engine, entry, date)
+							? t.provisional
+							: null
 				}
 			>
 				<Fact label={t.dueDate}>{f.fullDay(occurrence.dueDate)}</Fact>
+				{left !== null && (
+					<Fact label={t.dueIn}>
+						<span className="mw-mono">{left.count}</span>{" "}
+						{unitWord(t, left.unit, left.count)}
+					</Fact>
+				)}
+				{movedTo && <Fact label={t.replacementDue}>{f.fullDay(movedTo)}</Fact>}
 				{occurrence.date !== occurrence.dueDate && (
 					<Fact label={t.date}>{f.fullDay(occurrence.date)}</Fact>
 				)}
@@ -455,6 +587,7 @@ function OccurrenceView({
 			<Button
 				className="mw-primary"
 				{...(!paid && { "data-variant": "solid" })}
+				disabled={replacement !== null}
 				onClick={() =>
 					cancelled
 						? apply(restoreOccurrence(engine, entry, date), t.restored)
@@ -482,12 +615,17 @@ function OccurrenceView({
 				>
 					{t.moveDate}
 				</ActionRow>
+				{canDefer(engine, row, today) && (
+					<ActionRow icon={CalendarPlus} onPress={() => onStep("defer")}>
+						{t.defer}
+					</ActionRow>
+				)}
 				<ActionRow icon={SlidersHorizontal} onPress={onEdit}>
 					{t.editEntry}
 				</ActionRow>
 				<ActionRow
 					icon={RotateCcw}
-					disabled={!hasEdits}
+					disabled={!hasEdits || replacement !== null}
 					onPress={() =>
 						apply(resetOccurrence(engine, entry, date), t.restored)
 					}
@@ -534,6 +672,7 @@ export function EntrySheet({
 	wasOpen.current = open;
 	if (open) last.current = { key: entry?.id ?? "new", entry };
 	const formId = useId();
+	const [countValid, setCountValid] = useState(true);
 	const shown = last.current.entry;
 	return (
 		<Sheet
@@ -551,6 +690,7 @@ export function EntrySheet({
 					data-variant="solid"
 					type="submit"
 					form={formId}
+					disabled={!countValid}
 				>
 					{shown ? f.t.save : f.t.add}
 				</Button>
@@ -559,6 +699,8 @@ export function EntrySheet({
 			<EntryForm
 				key={`${last.current.key}:${opens.current}`}
 				formId={formId}
+				countValid={countValid}
+				onCountValidityChange={setCountValid}
 				entry={shown}
 				onClose={onClose}
 			/>
@@ -568,14 +710,18 @@ export function EntrySheet({
 
 function EntryForm({
 	formId,
+	countValid,
+	onCountValidityChange,
 	entry,
 	onClose,
 }: {
 	formId: string;
+	countValid: boolean;
+	onCountValidityChange: (valid: boolean) => void;
 	entry: Entry | undefined;
 	onClose: () => void;
 }) {
-	const { engine, today, f, apply, dispatch, notify } = useApp();
+	const { engine, today, f, apply, dispatch, person, newEntryDate } = useApp();
 	const { t, lang } = f;
 	const [draft, setDraft] = useState<Draft>(() =>
 		entry
@@ -584,21 +730,31 @@ function EntryForm({
 					name: "",
 					kind: "expense",
 					amount: 0,
-					person: PEOPLE[0],
-					start: today,
+					person: person === "all" ? PEOPLE[0] : person,
+					start: newEntryDate,
 					plan: { repeat: "monthly", roll: "none", count: null },
 				},
 	);
 	const [tried, setTried] = useState(false);
+	const [confirmHistory, setConfirmHistory] = useState(false);
 	const set = (part: Partial<Draft>) => setDraft((d) => ({ ...d, ...part }));
 	const setPlan = (part: Partial<Draft["plan"]>) =>
 		setDraft((d) => ({ ...d, plan: { ...d.plan, ...part } }));
 
 	// A series with history keeps its past: the form then edits from the next payment on.
-	const locked = entry !== undefined && !untouched(entry);
+	const locked = entry !== undefined && isLocked(engine, entry, today);
+	const historyWarning =
+		entry && (locked || entry.series.start < today)
+			? [
+					entry.kind !== draft.kind && t.kindHistory,
+					entry.person !== draft.person &&
+						t.personHistory(entry.person, draft.person),
+				]
+					.filter(Boolean)
+					.join(" ")
+			: "";
 	const once = draft.plan.repeat === "once";
-	const next = locked && entry ? nextOriginal(engine, entry, today) : null;
-	const ended = locked && !once && next === null;
+	const ended = locked && !once && nextPayment(engine, entry, today) === null;
 	const repeats: readonly Repeat[] = !locked
 		? REPEATS
 		: once
@@ -607,13 +763,38 @@ function EntryForm({
 
 	const errors = {
 		name: draft.name.trim() ? undefined : t.required,
-		amount: draft.amount > 0 ? undefined : t.positive,
+		amount: draft.amount <= 0 && !ended,
 	};
-	const valid = !errors.name && !errors.amount;
+	const valid = countValid && !errors.name && !errors.amount;
+	const conflictMessage = useRef<HTMLParagraphElement>(null);
+	let change = null;
+	let first = null;
+	let conflict: string | undefined;
+	if (locked && entry && !once && !ended && valid) {
+		try {
+			({ change, first } = previewEdit(engine, entry, draft, today));
+		} catch (error) {
+			if (!(error instanceof PayruleError)) throw error;
+			conflict =
+				error instanceof PriceConflict
+					? error.reason === "paid"
+						? t.paidConflict
+						: t.priceConflict
+					: t.scheduleConflict;
+		}
+	}
 
-	const submit = () => {
+	const submit = (confirmed = false) => {
 		setTried(true);
 		if (!valid) return;
+		if (conflict) {
+			conflictMessage.current?.focus();
+			return;
+		}
+		if (historyWarning && !confirmed) {
+			setConfirmHistory(true);
+			return;
+		}
 		const clean = { ...draft, name: draft.name.trim() };
 		apply(
 			entry
@@ -627,17 +808,11 @@ function EntryForm({
 		onClose();
 	};
 
-	const change =
-		locked && entry && !once && !ended && valid
-			? previewUpdate(engine, entry, draft, today)
-			: null;
-
 	return (
 		<>
 			<form
 				id={formId}
 				className="mw-form"
-				noValidate
 				onSubmit={(event) => {
 					event.preventDefault();
 					submit();
@@ -653,20 +828,22 @@ function EntryForm({
 					]}
 				/>
 
+				{historyWarning && (
+					<p className="mw-note" data-mark="moved">
+						{historyWarning}
+					</p>
+				)}
 				{!ended && (
 					<div>
 						<AmountInput
 							label={t.amount}
+							error={t.wholeAmount}
+							required={tried}
 							value={draft.amount}
 							onChange={(amount) => set({ amount })}
 							locale={f.locale}
 							sign={sign(draft.kind)}
 						/>
-						{tried && errors.amount && (
-							<p className="mw-error" role="alert">
-								{errors.amount}
-							</p>
-						)}
 					</div>
 				)}
 
@@ -710,17 +887,16 @@ function EntryForm({
 						<Group
 							title={t.schedule}
 							note={
-								locked && !once && next
-									? `${t.fromNext} (${f.day(next)}).`
-									: !locked && !once
-										? `${t.count}: 0 = ${t.countNone.toLowerCase()}.`
-										: undefined
+								!locked && !once
+									? `${t.count}: 0 = ${t.countNone.toLowerCase()}.`
+									: undefined
 							}
 						>
 							{(!locked || once) && (
 								<Line label={once ? t.date : t.startDate}>
 									<DateInput
 										label={once ? t.date : t.startDate}
+										error={t.invalidDate}
 										value={draft.start}
 										onChange={(start) => set({ start })}
 										locale={f.locale}
@@ -757,6 +933,8 @@ function EntryForm({
 								<Line label={t.count}>
 									<CountInput
 										value={draft.plan.count ?? 0}
+										error={t.wholeCount}
+										onValidityChange={onCountValidityChange}
 										onChange={(count) => setPlan({ count: count || null })}
 										less={t.fewer}
 										more={t.more}
@@ -765,72 +943,139 @@ function EntryForm({
 							)}
 						</Group>
 
-						<Group title={change ? t.preview : t.nextDates}>
-							{change ? (
-								<p className="mw-preview-text">
-									{change.changed + change.added + change.removed === 0
-										? t.noChange
-										: [
-												change.changed && `${change.changed} ${t.willChange}`,
-												change.added && `${change.added} ${t.willAdd}`,
-												change.removed && `${change.removed} ${t.willRemove}`,
-											]
-												.filter(Boolean)
-												.join(", ")}
-								</p>
-							) : (
-								<>
-									<p className="mw-preview-text">
-										<Sparkles size={15} aria-hidden="true" />
-										{f.sentence(planRule(draft.plan), draft.start)}
-									</p>
-									{previewDates(engine, draft, 3).map((o) => (
-										<Fact key={o.originalDate} label={f.fullDay(o.date)}>
-											{o.dueDate !== o.date && (
-												<span className="mw-chip" data-mark="moved">
-													{t.dueDate.toLowerCase()} {f.day(o.dueDate)}
+						{countValid && (
+							<Group
+								title={
+									locked && !once
+										? t.previewThrough(f.day(yearAheadEnd(today), true))
+										: t.nextDates
+								}
+							>
+								{first && (
+									<>
+										<Fact label={t.firstDue}>
+											{f.fullDay(first.dueDate)}
+											{first.dueDate < today && !first.patch?.paid && (
+												<span className="mw-chip" data-mark="overdue">
+													{STATUS_LABELS[lang].overdue}
 												</span>
 											)}
 										</Fact>
-									))}
-								</>
-							)}
-						</Group>
+										<Fact label={t.firstAmount}>
+											{f.money(
+												first.patch?.amount ?? entry?.amount ?? draft.amount,
+											)}
+										</Fact>
+									</>
+								)}
+								{conflict ? (
+									<p
+										ref={conflictMessage}
+										className="mw-preview-text mw-error"
+										role="alert"
+										tabIndex={-1}
+									>
+										{conflict}
+									</p>
+								) : change ? (
+									<p className="mw-preview-text">
+										{change.changed + change.added + change.removed === 0
+											? t.noChange
+											: [
+													change.changed && t.willChange(change.changed),
+													change.added && `${change.added} ${t.willAdd}`,
+													change.removed && `${change.removed} ${t.willRemove}`,
+												]
+													.filter(Boolean)
+													.join(", ")}
+									</p>
+								) : locked && !once ? null : (
+									<>
+										<p className="mw-preview-text">
+											<Sparkles size={15} aria-hidden="true" />
+											{f.sentence(planRule(draft.plan), draft.start)}
+										</p>
+										{previewDates(engine, draft, 3).map((o) => (
+											<Fact key={o.originalDate} label={f.fullDay(o.date)}>
+												{o.dueDate !== o.date && (
+													<span className="mw-chip" data-mark="moved">
+														{t.dueDate.toLowerCase()} {f.day(o.dueDate)}
+													</span>
+												)}
+											</Fact>
+										))}
+									</>
+								)}
+							</Group>
+						)}
 					</>
 				)}
 			</form>
 
-			{/* Outside the form: the confirmation dialog holds buttons of its own. */}
 			{entry && (
 				<Group>
+					<AlertDialog open={confirmHistory} onOpenChange={setConfirmHistory}>
+						<Confirmation
+							title={t.historyTitle}
+							text={historyWarning}
+							confirm={t.historyConfirm}
+							onConfirm={() => submit(true)}
+						/>
+					</AlertDialog>
 					<AlertDialog>
 						<AlertDialogTrigger className="mw-action" data-danger>
 							<Trash2 size={18} aria-hidden="true" />
 							<span>{t.delete}</span>
 						</AlertDialogTrigger>
-						<AlertDialogBackdrop />
-						<AlertDialogContent>
-							<AlertDialogTitle>{t.deleteTitle}</AlertDialogTitle>
-							<AlertDialogDescription>{t.deleteText}</AlertDialogDescription>
-							<div className="mw-dialog-actions">
-								<AlertDialogClose>{t.keep}</AlertDialogClose>
-								<AlertDialogClose
-									value="confirm"
-									data-danger
-									data-agent-confirm={t.deleteText}
-									action={() => {
-										dispatch({ type: "remove", id: entry.id });
-										notify(t.deleted);
-										onClose();
-									}}
-								>
-									{t.deleteConfirm}
-								</AlertDialogClose>
-							</div>
-						</AlertDialogContent>
+						<Confirmation
+							title={t.deleteTitle}
+							text={t.deleteText}
+							confirm={t.deleteConfirm}
+							danger
+							onConfirm={() => {
+								dispatch({ type: "remove", id: entry.id }, t.deleted);
+								onClose();
+							}}
+						/>
 					</AlertDialog>
 				</Group>
 			)}
+		</>
+	);
+}
+
+function Confirmation({
+	title,
+	text,
+	confirm,
+	danger,
+	onConfirm,
+}: {
+	title: string;
+	text: string;
+	confirm: string;
+	danger?: boolean;
+	onConfirm: () => void;
+}) {
+	const { f } = useApp();
+	return (
+		<>
+			<AlertDialogBackdrop />
+			<AlertDialogContent>
+				<AlertDialogTitle>{title}</AlertDialogTitle>
+				<AlertDialogDescription>{text}</AlertDialogDescription>
+				<div className="mw-dialog-actions">
+					<AlertDialogClose>{f.t.dismiss}</AlertDialogClose>
+					<AlertDialogClose
+						value="confirm"
+						data-danger={danger || undefined}
+						data-agent-confirm={`${title} ${text}`}
+						action={onConfirm}
+					>
+						{confirm}
+					</AlertDialogClose>
+				</div>
+			</AlertDialogContent>
 		</>
 	);
 }
@@ -854,8 +1099,22 @@ export function SettingsSheet({
 	onClose: () => void;
 	request?: number;
 }) {
-	const { engine, today, f, state, dispatch, notify } = useApp();
+	const { engine, today, f, state, dispatch } = useApp();
 	const { t } = f;
+	const reminder = state.reminder;
+	const unit = reminder?.unit ?? "businessDays";
+	const beforeLabel = (n: number) =>
+		n === 0
+			? t.remindOnDay
+			: `${n} ${
+					unit === "businessDays"
+						? n === 1
+							? t.businessDayBefore
+							: t.businessDaysBefore
+						: n === 1
+							? t.dayBefore
+							: t.daysBefore
+				}`;
 
 	const exportIcs = () =>
 		download(
@@ -885,7 +1144,17 @@ export function SettingsSheet({
 				</Line>
 			</Group>
 
-			<Group note={t.holidaysHint}>
+			<Group
+				note={
+					state.calendarConflict === "change" ? (
+						<span className="mw-error" role="alert">
+							{t.calendarConflict}
+						</span>
+					) : (
+						t.holidaysHint
+					)
+				}
+			>
 				<Line label={t.holidays}>
 					<Switch
 						checked={state.holidays}
@@ -896,6 +1165,46 @@ export function SettingsSheet({
 				</Line>
 			</Group>
 
+			<Group title={t.reminders} note={t.remindersHint}>
+				<Line label={t.remindMe}>
+					<Choice
+						value={reminder ? String(reminder.before) : "off"}
+						onChange={(value) =>
+							dispatch({
+								type: "reminder",
+								reminder:
+									value === "off" ? null : { before: Number(value), unit },
+							})
+						}
+						options={[
+							{ value: "off", label: t.remindOff },
+							...REMIND_BEFORE.map((n) => ({
+								value: String(n),
+								label: beforeLabel(n),
+							})),
+						]}
+					/>
+				</Line>
+				{reminder && reminder.before > 0 && (
+					<Line label={t.countIn}>
+						<Segmented<ReminderSetting["unit"]>
+							label={t.countIn}
+							value={reminder.unit}
+							onChange={(next) =>
+								dispatch({
+									type: "reminder",
+									reminder: { ...reminder, unit: next },
+								})
+							}
+							options={[
+								{ value: "businessDays", label: t.unitBusinessDays },
+								{ value: "days", label: t.unitDays },
+							]}
+						/>
+					</Line>
+				)}
+			</Group>
+
 			<Group note={t.exportHint}>
 				<ActionRow icon={Download} onPress={exportIcs}>
 					{t.exportIcs}
@@ -903,44 +1212,37 @@ export function SettingsSheet({
 			</Group>
 
 			<Group note={t.storedHere}>
-				<ActionRow
-					icon={RotateCcw}
-					onPress={() => {
-						dispatch({
-							type: "replace",
-							entries: seedEntries(makeEngine(true), today, state.lang),
-						});
-						notify(t.loaded);
-						onClose();
-					}}
-				>
-					{t.resetSample}
-				</ActionRow>
+				<AlertDialog>
+					<AlertDialogTrigger className="mw-action">
+						<RotateCcw size={18} aria-hidden="true" />
+						<span>{t.resetSample}</span>
+					</AlertDialogTrigger>
+					<Confirmation
+						title={t.samplePrompt}
+						text={t.sampleReplace}
+						confirm={t.sampleConfirm}
+						danger
+						onConfirm={() => {
+							dispatch({ type: "sample", today }, t.loaded);
+							onClose();
+						}}
+					/>
+				</AlertDialog>
 				<AlertDialog>
 					<AlertDialogTrigger className="mw-action" data-danger>
 						<Trash2 size={18} aria-hidden="true" />
 						<span>{t.clearAll}</span>
 					</AlertDialogTrigger>
-					<AlertDialogBackdrop />
-					<AlertDialogContent>
-						<AlertDialogTitle>{t.clearTitle}</AlertDialogTitle>
-						<AlertDialogDescription>{t.storedHere}</AlertDialogDescription>
-						<div className="mw-dialog-actions">
-							<AlertDialogClose>{t.keep}</AlertDialogClose>
-							<AlertDialogClose
-								value="confirm"
-								data-danger
-								data-agent-confirm={t.clearTitle}
-								action={() => {
-									dispatch({ type: "replace", entries: [] });
-									notify(t.cleared);
-									onClose();
-								}}
-							>
-								{t.clearConfirm}
-							</AlertDialogClose>
-						</div>
-					</AlertDialogContent>
+					<Confirmation
+						title={t.clearTitle}
+						text={t.storedHere}
+						confirm={t.clearConfirm}
+						danger
+						onConfirm={() => {
+							dispatch({ type: "replace", entries: [] }, t.cleared);
+							onClose();
+						}}
+					/>
 				</AlertDialog>
 			</Group>
 

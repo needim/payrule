@@ -302,13 +302,13 @@ describe("editing an occurrence", () => {
 });
 
 describe("saving the form", () => {
-	test("an untouched entry is rewritten whole", () => {
+	test("an untouched entry is rewritten whole before its first payment", () => {
 		const entry = createEntry("a", rent);
 		const next = updateEntry(
 			engine,
 			entry,
 			{ ...rent, start: "2026-08-05", amount: 900 },
-			today,
+			"2026-07-31",
 		);
 		expect(next.series.start).toBe("2026-08-05");
 		expect(next.amount).toBe(900);

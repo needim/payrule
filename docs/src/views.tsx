@@ -3,23 +3,31 @@ import {
 	HoverCardContent,
 	HoverCardTrigger,
 } from "@ui-sdk/react/hover-card";
-import { Fragment, type ReactElement, useState } from "react";
-import type { Engine } from "../../src";
+import { Fragment, type ReactElement, useMemo, useState } from "react";
+import type { Engine, Occurrence, Reminder } from "../../src";
 import type { Derivation } from "./explain";
-import type { PlaygroundState } from "./model";
+import {
+	dayDiff,
+	initialState,
+	type Patch,
+	type PlaygroundState,
+} from "./model";
 import { formatDate, MONTHS, WEEKDAYS } from "./schedule";
+import { type Op, replay, type Step } from "./story";
+import { Button, Modal } from "./ui";
 import {
 	formatIndex,
 	formatMoney,
+	HOLIDAY_NAMES as NAMES,
 	holidayName,
 	indexWidth,
+	nextUnpaid,
 	type Row,
-	TR_HOLIDAYS,
 } from "./support";
 
 /** Every holiday name, longest first, as one pattern: "Democracy and National Unity Day", …. */
 const HOLIDAY_NAMES = new RegExp(
-	`(${[...new Set(TR_HOLIDAYS.map((h) => h.name))]
+	`(${[...NAMES]
 		.sort((a, b) => b.length - a.length)
 		.map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
 		.join("|")})`,
@@ -166,36 +174,31 @@ export const statusOf = (row: Row, today: string): Status =>
 				? "overdue"
 				: "unpaid";
 
-/** Months from the first to the last date in the rows, as [year, month]. */
-function monthsOf(rows: Row[]): [number, number][] {
-	const dates = rows.flatMap((r) => [
-		r.occurrence?.date ?? r.original,
-		r.occurrence?.dueDate ?? r.original,
-	]);
-	if (dates.length === 0) return [];
-	dates.sort();
-	let [y, m] = (dates[0] ?? "").split("-").map(Number) as [number, number];
-	const [ly, lm] = (dates[dates.length - 1] ?? "").split("-").map(Number) as [
-		number,
-		number,
-	];
-	const months: [number, number][] = [];
-	while ((y < ly || (y === ly && m <= lm)) && months.length < 36) {
-		months.push([y, m]);
-		m++;
-		if (m > 12) {
-			m = 1;
-			y++;
-		}
-	}
-	return months;
-}
+const monthKey = (date: string) => date.slice(0, 7);
 
-const daysBetween = (from: string, to: string) =>
-	Math.round(
-		(Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) /
-			86_400_000,
-	);
+// Render months with a payment or due date. A sparse schedule or a long grace period
+// can span years, so draw each band only where it crosses a visible month.
+function monthsOf(rows: Row[]) {
+	const months = new Set<string>();
+	const bands = rows.map((row) => {
+		const { date, dueDate } = row.occurrence;
+		months.add(monthKey(date));
+		months.add(monthKey(dueDate));
+		return date <= dueDate
+			? { row, first: date, last: dueDate }
+			: { row, first: dueDate, last: date };
+	});
+	return [...months].sort().map((month) => {
+		const [y, m] = month.split("-").map(Number);
+		return {
+			y,
+			m,
+			bands: bands.filter(
+				(b) => monthKey(b.first) <= month && month <= monthKey(b.last),
+			),
+		};
+	});
+}
 
 const addDays = (date: string, days: number) => {
 	const d = new Date(`${date}T00:00:00Z`);
@@ -203,19 +206,41 @@ const addDays = (date: string, days: number) => {
 	return d.toISOString().slice(0, 10);
 };
 
-/** Where a day sits in an occurrence's date-to-due range. */
-interface Band {
-	row: Row;
-	/** Where the day sits in the range from the date to the due date. */
-	start: boolean;
-	end: boolean;
+function dayRole({ date, dueDate }: Row["occurrence"], day: string) {
+	if (day === date) return day === dueDate ? "date, due" : "date";
+	if (day === dueDate) return "due";
+	return day < date ? "until date" : "until due";
 }
 
-/**
- * The ledger as calendar months. Weekends and holidays are hatched. An occurrence sits on its
- * date; when it's due later, a band runs from the date to the due day, like a selected range,
- * so the two read as one.
- */
+function dayMarker(row: Row, date: string, today: string, width: number) {
+	const status = statusOf(row, today);
+	const index = formatIndex(row.n, width);
+	if (row.occurrence.date === date) {
+		return {
+			row,
+			tag: <span className={`cal-tag ${status}`}>{index}</span>,
+			amount: (
+				<span className={`cal-amount ${status}`}>
+					<span className="wide-only">{formatMoney(row.data.amount)}</span>
+					<span className="narrow-only">{compactMoney(row.data.amount)}</span>
+				</span>
+			),
+		};
+	}
+	const offset = dayDiff(row.occurrence.date, date);
+	return {
+		row,
+		tag: <span className={`cal-tag ${status} is-due`}>due</span>,
+		amount: (
+			<span className="cal-after">
+				<span className="wide-only">{index} </span>
+				{offset > 0 ? "+" : "−"}
+				{Math.abs(offset)}d
+			</span>
+		),
+	};
+}
+
 export function MonthView({
 	rows,
 	today,
@@ -232,29 +257,14 @@ export function MonthView({
 	explain: (row: Row) => Derivation[];
 }) {
 	const width = indexWidth(rows);
-	const byDate = new Map<string, Row[]>();
-	const byDue = new Map<string, Row[]>();
-	const bands = new Map<string, Band[]>();
-	for (const row of rows) {
-		const date = row.occurrence?.date ?? row.original;
-		byDate.set(date, [...(byDate.get(date) ?? []), row]);
-		const due = row.occurrence?.dueDate ?? date;
-		if (due !== date) byDue.set(due, [...(byDue.get(due) ?? []), row]);
-		for (
-			let day = date, i = 0;
-			day <= due && i < 62;
-			day = addDays(day, 1), i++
-		) {
-			const band = { row, start: day === date, end: day === due };
-			bands.set(day, [...(bands.get(day) ?? []), band]);
-		}
-	}
+	const months = useMemo(() => monthsOf(rows), [rows]);
 	// Hovering any day of a range lights up the whole range.
 	const [hot, setHot] = useState<readonly string[]>([]);
+	const [choosing, setChoosing] = useState<string | null>(null);
 
 	return (
 		<div className="month-list">
-			{monthsOf(rows).map(([y, m]) => {
+			{months.map(({ y, m, bands }) => {
 				const lead = isoWeekday(y, m, 1) - 1;
 				const last = daysIn(y, m);
 				// Whole weeks: the days of the months around this one fill the first and last rows.
@@ -305,50 +315,33 @@ export function MonthView({
 								const weekday = isoWeekday(y, m, day);
 								const holiday = useHolidays ? holidayName(date) : undefined;
 								const closed = !!holiday || weekendDays.includes(weekday);
-								const here = bands.get(date) ?? [];
-								const starts = byDate.get(date) ?? [];
-								const dues = byDue.get(date) ?? [];
+								const here = bands.filter(
+									(b) => b.first <= date && date <= b.last,
+								);
+								const covered = here.map((b) => b.row);
+								const multiple = covered.length > 1;
+								// Two shortcuts fit on the tile. The date opens every overlapping payment.
+								const markers = covered
+									.filter(
+										(r) =>
+											r.occurrence.date === date ||
+											r.occurrence.dueDate === date,
+									)
+									.slice(0, 2)
+									.map((row) => dayMarker(row, date, today, width));
 								const body = (
 									<>
 										<span className="day-top">
 											<span className="day-n">{day}</span>
-											{[...starts, ...dues].map((row) => (
-												<span
-													key={row.original}
-													className={`cal-tag ${statusOf(row, today)}${starts.includes(row) ? "" : " is-due"}`}
-												>
-													{starts.includes(row)
-														? formatIndex(row.n, width)
-														: "due"}
-												</span>
-											))}
+											{multiple ? (
+												<span className="day-count">×{covered.length}</span>
+											) : (
+												markers[0]?.tag
+											)}
 										</span>
-										<span className="day-foot">
-											{starts.map((row) => (
-												<span
-													key={row.original}
-													className={`cal-amount ${statusOf(row, today)}`}
-												>
-													<span className="wide-only">
-														{formatMoney(row.data.amount)}
-													</span>
-													{/* A phone's day is about 50px wide: the amount in thousands. */}
-													<span className="narrow-only">
-														{compactMoney(row.data.amount)}
-													</span>
-												</span>
-											))}
-											{dues.map((row) => (
-												<span key={`due-${row.original}`} className="cal-after">
-													{formatIndex(row.n, width)} +
-													{daysBetween(
-														row.occurrence?.date ?? row.original,
-														date,
-													)}
-													d
-												</span>
-											))}
-										</span>
+										{!multiple && (
+											<span className="day-foot">{markers[0]?.amount}</span>
+										)}
 									</>
 								);
 								return (
@@ -357,6 +350,7 @@ export function MonthView({
 										role="gridcell"
 										className={[
 											"day",
+											multiple ? "multiple" : "",
 											closed ? "closed" : "",
 											holiday ? "holiday" : "",
 											date === today ? "today" : "",
@@ -369,14 +363,14 @@ export function MonthView({
 												className={[
 													"band",
 													statusOf(band.row, today),
-													band.start || weekday === 1 || day === 1
+													date === band.first || weekday === 1 || day === 1
 														? "open"
 														: "",
-													band.end || weekday === 7 || day === last
+													date === band.last || weekday === 7 || day === last
 														? "close"
 														: "",
-													band.start ? "start" : "",
-													band.end ? "end" : "",
+													date === band.first ? "start" : "",
+													date === band.last ? "end" : "",
 													hot.includes(band.row.original) ? "hot" : "",
 												].join(" ")}
 											/>
@@ -388,36 +382,35 @@ export function MonthView({
 												date={date}
 												holiday={holiday}
 												isToday={date === today}
-												items={here.map((band) => ({
-													key: band.row.original,
-													title: `${formatIndex(band.row.n, width)} · ${formatMoney(band.row.data.amount)}`,
-													status: statusOf(band.row, today),
-													role: band.start
-														? band.end
-															? "date, due"
-															: "date"
-														: band.end
-															? "due"
-															: "until due",
-													explain: () => explain(band.row),
+												items={covered.map((row) => ({
+													key: row.original,
+													title: `${formatIndex(row.n, width)} · ${formatMoney(row.data.amount)}`,
+													status: statusOf(row, today),
+													role: dayRole(row.occurrence, date),
+													explain: () => explain(row),
 												}))}
 												trigger={
 													<button
 														type="button"
 														className="day-body"
 														aria-label={formatDate(date)}
+														aria-description={
+															multiple
+																? `Choose from ${covered.length} occurrences`
+																: undefined
+														}
 														disabled={here.length === 0 && date !== today}
 														onPointerEnter={() =>
-															setHot(here.map((b) => b.row.original))
+															setHot(covered.map((r) => r.original))
 														}
 														onPointerLeave={() => setHot([])}
 														onFocus={() =>
-															setHot(here.map((b) => b.row.original))
+															setHot(covered.map((r) => r.original))
 														}
 														onBlur={() => setHot([])}
 														onClick={() => {
-															const first = here[0];
-															if (first) onOpen(first.row);
+															if (multiple) setChoosing(date);
+															else if (covered[0]) onOpen(covered[0]);
 															else focusToday();
 														}}
 													>
@@ -425,6 +418,51 @@ export function MonthView({
 													</button>
 												}
 											/>
+										)}
+										{multiple &&
+											markers.map(({ row, tag, amount }) => (
+												<Button
+													key={row.original}
+													className="day-payment"
+													aria-label={`Open ${formatIndex(row.n, width)} · ${formatMoney(row.data.amount)} · ${dayRole(row.occurrence, date)} ${formatDate(date)}`}
+													onClick={() => onOpen(row)}
+													onPointerEnter={() => setHot([row.original])}
+													onPointerLeave={() => setHot([])}
+													onFocus={() => setHot([row.original])}
+													onBlur={() => setHot([])}
+												>
+													{tag}
+													{amount}
+												</Button>
+											))}
+										{choosing === date && (
+											<Modal
+												title="Choose an occurrence"
+												subtitle={formatDate(date, true)}
+												onClose={() => setChoosing(null)}
+											>
+												<div className="choices">
+													{covered.map((row) => (
+														<Button
+															key={row.original}
+															onClick={() => {
+																setChoosing(null);
+																onOpen(row);
+															}}
+														>
+															<strong>
+																{formatIndex(row.n, width)} ·{" "}
+																{formatMoney(row.data.amount)} ·{" "}
+																{STATUS_LABEL[statusOf(row, today)]}
+															</strong>
+															<span>
+																Original {formatDate(row.original)} · Due{" "}
+																{formatDate(row.occurrence.dueDate)}
+															</span>
+														</Button>
+													))}
+												</div>
+											</Modal>
 										)}
 									</div>
 								);
@@ -437,14 +475,14 @@ export function MonthView({
 	);
 }
 
-/**
- * The hover card of a calendar day: the holiday, if it is one, then every occurrence whose range
- * covers the day, what the day is to it, and how its dates came about.
- */
 /** The simulated today lives in the ledger's Today field; send the user there. */
 const focusToday = () =>
 	document.querySelector<HTMLInputElement>(".today-control input")?.focus();
 
+/**
+ * The hover card of a calendar day: the holiday, if it is one, then every occurrence whose range
+ * covers the day, what the day is to it, and how its dates came about.
+ */
 function DayCard({
 	date,
 	holiday,
@@ -509,7 +547,31 @@ export interface Companion {
 	state: PlaygroundState;
 }
 
-const monthKey = (date: string) => date.slice(0, 7);
+export function flowCompanions(
+	engine: Engine<string>,
+	samples: ReadonlyMap<string, Step[]>,
+	creation: Op,
+): Companion[] {
+	if (creation.type !== "create") return [];
+	const stories = [...samples];
+	let source = creation.scenarioId;
+	if (source === undefined) {
+		// Older links predate scenarioId. Their creation step still holds the original entry.
+		const original = JSON.stringify(creation.entry ?? initialState);
+		source = stories.find(([, steps]) => {
+			const op = steps[0].op;
+			return op.type === "create" && JSON.stringify(op.entry) === original;
+		})?.[0];
+	}
+	return stories.flatMap(([key, steps]) => {
+		if (key === source) return [];
+		const state = replay(steps, engine).at(-1)?.state;
+		return state ? [{ key, name: state.data.name, state }] : [];
+	});
+}
+
+/** The cash flow's reminders: three business days before each due date. */
+const REMINDERS = { before: [3], unit: "businessDays" } as const;
 
 /** One entry's share of a month. */
 interface Share {
@@ -550,20 +612,17 @@ export function CashFlow({
 	const to = iso(ly, lm, daysIn(ly, lm));
 
 	const live = entries.filter((e) => !e.state.removed);
+	const items = live.map((e) => ({ key: e.key, series: e.state.series }));
 	const byMonth = new Map<string, Map<string, Share>>();
 	let error: string | undefined;
 	try {
-		const occurrences = engine.between(
-			live.map((e) => ({ key: e.key, series: e.state.series })),
-			from,
-			to,
-		);
+		const occurrences = engine.between(items, from, to, { by: "dueDate" });
 		for (const o of occurrences) {
 			const entry = live.find((e) => e.key === o.key);
 			if (!entry) continue;
 			const data = { ...entry.state.data, ...o.patch };
 			const signed = data.type === "expense" ? -data.amount : data.amount;
-			const month = monthKey(o.date);
+			const month = monthKey(o.dueDate);
 			const shares = byMonth.get(month) ?? new Map<string, Share>();
 			const share = shares.get(o.key) ?? {
 				key: o.key,
@@ -585,6 +644,42 @@ export function CashFlow({
 	}
 	if (error) return <p className="error">{error}</p>;
 
+	// What comes next, across every entry: `engine.upcoming` merges the series by due date, and
+	// `engine.remindersBetween` gives a reminder three business days before each due date. Paid
+	// payments need neither.
+	const unpaid = <T extends { key: string; patch: unknown }>(o: T) => {
+		const entry = live.find((e) => e.key === o.key);
+		return (
+			!!entry &&
+			!{ ...entry.state.data, ...(o.patch as Partial<typeof entry.state.data>) }
+				.paid
+		);
+	};
+	const amountOf = (o: { key: string; patch: unknown }) => {
+		const entry = live.find((e) => e.key === o.key);
+		if (!entry) return 0;
+		const data = {
+			...entry.state.data,
+			...(o.patch as Partial<typeof entry.state.data>),
+		};
+		return data.type === "expense" ? -data.amount : data.amount;
+	};
+	const nameOf = (o: Occurrence<string, Patch> & { key: string }) =>
+		o.patch?.name ?? live.find((e) => e.key === o.key)?.name ?? o.key;
+	let next: (Occurrence<string, Patch> & { key: string })[] = [];
+	let reminders: (Reminder<string, Patch> & { key: string })[] = [];
+	try {
+		next = nextUnpaid(engine, items, today, unpaid);
+		reminders = engine
+			.remindersBetween(items, today, addDays(today, 13), REMINDERS)
+			.filter(unpaid)
+			.slice(0, 4);
+	} catch (e) {
+		return (
+			<p className="error">{e instanceof Error ? e.message : String(e)}</p>
+		);
+	}
+
 	let running = 0;
 	const rows = months.map((month) => {
 		const shares = [...(byMonth.get(month)?.values() ?? [])];
@@ -604,6 +699,50 @@ export function CashFlow({
 
 	return (
 		<div className="cashflow">
+			<div className="flow-next">
+				<section aria-label="Next due">
+					<p className="label">Next due</p>
+					{next.length === 0 ? (
+						<p className="muted small">No upcoming payments.</p>
+					) : (
+						<ul className="flow-shares">
+							{next.map((o) => (
+								<li key={`${o.key}-${o.originalDate}`}>
+									<span>{nameOf(o)}</span>
+									<span className="muted">{formatDate(o.dueDate)}</span>
+									<span className={tone(amountOf(o))}>
+										{signed(amountOf(o))}
+									</span>
+								</li>
+							))}
+						</ul>
+					)}
+				</section>
+				<section aria-label="Reminders">
+					<p className="label">Reminders · 3 business days before</p>
+					{reminders.length === 0 ? (
+						<p className="muted small">None in the next two weeks.</p>
+					) : (
+						<ul className="flow-shares">
+							{reminders.map((r) => (
+								<li key={`${r.key}-${r.originalDate}-${r.before}`}>
+									<span>
+										{nameOf(r)}
+										<span className="muted small">
+											{" "}
+											· due {formatDate(r.dueDate)}
+										</span>
+									</span>
+									<span className="muted">{formatDate(r.reminderDate)}</span>
+									<span className={tone(amountOf(r))}>
+										{signed(amountOf(r))}
+									</span>
+								</li>
+							))}
+						</ul>
+					)}
+				</section>
+			</div>
 			<dl className="flow-totals">
 				<div>
 					<dt className="label">In · 12 months</dt>
@@ -632,7 +771,7 @@ export function CashFlow({
 				</colgroup>
 				<thead>
 					<tr>
-						<th scope="col">Month</th>
+						<th scope="col">Due month</th>
 						<th scope="col">
 							<span className="sr-only">Out and in</span>
 						</th>

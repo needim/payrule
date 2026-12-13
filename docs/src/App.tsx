@@ -1,5 +1,6 @@
 import { Input } from "@ui-sdk/react/input";
 import {
+	CalendarClock,
 	CalendarDays,
 	ChevronDown,
 	Code,
@@ -36,6 +37,7 @@ import {
 	useCallback,
 	useEffect,
 	useMemo,
+	useRef,
 	useState,
 } from "react";
 import {
@@ -43,17 +45,10 @@ import {
 	createEngine,
 	isoDateAdapter,
 	localDateAdapter,
-	type PaymentPolicy,
 	type Rule,
 	type WeekdayCode,
 } from "../../src";
-import {
-	DataDiff,
-	MarkedJson,
-	type PreviewDate,
-	ScheduleEditor,
-	type ScheduleValue,
-} from "./components";
+import { DataDiff, MarkedJson, ScheduleEditor } from "./components";
 import { type Derivation, derive } from "./explain";
 import { Mark } from "./site/Chrome";
 import { exportCode, exportICS, exportInput, exportTest } from "./export";
@@ -71,9 +66,16 @@ import {
 	type History,
 	type Story,
 } from "./history";
-import { decodeShared, encodeShared, isSharedLink } from "./share";
+import {
+	decodeShared,
+	encodeShared,
+	INITIAL_ROWS,
+	isSharedLink,
+	type LedgerView,
+} from "./share";
 import {
 	CashFlow,
+	flowCompanions,
 	type Companion,
 	DateCard,
 	Derivations,
@@ -84,16 +86,31 @@ import {
 	type PlaygroundState,
 	type EntryData,
 	type Patch,
+	canUndoOccurrence,
+	deferCheck,
+	isOneOffRule,
+	partOfPostponement,
+	POSTPONED_HINT,
 	patchesTouching,
 	scheduleAt,
 } from "./model";
-import { describe, formatDate, WEEKDAYS } from "./schedule";
 import {
+	dayUnit,
+	describe,
+	describeEnd,
+	describePayment,
+	describeScheduleEdit,
+	formatDate,
+	WEEKDAYS,
+} from "./schedule";
+import {
+	bindPayments,
 	followingEdit,
-	followingSchedule,
+	scheduleEdit,
 	newStory,
 	numberOf,
 	type Op,
+	previewSchedule,
 	replay,
 	type Step,
 	type Tone,
@@ -106,9 +123,11 @@ import {
 	holidayName,
 	indexWidth,
 	type Row,
-	TR_HOLIDAYS,
+	HOLIDAYS_KNOWN,
+	calendarSpec,
 } from "./support";
 import { ACTION_MARK, MARK_LABEL, rowMarks, stepMark } from "./marks";
+import { wholeLira } from "./lira";
 import {
 	Button,
 	Chips,
@@ -117,7 +136,7 @@ import {
 	FieldRow,
 	Labelled,
 	Modal,
-	NumberField,
+	MoneyField,
 	type Option,
 	ScenarioButton,
 	Segmented,
@@ -182,13 +201,6 @@ const EDIT_SCOPES: Option<Scope>[] = [
 	{ value: "all", label: "All occurrences" },
 ];
 
-/** Amounts are Turkish lira, whole numbers. */
-const TRY: Intl.NumberFormatOptions = {
-	style: "currency",
-	currency: "TRY",
-	maximumFractionDigits: 0,
-};
-
 /** The rows' left bar: none for the base schedule, then three tones in turn, one per change. */
 /** Rows before any change get no bar; each change takes the next of three hues. */
 const segmentTone = (segment: number) => (segment < 0 ? 0 : (segment % 3) + 1);
@@ -212,7 +224,7 @@ const WEEKDAY_OPTIONS = WEEKDAYS.map((w) => ({
 }));
 
 const firstStep: Step = {
-	op: { type: "create" },
+	op: { type: "create", scenarioId: "salary" },
 	text: "Created Salary",
 	detail:
 		"₺50.000 income, monthly on the second-to-last business day from 1 Nov 2025",
@@ -230,16 +242,61 @@ const REAL_TODAY = isoDateAdapter.fromParts(
 	localDateAdapter.toParts(new Date()),
 );
 
-type View = "list" | "month" | "flow";
-const VIEWS: Option<View>[] = [
+const VIEWS: Option<LedgerView>[] = [
 	{ value: "list", label: "List" },
 	{ value: "month", label: "Month" },
 	{ value: "flow", label: "Cash flow" },
 ];
 
+function startNotice(
+	series: PlaygroundState["series"],
+	start: string,
+	compiled?: CompiledSeries<string, Patch>,
+) {
+	const removed = (series.changes ?? []).filter(
+		(change) => change.from < start,
+	);
+	const paid = (series.exceptions ?? []).filter(
+		(e) => e.date < start && e.patch?.paid && compiled?.isOriginal(e.date),
+	).length;
+	if (!removed.length && !paid) return null;
+	const terms = removed.slice(0, 3).map((change) => {
+		const parts = [
+			change.patch?.amount != null &&
+				`the ${formatMoney(change.patch.amount)} rate`,
+			change.rule !== undefined &&
+				(change.rule
+					? `the “${describe(change.start ?? change.from, change.rule).split(", from")[0]}” schedule`
+					: "the pause"),
+		].filter(Boolean);
+		return `${parts.join(" and ") || "the change"} from ${formatDate(change.from)}`;
+	});
+	if (removed.length > terms.length)
+		terms.push(`${removed.length - terms.length} more changes`);
+	return (
+		<p className="hint" data-mark="moved" role="status">
+			{terms.length > 0 &&
+				`Moving the start removes ${new Intl.ListFormat("en").format(terms)}. `}
+			{paid > 0 &&
+				`${paid} ${paid === 1 ? "payment marked" : "payments marked"} as paid will fall outside the schedule.`}
+		</p>
+	);
+}
+
 export function App() {
-	// The hash this page opened with, read once: the URL is rewritten as the story changes.
+	// Only external navigation fires hashchange. Saving the current story uses replaceState.
+	const [visit, setVisit] = useState(0);
+	useEffect(() => {
+		const navigate = () => setVisit((n) => n + 1);
+		window.addEventListener("hashchange", navigate);
+		return () => window.removeEventListener("hashchange", navigate);
+	}, []);
+	return <Playground key={visit} />;
+}
+
+function Playground() {
 	const [opening] = useState(() => window.location.hash);
+	const [badLink, setBadLink] = useState(false);
 	// A story link decodes asynchronously; until it has, nothing renders and nothing rewrites the URL.
 	const [ready, setReady] = useState(() => !isSharedLink(opening));
 	const [history, setHistory] = useState<History>(() => ({
@@ -247,7 +304,7 @@ export function App() {
 		past: [],
 		future: [],
 	}));
-	const { steps, selected } = history.now;
+	const { steps, selected, limit = INITIAL_ROWS } = history.now;
 	/** Changes the story and records it, so undo can step back; a new change clears redo. */
 	const commit = useCallback(
 		(label: string, next: (now: Story) => Story) =>
@@ -260,12 +317,13 @@ export function App() {
 	const setSelected = (index: number) =>
 		setHistory((h) => ({ ...h, now: { ...h.now, selected: index } }));
 	const [modal, setModal] = useState<ModalState | null>(null);
-	const [limit, setLimit] = useState(18);
 	const [onlyChanges, setOnlyChanges] = useState(true);
 	const [pane, setPane] = useState<Pane>("ledger");
 	const [weekendDays, setWeekendDays] = useState<number[]>([6, 7]);
 	const [useHolidays, setUseHolidays] = useState(true);
 	const [today, setToday] = useState(REAL_TODAY);
+	const [view, setView] = useState<LedgerView>("list");
+	const [flowKeys, setFlowKeys] = useState<string[]>(["rent", "card", "loan"]);
 
 	useEffect(() => {
 		if (ready) return;
@@ -275,32 +333,31 @@ export function App() {
 			if (cancelled) return;
 			if (shared) {
 				setHistory({
-					now: { steps: shared.steps, selected: shared.selected },
+					now: {
+						steps: shared.steps,
+						selected: shared.selected,
+						...(shared.limit !== undefined && { limit: shared.limit }),
+					},
 					past: [],
 					future: [],
 				});
 				setWeekendDays(shared.weekendDays);
 				setUseHolidays(shared.useHolidays);
 				if (shared.today) setToday(shared.today);
-			}
+				if (shared.view) setView(shared.view);
+				if (shared.flowKeys !== undefined) setFlowKeys(shared.flowKeys);
+			} else setBadLink(true);
 			setReady(true);
 		});
 		return () => {
 			cancelled = true;
 		};
 	}, [opening, ready]);
-	const [view, setView] = useState<View>("list");
-	const [flowKeys, setFlowKeys] = useState<string[]>(["rent", "card", "loan"]);
 
 	const engine = useMemo(
 		() =>
 			createEngine({
-				calendars: {
-					default: {
-						weekendDays,
-						holidays: useHolidays ? TR_HOLIDAYS.map((h) => h.date) : [],
-					},
-				},
+				calendars: { default: calendarSpec(weekendDays, useHolidays) },
 			}),
 		[weekendDays, useHolidays],
 	);
@@ -330,12 +387,22 @@ export function App() {
 		[compiled, state, limit],
 	);
 	const width = indexWidth(rows);
+	const hasOverrides =
+		state.series.until != null ||
+		state.series.changes?.some(
+			(c) =>
+				c.rule !== undefined ||
+				c.payment !== undefined ||
+				c.start != null ||
+				c.shift,
+		) ||
+		state.series.exceptions?.some((e) => e.moveTo || e.dueDate);
 	const selectedSchedule = useMemo(
 		() =>
 			modal?.kind === "schedule" && compiled.series
-				? scheduleAt(state.series, compiled.series, modal.row.original)
+				? scheduleAt(state.series, engine, modal.row.original)
 				: null,
-		[modal, compiled.series, state.series],
+		[modal, compiled.series, state.series, engine],
 	);
 
 	const orphans = useMemo(
@@ -351,37 +418,26 @@ export function App() {
 	const run = useCallback(
 		(op: Op, text: string, tone: Tone, detail?: string) => {
 			commit(`Add “${text}”`, (now) =>
-				appendStep(now, { op, text, tone, detail }),
+				appendStep(now, bindPayments(state, { op, text, tone, detail })),
 			);
 			setModal(null);
 		},
-		[commit],
-	);
-
-	/** The first dates a schedule would produce, for the form's preview. */
-	const previewDates = useCallback(
-		(value: ScheduleValue): PreviewDate[] => {
-			try {
-				const series = engine.compile({
-					start: value.start,
-					rule: value.rule,
-					payment: value.payment ?? null,
-				});
-				return series
-					.upcoming(value.start, 3)
-					.map((o) => ({ date: o.date, due: o.dueDate }));
-			} catch {
-				return [];
-			}
-		},
-		[engine],
+		[commit, state],
 	);
 
 	const [composerOpen, setComposerOpen] = useState(false);
 
 	const removeStep = (index: number) =>
 		commit(`Remove step ${index + 1}`, (now) => ({
-			steps: now.steps.filter((_, k) => k !== index),
+			...now,
+			// Old links have no receipt metadata. Capture it before removing a step.
+			steps: now.steps.flatMap((step, k) =>
+				k === index
+					? []
+					: k < index || replayed[k].skipped
+						? step
+						: bindPayments(replayed[k - 1].state, step),
+			),
 			selected: now.selected >= index ? now.selected - 1 : now.selected,
 		}));
 
@@ -392,7 +448,12 @@ export function App() {
 		if (!date) return step.text;
 		const n =
 			index > 0 ? numberOf(replayed[index - 1].state, date, engine) : undefined;
-		return `${n ? formatIndex(n, width) : formatDate(date)} · ${step.text}`;
+		const detail = replayed[index].detail;
+		const title =
+			step.op.type === "scheduleFrom" && step.op.change !== "end" && detail
+				? `${detail.split(", from")[0]} from here`
+				: step.text;
+		return `${n ? formatIndex(n, width) : formatDate(date)} · ${title}`;
 	};
 
 	/** Loads a ready-made story; undo brings back the one before it. */
@@ -405,10 +466,8 @@ export function App() {
 	const playScenario = (id: string) => {
 		const scenario = scenarioById(id);
 		if (!scenario) return;
-		const list = scenario.build(engine);
-		const story = newStory(list);
+		const story = newStory(scenario.build(engine), scenario.id);
 		commit(`Play “${scenario.name}”`, () => story);
-		setLimit(18);
 	};
 
 	// #sample opens the first story. Documentation can link to a specific one by id.
@@ -419,7 +478,7 @@ export function App() {
 		const scenario = scenarioFromHash(opening);
 		if (!scenario) return;
 		setHistory({
-			now: newStory(scenario.build(engine)),
+			now: newStory(scenario.build(engine), scenario.id),
 			past: [],
 			future: [],
 		});
@@ -428,7 +487,6 @@ export function App() {
 	const reset = () => {
 		const story = newStory([firstStep]);
 		commit("Start over", () => story);
-		setLimit(18);
 	};
 
 	/** Edits through the same paths as the mobile app: only this, this and following, or all. */
@@ -513,6 +571,14 @@ export function App() {
 					action.scope === "all" ? "following" : action.scope,
 				);
 				break;
+			case "defer":
+				run(
+					{ type: "defer", date },
+					"postponed to the end",
+					"edit",
+					"Cancelled here, one more payment after the last",
+				);
+				break;
 			case "delete":
 				deleteWith(row, action.scope);
 				break;
@@ -553,8 +619,7 @@ export function App() {
 	};
 
 	/** How a row's date and due date came about, for its hover card and details. */
-	const explainRow = (row: Row) =>
-		derive(row, state, engine, { weekendDays, useHolidays });
+	const explainRow = (row: Row) => derive(row, state, engine);
 
 	const togglePaid = (row: Row) =>
 		run(
@@ -563,45 +628,56 @@ export function App() {
 			"paid",
 		);
 
-	// Even a fresh story carries its entry ID so a reload keeps the same calendar events.
+	// Copy link can run while the latest view is still being compressed.
+	const pendingLink = useRef<Promise<string> | null>(null);
 	useEffect(() => {
-		if (!ready) return;
+		if (!ready || badLink) return;
 		let stale = false;
+		const openingHash = window.location.hash;
 		const write = (hash: string) => {
-			if (stale || window.location.hash === hash) return;
+			if (stale || window.location.hash !== openingHash || openingHash === hash)
+				return;
 			window.history.replaceState(
 				null,
 				"",
 				hash || `${window.location.pathname}${window.location.search}`,
 			);
 		};
-		encodeShared({
+		pendingLink.current = encodeShared({
 			steps,
 			selected,
 			weekendDays,
 			useHolidays,
+			view,
+			flowKeys,
+			...(limit !== INITIAL_ROWS && { limit }),
 			...(today !== REAL_TODAY && { today }),
-		}).then(write, () => {
+		});
+		pendingLink.current.then(write, () => {
 			// Couldn't encode: the URL keeps its last good link.
 		});
 		// A newer change supersedes this one's slower encoding.
 		return () => {
 			stale = true;
 		};
-	}, [ready, history.now, steps, selected, weekendDays, useHolidays, today]);
+	}, [
+		ready,
+		badLink,
+		steps,
+		selected,
+		weekendDays,
+		useHolidays,
+		today,
+		view,
+		flowKeys,
+		limit,
+	]);
 
-	/** The other stories' entries as they end, for the cash flow next to this one. */
-	const companions = useMemo(
-		(): Companion[] =>
-			SCENARIOS.flatMap((scenario) => {
-				const last = replay(scenario.build(engine), engine).at(-1)?.state;
-				return last
-					? [{ key: scenario.id, name: last.data.name, state: last }]
-					: [];
-			}),
-		[engine],
+	const creation = steps[0].op;
+	const others = useMemo(
+		() => flowCompanions(engine, scenarioSteps, creation),
+		[engine, scenarioSteps, creation],
 	);
-	const others = companions.filter((c) => c.name !== state.data.name);
 	const flowEntries: Companion[] = [
 		{ key: "current", name: state.data.name, state },
 		...others.filter((c) => flowKeys.includes(c.key)),
@@ -636,13 +712,14 @@ export function App() {
 				engine,
 				state,
 				titleOf(selected),
-				{
-					weekendDays,
-					holidays: useHolidays ? TR_HOLIDAYS.map((h) => h.date) : [],
-				},
+				calendarSpec(weekendDays, useHolidays),
 				limit,
 			);
-		if (action === "link") return copy(window.location.href, "Link");
+		if (action === "link")
+			return pendingLink.current?.then(
+				(hash) => copy(new URL(hash, window.location.href).href, "Link"),
+				() => toast("Couldn't create the link"),
+			);
 		if (action === "code") return copy(exportCode(input()), "Code");
 		if (action === "test") return copy(exportTest(input()), "Test");
 		if (action === "ics")
@@ -651,6 +728,21 @@ export function App() {
 	};
 
 	if (!ready) return <div className="app" />;
+	if (badLink)
+		return (
+			<div className="app">
+				<div className="topbar">
+					<p role="alert">
+						This story link is incomplete or invalid. Check the link or start a
+						new story.
+					</p>
+					<Button onClick={() => setBadLink(false)}>Start over</Button>
+				</div>
+			</div>
+		);
+	const deletedHint = (
+		<p className="hint">Restore this entry in Ledger to edit it.</p>
+	);
 
 	return (
 		<div className="app">
@@ -741,39 +833,68 @@ export function App() {
 							</TabsTab>
 						</TabsList>
 						<TabsPanel value="payment">
-							<EntryCard
-								key={`entry-${selected}`}
-								data={state.data}
-								disabled={!!state.removed}
-								onSave={(patch) => applyEdit(null, patch, undefined, "all")}
-							/>
+							{state.removed ? (
+								deletedHint
+							) : (
+								<EntryCard
+									key={JSON.stringify([
+										creation.type === "create" && creation.id,
+										selected,
+										state.data,
+									])}
+									data={state.data}
+									onSave={(patch) => applyEdit(null, patch, undefined, "all")}
+								/>
+							)}
 						</TabsPanel>
 						<TabsPanel value="schedule">
-							<ScheduleEditor
-								start={state.series.start}
-								rule={state.series.rule}
-								payment={state.series.payment}
-								submitLabel="Update for all occurrences"
-								preview={previewDates}
-								note={
-									(state.series.changes ?? []).some(
-										(c) => c.rule !== undefined,
-									) ? (
-										<p className="hint">
-											Schedule changes made from a specific occurrence stay in
-											place.
-										</p>
-									) : null
-								}
-								onSubmit={({ start, rule, payment }) =>
-									run(
-										{ type: "setSchedule", start, rule, payment },
-										"Schedule updated",
-										"schedule",
-										describe(start, rule, payment),
-									)
-								}
-							/>
+							{state.removed ? (
+								deletedHint
+							) : (
+								<ScheduleEditor
+									key={creation.type === "create" ? creation.id : undefined}
+									start={state.series.start}
+									rule={state.series.rule}
+									payment={state.series.payment}
+									submitLabel={
+										hasOverrides
+											? "Update base schedule"
+											: "Update for all occurrences"
+									}
+									preview={(value, initial) =>
+										previewSchedule(
+											state,
+											scheduleEdit(value, initial),
+											engine,
+											hasOverrides ? INITIAL_ROWS : undefined,
+										)
+									}
+									note={(start) =>
+										startNotice(state.series, start, compiled.series)
+									}
+									onSubmit={(value, initial) => {
+										const op = scheduleEdit(value, initial);
+										if (op.type === "setPayment")
+											run(
+												op,
+												hasOverrides
+													? "Base due date policy updated"
+													: "Due date policy updated",
+												"schedule",
+												describePayment(op.payment),
+											);
+										else
+											run(
+												op,
+												hasOverrides
+													? "Base schedule updated"
+													: "Schedule updated",
+												"schedule",
+												describeScheduleEdit(op),
+											);
+									}}
+								/>
+							)}
 						</TabsPanel>
 						<TabsPanel value="calendar" className="sheet">
 							<div className="group">
@@ -802,8 +923,12 @@ export function App() {
 											<SwitchThumb />
 										</Switch>
 										<span className="check-text">
-											Turkish public holidays, 2025–2027
-											<span className="count">{TR_HOLIDAYS.length} days</span>
+											Turkish public holidays
+											<span className="count">
+												fixed every year, feasts{" "}
+												{HOLIDAYS_KNOWN.from.slice(0, 4)}–
+												{HOLIDAYS_KNOWN.to.slice(0, 4)}
+											</span>
 										</span>
 									</label>
 								</FieldRow>
@@ -822,6 +947,10 @@ export function App() {
 						<div>
 							<h2>{state.data.name}</h2>
 							<p className="muted">
+								{!state.removed &&
+									compiled.series &&
+									hasOverrides &&
+									"Base schedule · "}
 								{state.removed
 									? "Entry deleted"
 									: compiled.series
@@ -867,7 +996,7 @@ export function App() {
 								explain={explainRow}
 							/>
 						)}
-						{view === "flow" && (
+						{view === "flow" && !state.removed && (
 							<div className="flow-view">
 								<FieldRow label="With">
 									<Chips
@@ -885,7 +1014,7 @@ export function App() {
 								<CashFlow engine={engine} entries={flowEntries} today={today} />
 							</div>
 						)}
-						{view !== "list" ? null : state.removed ? (
+						{state.removed ? (
 							<div className="empty">
 								<p>This entry and all its occurrences were deleted.</p>
 								<Button
@@ -897,16 +1026,18 @@ export function App() {
 								</Button>
 							</div>
 						) : (
-							<OccurrenceTable
-								rows={rows}
-								data={state.data}
-								series={state.series}
-								today={today}
-								useHolidays={useHolidays}
-								explain={explainRow}
-								onOpen={(row) => setModal({ kind: "details", row })}
-								onTogglePaid={togglePaid}
-							/>
+							view === "list" && (
+								<OccurrenceTable
+									rows={rows}
+									data={state.data}
+									series={state.series}
+									today={today}
+									useHolidays={useHolidays}
+									explain={explainRow}
+									onOpen={(row) => setModal({ kind: "details", row })}
+									onTogglePaid={togglePaid}
+								/>
+							)
 						)}
 
 						{view !== "flow" && !state.removed && state.series.until && (
@@ -922,8 +1053,19 @@ export function App() {
 							</div>
 						)}
 						{view !== "flow" && hasMore && (
-							<Button className="more" onClick={() => setLimit(limit + 12)}>
-								Show 12 more
+							<Button
+								className="more"
+								onClick={() =>
+									setHistory((h) => ({
+										...h,
+										now: {
+											...h.now,
+											limit: (h.now.limit ?? INITIAL_ROWS) + 12,
+										},
+									}))
+								}
+							>
+								Show 12 more{view === "month" && " payments"}
 							</Button>
 						)}
 					</div>
@@ -998,7 +1140,9 @@ export function App() {
 											</span>
 										) : (
 											step.detail && (
-												<span className="step-detail">{step.detail}</span>
+												<span className="step-detail">
+													{replayed[i].detail ?? step.detail}
+												</span>
 											)
 										)}
 									</span>
@@ -1043,7 +1187,10 @@ export function App() {
 								>
 									<StoryComposer
 										rows={rows}
-										disabled={!!state.removed}
+										state={state}
+										deferrable={(original) =>
+											deferCheck(engine, state, original, today)
+										}
 										replaces={viewingPast ? steps.length - 1 - selected : 0}
 										onAdd={(action) => {
 											applyComposer(action);
@@ -1078,7 +1225,7 @@ export function App() {
 								after={snapshot(state)}
 								onlyChanges={onlyChanges}
 							/>
-							{orphans.length > 0 && (
+							{!state.removed && orphans.length > 0 && (
 								<div className="warning orphans">
 									<p className="warning-text">
 										<b>
@@ -1118,20 +1265,27 @@ export function App() {
 											);
 										})}
 									</ul>
-									<div className="actions">
-										<Button
-											disabled={viewingPast}
-											onClick={() =>
-												run(
-													{ type: "removeOrphans" },
-													"Removed unused exceptions",
-													"delete",
-												)
-											}
-										>
-											Remove them
-										</Button>
-									</div>
+									{orphans.some((e) => partOfPostponement(state, e.date)) ? (
+										<p className="hint">
+											Remove the postponement step from the story before
+											clearing these edits.
+										</p>
+									) : (
+										<div className="actions">
+											<Button
+												disabled={viewingPast}
+												onClick={() =>
+													run(
+														{ type: "removeOrphans" },
+														"Removed unused exceptions",
+														"delete",
+													)
+												}
+											>
+												Remove them
+											</Button>
+										</div>
+									)}
 								</div>
 							)}
 						</div>
@@ -1152,6 +1306,17 @@ export function App() {
 					onEdit={() => setModal({ kind: "edit", row: modal.row })}
 					onDelete={() => setModal({ kind: "delete", row: modal.row })}
 					onSchedule={() => setModal({ kind: "schedule", row: modal.row })}
+					onDefer={
+						deferCheck(engine, state, modal.row.original, today) === "ok"
+							? () =>
+									run(
+										{ type: "defer", date: modal.row.original },
+										"postponed to the end",
+										"edit",
+										"Cancelled here, one more payment after the last",
+									)
+							: undefined
+					}
 					onPaid={() => togglePaid(modal.row)}
 					onPaidUpTo={() =>
 						run(
@@ -1235,29 +1400,41 @@ export function App() {
 						rule={selectedSchedule.rule}
 						payment={selectedSchedule.payment}
 						submitLabel={`Apply from ${formatIndex(modal.row.n, width)}`}
-						preview={previewDates}
-						note={
-							<p className="hint">
-								Saved as a change:{" "}
-								<code>{`{ from: "${modal.row.original}", rule, … }`}</code>
-							</p>
-						}
-						onSubmit={({
-							start,
-							rule,
-							payment,
-						}: {
-							start: string;
-							rule: Rule | null;
-							payment?: PaymentPolicy;
-						}) =>
-							run(
-								followingSchedule(modal.row.original, { start, rule, payment }),
-								`${describe(start, rule, payment).split(", from")[0]} from here`,
-								"schedule",
-								describe(start, rule, payment),
+						preview={(value, initial) =>
+							previewSchedule(
+								state,
+								scheduleEdit(value, initial, modal.row.original),
+								engine,
 							)
 						}
+						note={
+							<p className="hint">
+								{state.series.until
+									? "The count includes payments hidden until you resume the series."
+									: "An earlier day can move this payment back within the same period."}
+							</p>
+						}
+						onSubmit={(value, initial) => {
+							const op = scheduleEdit(value, initial, modal.row.original);
+							if (op.type === "setPayment") {
+								run(
+									op,
+									"due date policy updated from here",
+									"schedule",
+									describePayment(op.payment),
+								);
+								return;
+							}
+							const detail = describeScheduleEdit(op);
+							run(
+								op,
+								op.change === "end"
+									? "Schedule end updated"
+									: `${detail.split(", from")[0]} from here`,
+								"schedule",
+								detail,
+							);
+						}}
 					/>
 				</Modal>
 			)}
@@ -1342,18 +1519,40 @@ function describePatch(patch: Patch): string {
 	return parts.join(", ") || "no changes";
 }
 
+/** A due date that may still move: it depends on days whose holidays aren't known yet. */
+function ProvisionalMark() {
+	return (
+		<Tooltip>
+			<TooltipTrigger
+				render={<span role="img" />}
+				className="provisional-mark"
+				data-mark="holiday"
+				aria-label="Provisional due date"
+			>
+				<CalendarClock size={12} aria-hidden="true" />
+			</TooltipTrigger>
+			<TooltipContent className="tooltip tooltip-wide">
+				Provisional. The due date depends on days whose holidays aren’t known
+				yet (the feasts are listed for {HOLIDAYS_KNOWN.from.slice(0, 4)}–
+				{HOLIDAYS_KNOWN.to.slice(0, 4)}), so it may still move.
+			</TooltipContent>
+		</Tooltip>
+	);
+}
+
 function EntryCard({
 	data,
-	disabled,
 	onSave,
 }: {
 	data: EntryData;
-	disabled: boolean;
 	onSave: (patch: Patch) => void;
 }) {
-	const [form, setForm] = useState(data);
+	const initial = { ...data, amount: String(data.amount) };
+	const [form, setForm] = useState(initial);
+	const amount = wholeLira(form.amount, "tr-TR");
 	const patch: Patch = {};
-	for (const key of ["name", "type", "amount", "tag", "group"] as const) {
+	if (amount !== null && amount !== data.amount) patch.amount = amount;
+	for (const key of ["name", "type", "tag", "group"] as const) {
 		if (form[key] !== data[key])
 			(patch as Record<string, unknown>)[key] = form[key];
 	}
@@ -1363,7 +1562,7 @@ function EntryCard({
 			className="sheet"
 			onSubmit={(e) => {
 				e.preventDefault();
-				if (dirty) onSave(patch);
+				if (dirty && amount !== null) onSave(patch);
 			}}
 		>
 			<p className="hint">
@@ -1374,7 +1573,6 @@ function EntryCard({
 				<FieldRow label="Name">
 					<Input
 						value={form.name}
-						disabled={disabled}
 						onValueChange={(name) => setForm({ ...form, name })}
 					/>
 				</FieldRow>
@@ -1387,14 +1585,9 @@ function EntryCard({
 					/>
 				</FieldRow>
 				<FieldRow label="Amount">
-					<NumberField
-						label="Amount"
-						className="money"
-						min={0}
+					<MoneyField
 						step={100}
-						format={TRY}
 						value={form.amount}
-						disabled={disabled}
 						onChange={(amount) => setForm({ ...form, amount })}
 					/>
 				</FieldRow>
@@ -1403,14 +1596,12 @@ function EntryCard({
 				<FieldRow label="Tag">
 					<Input
 						value={form.tag}
-						disabled={disabled}
 						onValueChange={(tag) => setForm({ ...form, tag })}
 					/>
 				</FieldRow>
 				<FieldRow label="Group">
 					<Input
 						value={form.group}
-						disabled={disabled}
 						onValueChange={(group) => setForm({ ...form, group })}
 					/>
 				</FieldRow>
@@ -1418,18 +1609,23 @@ function EntryCard({
 			<div className="sheet-foot">
 				<div className="foot-row">
 					<p className="summary">
-						{dirty
-							? `Sets ${describePatch(patch)} on every occurrence.`
-							: "No changes yet."}
+						{amount === null
+							? ""
+							: dirty
+								? `Sets ${describePatch(patch)} on every occurrence.`
+								: "No changes yet."}
 					</p>
 					<div className="actions">
-						<Button disabled={!dirty} onClick={() => setForm(data)}>
+						<Button
+							disabled={!dirty && amount !== null}
+							onClick={() => setForm(initial)}
+						>
 							Reset
 						</Button>
 						<Button
 							type="submit"
 							data-variant="solid"
-							disabled={!dirty || disabled}
+							disabled={!dirty || amount === null}
 						>
 							Save
 						</Button>
@@ -1629,10 +1825,20 @@ function OccurrenceTable({
 										)}
 										{/* On a phone the Due column is hidden: a due date that isn't
 										    the date shows under it. */}
-										{occurrence && occurrence.dueDate !== occurrence.date && (
+										{occurrence && occurrence.dueDate !== occurrence.date ? (
 											<span className="due-under">
 												due {formatDate(occurrence.dueDate)}
+												{row.provisional && !row.cancelled && (
+													<ProvisionalMark />
+												)}
 											</span>
+										) : (
+											row.provisional &&
+											!row.cancelled && (
+												<span className="provisional-under">
+													<ProvisionalMark />
+												</span>
+											)
 										)}
 									</td>
 									<td className="cell-due">
@@ -1655,6 +1861,9 @@ function OccurrenceTable({
 													<span className="date">
 														{formatDate(occurrence.dueDate)}
 													</span>
+												)}
+												{row.provisional && !row.cancelled && (
+													<ProvisionalMark />
 												)}
 											</>
 										) : (
@@ -1787,6 +1996,7 @@ function changeSummary(
 ) {
 	const changes = series.changes ?? [];
 	let rule = series.rule ?? null;
+	let paused = false;
 	let start = series.start;
 	let payment = series.payment ?? null;
 	let shift = 0;
@@ -1795,8 +2005,9 @@ function changeSummary(
 		if (c === change || c.from > change.from) break;
 		if (c.rule !== undefined) {
 			rule = c.rule ?? null;
+			paused = c.rule === null;
 			start = c.start ?? c.from;
-		}
+		} else if (c.start != null) start = c.start;
 		if (c.payment !== undefined) payment = c.payment ?? null;
 		if (c.shift !== undefined) shift = c.shift ?? 0;
 		patch = { ...patch, ...c.patch };
@@ -1807,13 +2018,15 @@ function changeSummary(
 	// Short on purpose: the new value, and the old one only where it's a figure.
 	if (change.rule !== undefined) {
 		const now = change.rule ?? null;
-		const nowStart = change.start ?? change.from;
+		// A preceding installment can push Once past its original anchor.
+		const nowStart =
+			now && isOneOffRule(now) ? change.from : (change.start ?? change.from);
 		if (!now) parts.push(<Was key="rule" label="Paused" now="" />);
-		else if (!rule)
+		else if (paused)
 			parts.push(
-				<Was key="rule" label="Resumes:" now={ruleLabel(nowStart, now)} />,
+				<Was key="rule" label="Resumes" now={ruleLabel(nowStart, now)} />,
 			);
-		else if (ruleLabel(start, rule) !== ruleLabel(nowStart, now))
+		else if (!rule || ruleLabel(start, rule) !== ruleLabel(nowStart, now))
 			parts.push(<Was key="rule" label="" now={ruleLabel(nowStart, now)} />);
 		else if ((rule.skip ?? "backward") !== (now.skip ?? "backward"))
 			parts.push(
@@ -1823,9 +2036,17 @@ function changeSummary(
 					now={SKIP_TEXT[now.skip ?? "backward"] ?? ""}
 				/>,
 			);
-		else if (now.count != null)
-			parts.push(<Was key="rule" label="" now={ruleLabel(nowStart, now)} />);
+		if (now && !isOneOffRule(now))
+			parts.push(<Was key="end" label="" now={describeEnd(now)} />);
 	}
+	if (
+		change.rule === undefined &&
+		change.start != null &&
+		change.start !== start
+	)
+		parts.push(
+			<Was key="anchor" label="Anchor" now={formatDate(change.start)} />,
+		);
 	if (change.payment !== undefined) {
 		const was = payment ?? {};
 		const now = change.payment ?? {};
@@ -1839,7 +2060,7 @@ function changeSummary(
 					label="Due"
 					now={
 						now.grace
-							? `+${now.grace} ${now.graceUnit === "businessDays" ? "business " : ""}days`
+							? `+${now.grace} ${dayUnit(now.grace, now.graceUnit)}`
 							: "on the date"
 					}
 				/>,
@@ -1979,6 +2200,7 @@ function DetailsDialog({
 	onEdit,
 	onDelete,
 	onSchedule,
+	onDefer,
 	onPaid,
 	onPaidUpTo,
 	onUndo,
@@ -1998,6 +2220,8 @@ function DetailsDialog({
 	onEdit: () => void;
 	onDelete: () => void;
 	onSchedule: () => void;
+	/** Postpones it to the end of the series; absent when the series has no end. */
+	onDefer: (() => void) | undefined;
 	onPaid: () => void;
 	onPaidUpTo: () => void;
 	onUndo: () => void;
@@ -2082,7 +2306,9 @@ function DetailsDialog({
 					</>
 				)}
 			</div>
-			{row.cancelled ? (
+			{row.postponed ? (
+				<p className="hint">{POSTPONED_HINT}</p>
+			) : row.cancelled ? (
 				<div className="choices">
 					<Button onClick={onRestore}>
 						<strong>Restore</strong>
@@ -2114,7 +2340,11 @@ function DetailsDialog({
 					)}
 					<Button onClick={onEdit}>Edit…</Button>
 					<Button onClick={onSchedule}>Change schedule from here…</Button>
-					<Button disabled={!exception} onClick={onUndo}>
+					{onDefer && <Button onClick={onDefer}>Postpone to the end</Button>}
+					<Button
+						disabled={!canUndoOccurrence(state, row.original)}
+						onClick={onUndo}
+					>
 						Undo changes to {formatIndex(row.n, width)}
 					</Button>
 					<Button className="danger" onClick={onDelete}>
@@ -2140,19 +2370,23 @@ function EditDialog({
 	const currentDate = row.occurrence?.date ?? row.original;
 	const [form, setForm] = useState({
 		...row.data,
+		amount: String(row.data.amount),
 		note: row.data.note ?? "",
 		date: currentDate,
 	});
 	const [scope, setScope] = useState<Scope>("only");
 	const patch: Patch = {};
-	for (const key of ["name", "amount", "tag", "group", "note"] as const) {
+	const amount = wholeLira(form.amount, "tr-TR");
+	if (amount !== null && amount !== row.data.amount) patch.amount = amount;
+	for (const key of ["name", "tag", "group", "note"] as const) {
 		const before = key === "note" ? (row.data.note ?? "") : row.data[key];
 		if (form[key] !== before)
 			(patch as Record<string, unknown>)[key] = form[key];
 	}
 	const dateChanged = form.date !== currentDate;
 	const dirty =
-		Object.keys(patch).length > 0 || (dateChanged && scope !== "all");
+		amount !== null &&
+		(Object.keys(patch).length > 0 || (dateChanged && scope !== "all"));
 	const explain: Record<Scope, string> = {
 		only: "Saved as an exception keyed by this occurrence's original date. A new date moves only this one.",
 		following:
@@ -2179,12 +2413,8 @@ function EditDialog({
 			>
 				<div className="grid2">
 					<Labelled label="Amount">
-						<NumberField
-							label="Amount"
-							className="money"
-							min={0}
+						<MoneyField
 							step={100}
-							format={TRY}
 							value={form.amount}
 							onChange={(amount) => setForm({ ...form, amount })}
 						/>
@@ -2246,6 +2476,7 @@ type ComposerKind =
 	| "amount"
 	| "note"
 	| "move"
+	| "defer"
 	| "delete"
 	| "schedule"
 	| "restore"
@@ -2270,6 +2501,7 @@ const KINDS: { value: ComposerKind; label: string; scopes?: Scope[] }[] = [
 	{ value: "unpaid", label: "Mark as unpaid" },
 	{ value: "paidUpTo", label: "Mark paid up to here" },
 	{ value: "move", label: "Move date", scopes: ["only", "following"] },
+	{ value: "defer", label: "Postpone to the end" },
 	{ value: "note", label: "Set note", scopes: ["only", "following", "all"] },
 	{ value: "schedule", label: "Change schedule…" },
 	{ value: "delete", label: "Cancel", scopes: ["only", "following", "all"] },
@@ -2284,22 +2516,27 @@ const SCOPE_LABEL: Record<Scope, string> = {
 
 function StoryComposer({
 	rows,
-	disabled,
+	state,
+	deferrable,
 	replaces,
 	onAdd,
 }: {
 	rows: Row[];
-	disabled: boolean;
+	state: PlaygroundState;
+	/** Whether an occurrence can be postponed to the end (`deferCheck`). */
+	deferrable: (original: string) => ReturnType<typeof deferCheck>;
 	/** Steps after the selected one, which a new step replaces. */
 	replaces: number;
 	onAdd: (action: ComposerAction) => void;
 }) {
+	const disabled = !!state.removed;
 	const [n, setN] = useState(1);
 	const row = rows.find((r) => r.n === n) ?? rows[0];
 	const width = indexWidth(rows);
 	const [kind, setKind] = useState<ComposerKind>("amount");
 	const [scope, setScope] = useState<Scope>("following");
-	const [amount, setAmount] = useState(row?.data.amount ?? 0);
+	const [amountText, setAmount] = useState(String(row?.data.amount ?? 0));
+	const amount = wholeLira(amountText, "tr-TR");
 	const [note, setNote] = useState("");
 	const [date, setDate] = useState(
 		row?.occurrence?.date ?? row?.original ?? "",
@@ -2311,7 +2548,7 @@ function StoryComposer({
 		: "";
 	useEffect(() => {
 		if (!row) return;
-		setAmount(row.data.amount);
+		setAmount(String(row.data.amount));
 		setNote(row.data.note ?? "");
 		setDate(row.occurrence?.date ?? row.original);
 		// oxlint-disable-next-line react-hooks/exhaustive-deps -- keyed on the row's values
@@ -2321,7 +2558,7 @@ function StoryComposer({
 		setN(next);
 		const r = rows.find((x) => x.n === next);
 		if (!r) return;
-		setAmount(r.data.amount);
+		setAmount(String(r.data.amount));
 		setNote(r.data.note ?? "");
 		setDate(r.occurrence?.date ?? r.original);
 		if (r.cancelled) setKind("restore");
@@ -2331,7 +2568,7 @@ function StoryComposer({
 	if (!row) return null;
 	const kinds = row.cancelled
 		? [{ value: "restore" as const, label: "Restore" }]
-		: KINDS;
+		: KINDS.filter((k) => !row.data.paid || k.value !== "defer");
 	const current = kinds.find((k) => k.value === kind) ?? kinds[0];
 	const scopes = "scopes" in current ? current.scopes : undefined;
 	const effectiveScope = scopes && !scopes.includes(scope) ? scopes[0] : scope;
@@ -2350,8 +2587,10 @@ function StoryComposer({
 				: "Every occurrence";
 	const rowDate = row.occurrence?.date ?? row.original;
 	const outcome = ((): { text: ReactNode; noop?: boolean } => {
+		if (row.postponed) return { text: POSTPONED_HINT, noop: true };
 		switch (current.value) {
 			case "amount":
+				if (amount === null) return { text: "", noop: true };
 				return amount === row.data.amount
 					? {
 							text: `${at} is ${formatMoney(amount)}; set a different amount`,
@@ -2417,6 +2656,33 @@ function StoryComposer({
 				};
 			case "schedule":
 				return { text: `Opens the schedule form, changing it from ${at} on` };
+			case "defer": {
+				const check = deferrable(row.original);
+				if (check === "once")
+					return {
+						text: "A one-off payment has no later installment. Use Move date instead.",
+						noop: true,
+					};
+				return check === "ok"
+					? {
+							text: (
+								<>
+									{at} <b>cancelled</b>, paid after the last instead
+								</>
+							),
+						}
+					: check === "noEnd"
+						? {
+								text: "Only a series with an end (a count or an end date) can postpone to its end",
+								noop: true,
+							}
+						: {
+								text: state.series.until
+									? "No later date is free. Use Resume to include payments hidden by the series end."
+									: "This schedule has no free later date for another payment.",
+								noop: true,
+							};
+			}
 			case "delete":
 				return {
 					text:
@@ -2429,7 +2695,9 @@ function StoryComposer({
 						),
 				};
 			case "undo":
-				return { text: `${at} goes back to what the schedule gives` };
+				return canUndoOccurrence(state, row.original)
+					? { text: `Undo edits made to ${at}` }
+					: { text: `${at} has no edits to undo`, noop: true };
 			default:
 				return {
 					text: (
@@ -2446,10 +2714,11 @@ function StoryComposer({
 			className="sheet composer"
 			onSubmit={(e) => {
 				e.preventDefault();
+				if (disabled || outcome.noop) return;
 				onAdd({
 					n: row.n,
 					kind: current.value,
-					amount,
+					amount: amount ?? row.data.amount,
 					note,
 					date,
 					scope: effectiveScope,
@@ -2477,25 +2746,19 @@ function StoryComposer({
 						onChange={(v) => pickRow(Number(v))}
 					/>
 				</FieldRow>
-				<FieldRow label="Action">
-					<Choice<ComposerKind>
-						label="Action"
-						value={current.value}
-						options={kinds.map((k) => ({ ...k, mark: ACTION_MARK[k.value] }))}
-						onChange={setKind}
-					/>
-				</FieldRow>
+				{!row.postponed && (
+					<FieldRow label="Action">
+						<Choice<ComposerKind>
+							label="Action"
+							value={current.value}
+							options={kinds.map((k) => ({ ...k, mark: ACTION_MARK[k.value] }))}
+							onChange={setKind}
+						/>
+					</FieldRow>
+				)}
 				{current.value === "amount" && (
 					<FieldRow label="Amount">
-						<NumberField
-							label="Amount"
-							className="money"
-							min={0}
-							step={500}
-							format={TRY}
-							value={amount}
-							onChange={setAmount}
-						/>
+						<MoneyField step={500} value={amountText} onChange={setAmount} />
 					</FieldRow>
 				)}
 				{current.value === "note" && (

@@ -1,5 +1,9 @@
-import { type Engine, formatICS } from "../../src";
-import type { PlaygroundSeries, PlaygroundState } from "./model";
+import { type CalendarSpec, type Engine, formatICS } from "../../src";
+import {
+	type PlaygroundSeries,
+	type PlaygroundState,
+	resumeSeries,
+} from "./model";
 import type { Op } from "./story";
 import { formatMoney } from "./support";
 
@@ -11,8 +15,8 @@ export interface ExportInput {
 	name: string;
 	title: string;
 	series: PlaygroundSeries;
-	weekendDays: number[];
-	holidays: string[];
+	/** The calendar the dates came from: weekend days, holiday rules and dates, coverage. */
+	calendar: CalendarSpec<string>;
 	from: string;
 	to: string;
 	occurrences: { originalDate: string; date: string; dueDate: string }[];
@@ -49,31 +53,40 @@ const addDays = (iso: string, days: number) => {
 };
 
 /**
- * The range, and the calendar's holidays: all of them, since a date can depend on a holiday far
- * from it (the 245th business day counted from the end of the year depends on all of it).
+ * The calendar as written in the export: every listed holiday, since a date can depend on a
+ * holiday far from it (the 245th business day counted from the end of the year depends on all
+ * of it), with the rules and coverage as they are.
  */
-const range = (input: ExportInput) => ({
-	from: input.from,
-	to: input.to,
-	holidays: [...new Set(input.holidays)].sort(),
-});
+const calendarLiteral = (calendar: CalendarSpec<string>, indent: string) => {
+	const { holidays, ...rest } = calendar;
+	const listed =
+		typeof holidays === "function" || holidays === undefined
+			? []
+			: [...new Set(holidays)].sort();
+	return literal(
+		{
+			...(rest.weekendDays && { weekendDays: rest.weekendDays }),
+			...(listed.length > 0 && { holidays: listed }),
+			...(rest.holidayRules?.length && { holidayRules: rest.holidayRules }),
+			...(rest.covers && { covers: rest.covers }),
+		},
+		indent,
+	);
+};
 
-const engineCode = (input: ExportInput, holidays: string[], indent: string) =>
+const engineCode = (input: ExportInput, indent: string) =>
 	`createEngine({
 ${indent}	calendars: {
-${indent}		default: {
-${indent}			weekendDays: ${JSON.stringify(input.weekendDays).replace(/,/g, ", ")},
-${indent}			holidays: ${literal(holidays, `${indent}\t\t\t`)},
-${indent}		},
+${indent}		default: ${calendarLiteral(input.calendar, `${indent}\t\t`)},
 ${indent}	},
 ${indent}})`;
 
 /** A snippet that builds the same series with payrule and lists the same dates. */
 export function exportCode(input: ExportInput): string {
-	const { from, to, holidays } = range(input);
+	const { from, to } = input;
 	return `import { createEngine } from "payrule";
 
-const engine = ${engineCode(input, holidays, "")};
+const engine = ${engineCode(input, "")};
 
 const series = engine.compile(${literal(input.series, "")});
 
@@ -83,7 +96,7 @@ series.between("${from}", "${to}");
 
 /** A test for the repo's suite: the dates the playground shows become the expectation. */
 export function exportTest(input: ExportInput): string {
-	const { from, to, holidays } = range(input);
+	const { from, to } = input;
 	const rows = input.occurrences
 		.map((o) => `\t\t\t["${o.originalDate}", "${o.date}", "${o.dueDate}"],`)
 		.join("\n");
@@ -91,7 +104,7 @@ export function exportTest(input: ExportInput): string {
 import { createEngine } from "../src";
 
 it(${JSON.stringify(`${input.name}: ${input.title}`)}, () => {
-	const engine = ${engineCode(input, holidays, "\t")};
+	const engine = ${engineCode(input, "\t")};
 	const series = engine.compile(${literal(input.series, "\t")});
 	expect(
 		series
@@ -112,7 +125,7 @@ export function exportInput(
 	engine: Engine<string>,
 	state: PlaygroundState,
 	title: string,
-	calendar: { weekendDays: number[]; holidays: string[] },
+	calendar: CalendarSpec<string>,
 	limit: number,
 ): ExportInput {
 	// A deleted entry has no payments: its series ends before it starts.
@@ -133,7 +146,7 @@ export function exportInput(
 		name: state.data.name,
 		title,
 		series,
-		...calendar,
+		calendar,
 		from,
 		to: last,
 		occurrences: compiled.between(from, last).map((o) => ({
@@ -156,7 +169,7 @@ const hash = (text: string): string => {
 
 /**
  * The entry's next twelve months from `today` as an iCalendar file: one event per occurrence on
- * its due date, cancelled ones included so a calendar that had them removes them.
+ * its due date. Include cancellations under the same UIDs as their active events.
  *
  * `created` is the story's first step (the entry as it was created): its ID supplies the key (older links keep their original hash), so
  * two entries get different UIDs while one entry keeps its UIDs through every later edit.
@@ -170,22 +183,26 @@ export function exportICS(
 	const end = new Date(`${today}T00:00:00Z`);
 	end.setUTCFullYear(end.getUTCFullYear() + 1);
 	end.setUTCDate(end.getUTCDate() - 1);
+	// “Cancel it and all following” hides originals. Resume only that cutoff to recover
+	// their event IDs, keeping the rule's own end, exceptions and due-date window.
+	const { until } = state.series;
 	const occurrences = engine.between(
 		[
 			{
 				key: `entry-${created?.type === "create" && created.id ? created.id : hash(JSON.stringify(created) ?? "")}`,
-				series: state.series,
+				series: until ? resumeSeries(state).series : state.series,
 			},
 		],
 		today,
 		end.toISOString().slice(0, 10),
 		{ by: "dueDate", includeCancelled: true },
 	);
-	// A deleted entry's events are written cancelled, so a calendar that has them removes them.
 	return formatICS(
-		state.removed
-			? occurrences.map((o) => ({ ...o, cancelled: true }))
-			: occurrences,
+		occurrences.map((o) =>
+			state.removed || (until && o.originalDate > until)
+				? { ...o, cancelled: true }
+				: o,
+		),
 		{
 			summary: (o) => {
 				const data = { ...state.data, ...o.patch };

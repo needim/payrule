@@ -96,6 +96,20 @@ body {
 	text-decoration: none;
 }
 
+.mw-app > .mw-note {
+	margin: 4px var(--mw-gutter) 12px;
+}
+
+.mw-storage {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+}
+
+.mw-storage .mw-pill {
+	flex: none;
+}
+
 .mw-main {
 	flex: 1;
 	min-height: 0;
@@ -670,6 +684,22 @@ body {
 	min-width: 0;
 }
 
+.mw-line-control:has([data-slot="date-picker"]) {
+	flex-direction: column;
+	align-items: flex-end;
+}
+
+.mw-line-control > .mw-error {
+	padding-bottom: 10px;
+	text-align: end;
+}
+
+/* The picker keeps the last valid date while the typed replacement is invalid. */
+.mw-form:has([data-slot="date-picker-input"]:invalid)
+	.mw-group:has(.mw-preview-text) {
+	display: none;
+}
+
 /* In the row's flow, but still positioned: on a touch screen ui-sdk widens a trigger's hit
    area with an absolute `::after`, which takes the nearest positioned ancestor's box. Left
    static, that was the whole sheet, and every touch in the form opened the date picker. */
@@ -736,37 +766,30 @@ body {
 	border-radius: 8px;
 }
 
-.mw-count [data-slot="number-input-group"] {
+.mw-count {
+	display: inline-flex;
+	flex-direction: column;
+	align-items: flex-end;
+}
+
+.mw-count .integer-controls {
 	height: 36px;
 	border-color: var(--mw-line);
 	border-radius: 12px;
-	background: var(--background);
 }
 
-.mw-count [data-slot="number-input-group"] {
-	overflow: hidden;
-}
-
-.mw-count [data-slot="number-input-control"] {
+.mw-count .integer-controls input[data-slot="input"] {
 	width: 3rem;
-	height: 100%;
-	border-block: 0;
-	border-radius: 0;
-	background: transparent;
 	font-size: 16px;
 }
 
-.mw-count
-	:is(
-		[data-slot="number-input-decrement"],
-		[data-slot="number-input-increment"]
-	) {
+.mw-count .integer-controls button[data-slot="button"] {
 	width: 36px;
-	height: 100%;
-	border: 0;
-	border-radius: 0;
-	background: transparent;
-	color: var(--muted-foreground);
+}
+
+.mw-count:has(.integer-error) {
+	padding-block: 8px;
+	text-align: end;
 }
 
 /* A row that does something: icon, words, chevron. */
@@ -795,6 +818,12 @@ body {
 .mw-action > svg:first-child {
 	flex: none;
 	color: var(--muted-foreground);
+}
+
+.mw-action > span {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
 }
 
 .mw-action .mw-chevron {
@@ -1020,6 +1049,11 @@ body {
 	flex: none;
 }
 
+.mw-reminder {
+	color: var(--muted-foreground);
+	font-size: 12px;
+}
+
 .mw-row-sub > .mw-chip {
 	height: 19px;
 	margin-block: 0.5px;
@@ -1033,6 +1067,14 @@ body {
 }
 
 @container (max-width: 340px) {
+	.mw-row-open[data-slot="button"] {
+		column-gap: 6px;
+	}
+
+	.mw-row-sub {
+		column-gap: 4px;
+	}
+
 	.mw-weekday {
 		display: none;
 	}
@@ -1064,9 +1106,11 @@ body {
 	line-height: 19.375px;
 }
 
-.mw-count {
+.mw-installment {
 	display: inline-flex;
 	align-items: center;
+	gap: 1px;
+	white-space: nowrap;
 }
 
 .mw-row-count {
@@ -1455,7 +1499,7 @@ body {
 			padding-block: 2px;
 		}
 
-		.mw-amount :is(.mw-amount-sign, [data-slot="number-input-control"]) {
+		.mw-amount :is(.mw-amount-sign, [data-slot="input"]) {
 			height: 36px;
 			font-size: 28px;
 			line-height: 36px;
@@ -1485,6 +1529,10 @@ body {
 	font-size: 14px;
 	line-height: 1.5;
 	text-align: center;
+}
+
+.mw-sheet-note + .mw-note {
+	margin-top: 12px;
 }
 
 /* An occurrence at a glance: which way the money goes, how much, whose, and its marks. */
@@ -1656,12 +1704,8 @@ button.mw-near:active {
 	font-weight: 500;
 }
 
-.mw-amount [data-slot="number-input"] {
-	width: 100%;
+.mw-amount-control {
 	container-type: inline-size;
-}
-
-.mw-amount [data-slot="number-input-group"] {
 	display: flex;
 	align-items: center;
 	justify-content: center;
@@ -1680,7 +1724,7 @@ button.mw-near:active {
 	line-height: 60px;
 }
 
-.mw-amount [data-slot="number-input-control"] {
+.mw-amount [data-slot="input"] {
 	field-sizing: content;
 	width: auto;
 	min-width: 2ch;
@@ -1699,8 +1743,8 @@ button.mw-near:active {
 	caret-color: var(--blue);
 }
 
-.mw-amount [data-slot="number-input-group"]:has(:focus-visible) {
-	outline: none;
+.mw-amount [data-slot="input"]:focus-visible {
+	outline-offset: 3px;
 }
 
 .mw-error {

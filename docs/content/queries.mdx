@@ -290,3 +290,20 @@ That covers the shape too (a `changes` that isn't a list, a rule field PayRule d
 | `validateRule(rule)` | a rule's problems, as messages | a rule on its own |
 
 `validate` and `issues` also report fields nothing reads, like a misspelt `canceled`, which `compile` lets through.
+
+### The stored shape's version
+
+A series you store can say which shape it was written in: set `version` to `SERIES_VERSION` when you save it. A later PayRule that changes the shape can then tell old records from new ones, and this one refuses a record from a newer app (an app opened on an old device, say) instead of misreading it: `compile` throws, and `issues` reports it with the code `"version"`.
+
+```ts twoslash
+import { createEngine, SERIES_VERSION, type Series } from "payrule";
+const engine = createEngine();
+// ---cut---
+const saved: Series = { version: SERIES_VERSION, start: "2026-01-01", rule: { freq: "monthly" } };
+engine.validate(saved); // => []
+
+const fromNewerApp = JSON.parse('{ "version": 2, "start": "2026-01-01" }') as Series;
+engine.issues(fromNewerApp).map((issue) => issue.code); // => ["version"]
+```
+
+A series without `version` is read as the current shape.

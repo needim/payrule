@@ -5,6 +5,7 @@
 	"scripts": {
 		"dev": "vp dev",
 		"test": "vp test run",
+		"test:browser": "node --test scripts/browser.ts",
 		"build": "vp build && vp build --ssr src/entry-server.tsx --outDir dist-server && node scripts/prerender.ts",
 		"preview": "vp preview --outDir dist",
 		"deploy": "cf deploy ./dist"
@@ -29,6 +30,7 @@
 		"cmdk": "1.1.1",
 		"lucide-react": "1.79.0",
 		"pagefind": "1.6.0",
+		"playwright-core": "1.65.2",
 		"rehype-slug": "6.0.0",
 		"remark-gfm": "4.0.1",
 		"shiki": "4.6.0",

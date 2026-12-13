@@ -59,6 +59,7 @@ jobs:
         env:
           # Absolute links in llms.txt when set (Settings → Variables → DOCS_URL).
           SITE_URL: ${{ vars.DOCS_URL }}
+      - run: pnpm test:browser
       - name: Check the deploy
         if: github.event_name == 'pull_request'
         working-directory: docs

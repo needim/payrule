@@ -363,14 +363,9 @@ button,
 	outline: none;
 }
 
-/* Inside a field group the input keeps its resting hairline; the ring on the group is enough. */
-[data-slot="number-input-control"]:focus-visible {
-	border-color: var(--input);
-}
-
 :is([data-slot="input"], textarea[data-slot]):focus-visible,
 :is(
-	[data-slot="number-input-group"],
+	.integer-controls,
 	[data-slot="input-group"],
 	[data-slot="date-input"],
 	[data-slot="time-input"],
@@ -772,16 +767,8 @@ code {
 }
 
 .grid2 [data-slot="input"],
-.grid2 [data-slot="number-input"],
-.grid2 [data-slot="number-input-group"],
 .grid2 [data-slot="date-picker"] {
 	width: 100%;
-}
-
-.grid2 .money [data-slot="number-input-control"] {
-	flex: 1;
-	width: auto;
-	min-width: 0;
 }
 
 .stack {
@@ -829,7 +816,7 @@ code {
 :is(
 	[data-slot="input"],
 	[data-slot="select-trigger"],
-	[data-slot="number-input-group"],
+	.integer-controls,
 	[data-slot="date-picker-input"]
 ) {
 	height: 32px;
@@ -843,7 +830,7 @@ code {
 :is(
 		[data-slot="input"],
 		[data-slot="select-trigger"],
-		[data-slot="number-input-group"],
+		.integer-controls,
 		[data-slot="date-picker-input"]
 	):hover:not([data-disabled]) {
 	border-color: var(--dash);
@@ -882,7 +869,7 @@ html.playground-page :is(input, textarea, select) {
 	min-width: 0;
 }
 
-:is([data-slot="number-input-control"], [data-slot="date-picker-input"]) {
+:is(.integer-controls input, [data-slot="date-picker-input"], .money input) {
 	font-family: var(--font-mono);
 	font-size: 13px;
 	letter-spacing: -0.014em;
@@ -891,23 +878,82 @@ html.playground-page :is(input, textarea, select) {
 
 @media (any-pointer: coarse) {
 	html.playground-page
-		input:is(
-			[data-slot="input"],
-			[data-slot="number-input-control"],
-			[data-slot="date-picker-input"]
-		) {
+		input:is([data-slot="input"], [data-slot="date-picker-input"]) {
 		/* iOS zooms when a smaller editable field takes focus. */
 		font-size: 16px;
 	}
 }
 
-[data-slot="number-input-control"] {
-	width: 3.5rem;
+.integer-controls {
+	display: flex;
+	width: fit-content;
+	overflow: hidden;
+	border: 1px solid var(--input);
+}
+
+.integer-controls button[data-slot="button"],
+.integer-controls input[data-slot="input"] {
+	height: 100%;
+	padding: 0;
+	border: 0;
+	border-radius: 0;
+	background: transparent;
+}
+
+.integer-controls input[data-slot="input"] {
+	width: 3.75rem;
+	border-inline: 1px solid var(--input);
+	text-align: center;
+	outline: none;
+}
+
+.integer-controls button[data-slot="button"] {
+	width: 31px;
+}
+
+.integer-error {
+	display: block;
+	max-width: 15em;
+	margin-top: 6px;
+	color: var(--red);
+	font-size: 13px;
+	line-height: 1.35;
+	text-wrap: balance;
+}
+
+.money {
+	width: min(100%, 11.5rem);
+	min-width: 0;
+}
+
+.money-controls {
+	display: flex;
+	align-items: center;
+	gap: 3px;
+}
+
+.money-controls input {
+	flex: 1;
+	min-width: 0;
+	padding-inline: 3px;
 	text-align: center;
 }
 
-.money [data-slot="number-input-control"] {
-	width: 7.5rem;
+.money-controls button[data-slot="button"] {
+	flex: none;
+	width: 32px;
+	padding: 0;
+}
+
+.money .hint {
+	display: block;
+	margin-top: 6px;
+	color: var(--tone);
+}
+
+.grid2 .money,
+.composer .money {
+	width: 100%;
 }
 
 /* Buttons: a hairline outline on the ground; hover lifts the outline and the text, nothing else
@@ -1977,6 +2023,11 @@ tr.cancelled .due-under {
 	display: none;
 }
 
+/* A provisional due date's mark, under the date on the phone like the due date itself. */
+.provisional-under {
+	display: none;
+}
+
 .amount.changed {
 	color: var(--violet);
 }
@@ -2244,22 +2295,45 @@ tr.divider .from {
 	gap: 8px;
 }
 
-@media (max-width: 560px) {
-	.grid2,
-	.action-grid {
-		grid-template-columns: minmax(0, 1fr);
-	}
-	/* The ledger drops Due on a phone (the details dialog has it), so the amount and status fit.
-	   The column gets no width and its cells no content: they stay in place, so the other
-	   columns keep theirs. (Safari ignores `visibility: collapse` on a column.) */
+/* The ledger follows its pane, not the window: the pane is narrower than the window by the
+   settings and the story beside it. Below 640px the columns tighten; below 560px (a phone) Due
+   goes, as below. */
+.table-wrap {
+	container: ledger / inline-size;
+}
+
+@container ledger (max-width: 639px) {
 	:where(table.ledger-table) {
 		min-width: 0;
 	}
+	.col-n {
+		width: 56px;
+	}
+	.col-amount {
+		width: 112px;
+	}
+	:where(table.ledger-table) td,
+	:where(table.ledger-table) th {
+		padding-inline: 8px;
+	}
+	:where(table.ledger-table) td:first-child,
+	:where(table.ledger-table) th:first-child {
+		padding-left: 12px;
+	}
+}
+
+@container ledger (max-width: 559px) {
+	/* The ledger drops Due on a phone (the details dialog has it), so the amount and status fit.
+	   The column gets no width and its cells no content: they stay in place, so the other
+	   columns keep theirs. (Safari ignores `visibility: collapse` on a column.) */
 	.col-due {
 		width: 0;
 	}
 	.due-under {
 		display: block;
+	}
+	.provisional-under {
+		display: inline-flex;
 	}
 	.cell-due {
 		max-width: 0;
@@ -2281,7 +2355,7 @@ tr.divider .from {
 		width: 104px;
 	}
 	.col-status {
-		width: 92px;
+		width: 100px; /* "Cancelled" */
 	}
 	:where(table.ledger-table) td:first-child,
 	:where(table.ledger-table) th:first-child {
@@ -2294,6 +2368,36 @@ tr.divider .from {
 	/* Only the paid state fits; the note and "moved" are in the row's details. */
 	.badges > :not(:first-child) {
 		display: none;
+	}
+	/* No room for the pencil beside the paid state; the row still opens on a tap or a click. */
+	.row-edit {
+		display: none;
+	}
+	:where(table.ledger-table) td:last-child .badges {
+		padding-right: 0;
+	}
+}
+
+/* Phone width for the tables outside the ledger pane: the docs' examples (one marker per row)
+   and the cash flow (tighter cells). The ledger itself follows its pane, above. */
+@media (max-width: 560px) {
+	.row-marks .mark-dot:not(:first-child) {
+		display: none;
+	}
+	:where(table.ledger-table) td,
+	:where(table.ledger-table) th {
+		padding-inline: 8px;
+	}
+	:where(table.ledger-table) td:first-child,
+	:where(table.ledger-table) th:first-child {
+		padding-left: 12px;
+	}
+}
+
+@media (max-width: 560px) {
+	.grid2,
+	.action-grid {
+		grid-template-columns: minmax(0, 1fr);
 	}
 	.wordmark span {
 		display: none;
@@ -2405,6 +2509,15 @@ tr.divider .from {
 
 .sheet > .hint {
 	padding-bottom: 16px;
+}
+
+.sheet > .hint[data-mark] {
+	color: var(--tone);
+}
+
+.schedule:has([data-slot="date-picker-input"]:invalid)
+	:is(.summary, .preview, .hint, .foot-state) {
+	display: none;
 }
 
 .sheet-foot {
@@ -2524,25 +2637,9 @@ tr.divider .from {
 
 /* Text fields and the composer's choices fill their column; schedule choices stay as wide as their words. */
 .row-control > [data-slot="input"],
-.composer
-	.row-control
-	> :is([data-slot="select-trigger"], [data-slot="number-input"]) {
+.composer .row-control > [data-slot="select-trigger"] {
 	flex: 1;
 	min-width: 0;
-}
-
-/* The composer's amount: its stepper group stretches with the field, the number in the middle. */
-.composer [data-slot="number-input"] {
-	display: flex;
-}
-
-.composer [data-slot="number-input-group"] {
-	flex: 1;
-}
-
-.composer [data-slot="number-input-control"] {
-	flex: 1;
-	width: auto;
 }
 
 /* A switch's label and its note: one column beside the switch, the note under the label's text. */
@@ -2784,11 +2881,8 @@ tr.divider .from {
 	color: var(--red);
 }
 
-/* Today: a red rule where the ledger crosses the (simulated) today. */
-/*
- * Today, in a muted blue: a line drawn above the first date on or after it, taking no height,
- * with today's date on it set like the dates in that column and starting where they start.
- */
+/* The line sits between payments. At the top, leave the chip and its focus ring
+ * below the sticky header instead of overlapping it. */
 tr.today-line td {
 	position: relative;
 	height: 0;
@@ -2796,11 +2890,15 @@ tr.today-line td {
 	border: 0;
 }
 
+tr.today-line:first-child td {
+	height: 12px;
+}
+
 /* Drawn over the rows' hairline, which would win a collapsed-border tie. */
 tr.today-line td::before {
 	content: "";
 	position: absolute;
-	top: -1px;
+	bottom: 0;
 	left: 0;
 	right: 0;
 	height: 1px;
@@ -2810,7 +2908,7 @@ tr.today-line td::before {
 /* A small label sitting on the line, not a box over the rows: it covers only the line. */
 .today-chip {
 	position: absolute;
-	top: -8px;
+	bottom: -6px;
 	left: 12px; /* its text starts where the row numbers start (the cell's 16px padding) */
 	z-index: 1; /* over the band of a change that starts on the next row */
 	height: 14px;
@@ -2931,7 +3029,7 @@ tr.today-line td::before {
 
 .day {
 	position: relative;
-	height: 64px;
+	min-height: 64px;
 	border-right: 1px solid var(--border);
 	border-bottom: 1px solid var(--border);
 }
@@ -2975,6 +3073,73 @@ button.day-body {
 button.day-body:focus-visible {
 	outline-offset: -2px;
 	border-radius: 0;
+}
+
+.day.multiple {
+	display: flex;
+	flex-direction: column;
+	container-type: inline-size;
+	padding-bottom: 4px;
+}
+
+.day.multiple .day-body {
+	flex: 1;
+	min-height: 26px;
+	height: auto;
+	padding: 6px 6px 2px;
+}
+
+.day-count {
+	overflow: hidden;
+	font-size: 10px;
+	color: var(--muted-foreground);
+	text-overflow: ellipsis;
+}
+
+.day .day-payment {
+	position: relative;
+	z-index: 1;
+	justify-content: space-between;
+	flex: none;
+	width: 100%;
+	height: 24px;
+	min-width: 0;
+	gap: 4px;
+	padding: 0 6px;
+	border: 0;
+	border-radius: 0;
+	font-family: var(--font-mono);
+	font-variant-numeric: tabular-nums;
+}
+
+.day-payment:focus-visible {
+	outline-offset: -2px;
+}
+
+.day-payment:hover {
+	text-decoration: underline;
+	text-underline-offset: 2px;
+}
+
+@container (max-width: 86px) {
+	.day-payment .cal-tag {
+		display: none;
+	}
+}
+
+@container (max-width: 58px) {
+	.day.multiple .day-top {
+		gap: 0;
+	}
+	.day.multiple .day-body {
+		padding-inline: 4px;
+	}
+	.day-payment .wide-only {
+		display: none;
+	}
+	.day-payment .narrow-only {
+		display: inline;
+	}
 }
 
 .day-top,
@@ -3781,4 +3946,57 @@ table.flow .running {
 	text-decoration-color: color-mix(in srgb, var(--pink) 75%, transparent);
 	text-underline-offset: 3px;
 	cursor: help;
+}
+
+/* A due date that may still move: a small calendar-clock after it, in the holiday mark. The status
+   cell has no room for a word beside the paid toggle, and the doubt is the due date's. */
+.provisional-mark {
+	display: inline-flex;
+	vertical-align: -1px;
+	width: auto;
+	height: auto;
+	margin-left: 6px;
+	padding: 0;
+	border: 0;
+	border-radius: 0;
+	background: none;
+	color: var(--tone);
+	cursor: help;
+}
+
+.cell-due {
+	white-space: nowrap;
+}
+
+.provisional-mark svg {
+	width: 12px;
+	height: 12px;
+}
+
+/* Above the cash flow: the next payments due, then the reminders before them, on one hairline box
+   like the totals. Stacked: side by side, half the ledger pane left a name a few letters. */
+.flow-next {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	margin: 0 16px;
+	border: 1px solid var(--border);
+	border-radius: 10px;
+}
+
+.flow-next > section {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	min-width: 0;
+	padding: 10px 12px;
+}
+
+.flow-next > section + section {
+	border-top: 1px solid var(--border);
+}
+
+.flow-next .flow-shares > li > span:first-child {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
 }

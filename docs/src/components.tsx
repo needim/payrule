@@ -1,20 +1,24 @@
 import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { jsonKeyMarks, type Mark } from "./marks";
+import { scheduleDateIssue } from "./model";
 import type { PaymentPolicy, Rule } from "../../src";
 import { validateRule } from "../../src";
 import {
 	type DayTarget,
+	dayUnit,
 	describe,
 	fromForm,
 	MONTHS,
 	POSITIONS,
 	ROLLS,
 	type ScheduleForm,
+	type ScheduleValue,
 	TARGETS,
 	toForm,
 	WEEKDAYS,
 } from "./schedule";
 import { diffLines } from "./support";
+import type { DateComparison } from "./story";
 import {
 	Button,
 	Chips,
@@ -79,21 +83,37 @@ const POSITION_OPTIONS = POSITIONS.map((p) => ({
 	value: String(p.value),
 	label: p.label,
 }));
-const GRACE_UNITS: Option<ScheduleForm["graceUnit"]>[] = [
-	{ value: "days", label: "days later" },
-	{ value: "businessDays", label: "business days later" },
-];
+const graceUnits = (count: number): Option<ScheduleForm["graceUnit"]>[] =>
+	(["days", "businessDays"] as const).map((value) => ({
+		value,
+		label: `${dayUnit(count, value)} later`,
+	}));
 
 /** One upcoming occurrence in the form's preview: its date and when it's due. */
 export interface PreviewDate {
+	original: string;
 	date: string;
 	due: string;
 }
 
-export interface ScheduleValue {
-	start: string;
-	rule: Rule | null;
-	payment?: PaymentPolicy;
+export function describeComparison(
+	{ before, after, same, limit }: DateComparison,
+	dirty: boolean,
+) {
+	const count = (n: number) => (n > limit ? `${limit}+` : String(n));
+	const noun = after === 1 ? "payment" : "payments";
+	if (!dirty) return `${count(after)} active ${noun}.`;
+	if (before === 0 && after === 0) return "No active payments.";
+	if (before === after && same === after && after > 0)
+		return after === 1
+			? "The payment keeps its dates."
+			: `All ${after} payments keep their dates.`;
+	if (before === after && after <= limit)
+		return `${after - same} of ${after} ${noun} ${after - same === 1 ? "changes" : "change"} date or due date.`;
+	const totals =
+		before === after ? count(after) : `${count(before)} → ${count(after)}`;
+	const scope = before > limit || after > limit ? ` in the first ${limit}` : "";
+	return `${totals} ${noun}. ${same} unchanged${scope}.`;
 }
 
 export function ScheduleEditor({
@@ -111,37 +131,53 @@ export function ScheduleEditor({
 	rule: Rule | null | undefined;
 	payment: PaymentPolicy | null | undefined;
 	submitLabel: string;
-	onSubmit: (value: ScheduleValue) => void;
+	onSubmit: (value: ScheduleValue, initial: ScheduleValue) => void;
 	/** The first few dates the form would produce, to show before saving. */
-	preview?: (value: ScheduleValue) => PreviewDate[];
+	preview: (
+		value: ScheduleValue,
+		initial: ScheduleValue,
+	) => { dates: PreviewDate[]; error?: string; comparison?: DateComparison };
 	lockStart?: boolean;
 	minStart?: string;
-	note?: ReactNode;
+	note?: ReactNode | ((start: string) => ReactNode);
 }) {
 	const initial = useMemo(
 		() => toForm(start, rule, payment),
 		[start, rule, payment],
 	);
 	const [form, setForm] = useState(initial);
-	useEffect(() => setForm(initial), [initial]);
+	const [intervalValid, setIntervalValid] = useState(true);
+	const [countValid, setCountValid] = useState(true);
+	const [graceValid, setGraceValid] = useState(true);
+	const [revision, setRevision] = useState(0);
+	useEffect(() => {
+		setForm(initial);
+		setRevision((n) => n + 1);
+	}, [initial]);
 	const set = <K extends keyof ScheduleForm>(key: K, value: ScheduleForm[K]) =>
 		setForm((f) => ({ ...f, [key]: value }));
 
 	const result = fromForm(form);
+	const saved = fromForm(initial);
 	const issues = result.rule ? validateRule(result.rule) : [];
-	if (minStart && result.start < minStart)
-		issues.push("Choose the selected payment’s date or a later start.");
+	const dateIssue = scheduleDateIssue(result.start, result.rule, minStart);
+	if (dateIssue) issues.push(dateIssue);
 	if (form.freq === "weekly" && form.weekdays.length === 0)
 		issues.push("Pick at least one weekday.");
 	if (form.freq === "yearly" && form.months.length === 0)
 		issues.push("Pick at least one month.");
-	const dirty = JSON.stringify(result) !== JSON.stringify(fromForm(initial));
+	const invalid = !intervalValid || !countValid || !graceValid;
+	const dirty = invalid || JSON.stringify(result) !== JSON.stringify(saved);
 	const unit = UNIT[form.freq] ?? "";
-	const dates = issues.length === 0 && preview ? preview(result) : [];
+	const { dates, error, comparison } =
+		!invalid && issues.length === 0 ? preview(result, saved) : { dates: [] };
+	if (error) issues.push(error);
+	const canSubmit = dirty && !invalid && issues.length === 0;
 
 	const startRow = (
 		<FieldRow label={form.freq === "none" ? "On" : "Starts"}>
 			<DateField
+				required
 				label="Start date"
 				value={form.start}
 				disabled={lockStart ?? false}
@@ -152,10 +188,11 @@ export function ScheduleEditor({
 
 	return (
 		<form
+			key={revision}
 			className="sheet schedule"
 			onSubmit={(event) => {
 				event.preventDefault();
-				if (!issues.length) onSubmit(result);
+				if (canSubmit) onSubmit(result, saved);
 			}}
 		>
 			<div className="group">
@@ -176,7 +213,8 @@ export function ScheduleEditor({
 						<NumberField
 							label="Interval"
 							min={1}
-							max={52}
+							max={10_000}
+							onValidityChange={setIntervalValid}
 							value={form.interval}
 							onChange={(v) => set("interval", v)}
 						/>
@@ -196,6 +234,22 @@ export function ScheduleEditor({
 						/>
 					</FieldRow>
 				)}
+
+				{/* Only an interval or a position counts weeks; with neither, the start day changes nothing. */}
+				{form.freq === "weekly" &&
+					(form.interval > 1 || form.weekStart !== "MO") && (
+						<FieldRow label="Weeks start">
+							<Choice
+								label="Weeks start on"
+								value={form.weekStart}
+								options={WEEKDAYS.map((w) => ({
+									value: w.code,
+									label: w.long,
+								}))}
+								onChange={(v) => set("weekStart", v)}
+							/>
+						</FieldRow>
+					)}
 
 				{form.freq === "yearly" && (
 					<FieldRow label="In">
@@ -228,7 +282,17 @@ export function ScheduleEditor({
 									<Choice
 										label="Day of the month"
 										value={String(form.monthDay)}
-										options={MONTH_DAY_OPTIONS}
+										options={
+											form.monthDay < -1
+												? [
+														...MONTH_DAY_OPTIONS,
+														{
+															value: String(form.monthDay),
+															label: `${-form.monthDay} from the end`,
+														},
+													]
+												: MONTH_DAY_OPTIONS
+										}
 										onChange={(v) => set("monthDay", Number(v))}
 									/>
 									<span className="muted">of the month</span>
@@ -270,6 +334,8 @@ export function ScheduleEditor({
 									<NumberField
 										label="Number of occurrences"
 										min={1}
+										max={1_000_000}
+										onValidityChange={setCountValid}
 										value={form.count}
 										onChange={(v) => set("count", v)}
 									/>
@@ -278,6 +344,7 @@ export function ScheduleEditor({
 							)}
 							{form.end === "until" && (
 								<DateField
+									required
 									label="Last date"
 									value={form.until}
 									onChange={(v) => set("until", v)}
@@ -293,13 +360,15 @@ export function ScheduleEditor({
 					<NumberField
 						label="Grace period"
 						min={0}
+						max={3660}
+						onValidityChange={setGraceValid}
 						value={form.grace}
 						onChange={(v) => set("grace", v)}
 					/>
 					<Choice
 						label="Grace period unit"
 						value={form.graceUnit}
-						options={GRACE_UNITS}
+						options={graceUnits(form.grace)}
 						onChange={(v) => set("graceUnit", v)}
 					/>
 				</FieldRow>
@@ -313,19 +382,29 @@ export function ScheduleEditor({
 				</FieldRow>
 			</div>
 
-			{note}
+			{typeof note === "function" ? note(result.start) : note}
 
 			<div className="sheet-foot">
-				<p className="summary">
-					{describe(result.start, result.rule, result.payment)}
-				</p>
+				{!invalid && (
+					<p className="summary">
+						{comparison && <span className="muted">Base schedule · </span>}
+						{describe(result.start, result.rule, result.payment)}
+					</p>
+				)}
+				{comparison && (
+					<p className="hint" role="status">
+						Dated edits take priority. {describeComparison(comparison, dirty)}
+					</p>
+				)}
 				{issues.length > 0 ? (
-					<p className="error">{issues.join(" ")}</p>
+					<p className="error" role="alert">
+						{issues.join(" ")}
+					</p>
 				) : (
 					dates.length > 0 && (
 						<ol className="preview" aria-label="Next occurrences">
 							{dates.map((d) => (
-								<li key={d.date}>
+								<li key={d.original}>
 									<span className="preview-date">{shortDate(d.date)}</span>
 									{d.due !== d.date && (
 										<>
@@ -350,15 +429,14 @@ export function ScheduleEditor({
 						<Button
 							type="button"
 							disabled={!dirty}
-							onClick={() => setForm(initial)}
+							onClick={() => {
+								setForm(initial);
+								setRevision((n) => n + 1);
+							}}
 						>
 							Reset
 						</Button>
-						<Button
-							type="submit"
-							data-variant="solid"
-							disabled={!dirty || issues.length > 0}
-						>
+						<Button type="submit" data-variant="solid" disabled={!canSubmit}>
 							{submitLabel}
 						</Button>
 					</div>

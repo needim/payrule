@@ -278,6 +278,50 @@ export const SCENARIOS: Scenario[] = [
 		},
 	},
 	{
+		id: "phone-installments",
+		group: "edits",
+		name: "Installments, one put off",
+		shows:
+			"A payment postponed to the end: cancelled, one more after the last, at its own amount",
+		build(engine) {
+			const s = author(
+				engine,
+				entry(
+					{
+						name: "Phone",
+						type: "expense",
+						amount: 4_500,
+						tag: "installments",
+						group: "Can",
+					},
+					{
+						start: "2026-03-15",
+						rule: { freq: "monthly", byMonthDay: [15], count: 6 },
+						payment: { roll: "following" },
+					},
+				),
+			);
+			s.add(
+				{ type: "paidUpTo", date: s.at(2) },
+				"and all before marked as paid",
+				"paid",
+			);
+			s.add(
+				{ type: "editFollowing", date: s.at(5), patch: { amount: 5_000 } },
+				"amount ₺5.000",
+				"edit",
+				"This and following occurrences (the price goes up)",
+			);
+			s.add(
+				{ type: "defer", date: s.at(3) },
+				"postponed to the end",
+				"edit",
+				"Cancelled here, one more payment after the last, still ₺4.500",
+			);
+			return s.steps;
+		},
+	},
+	{
 		id: "course-fees",
 		group: "schedules",
 		name: "Course fees",

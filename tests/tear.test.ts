@@ -71,7 +71,8 @@ const dates = (s: Series) =>
 
 propTest(
 	"formatRRule then parseRRule gives a rule with the same dates",
-	{ maxRuns: 1000 },
+	// Match the other calendar properties under V8 coverage. Keep all 1,000 round trips.
+	{ maxRuns: 1000, timeout: 30_000 },
 	property(ruleGen, startGen, (rule, start) => {
 		// Only one generated shape has no RRULE spelling: the second
 		// position in a period with just the anchor day.

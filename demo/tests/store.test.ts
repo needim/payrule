@@ -1,6 +1,13 @@
 import { expect, it, vi } from "vite-plus/test";
-import { initialState, reduce, save } from "../src/store.ts";
-import { createEntry } from "../src/model.ts";
+import {
+	DEFAULT_REMINDER,
+	initialState,
+	ledgerChanged,
+	load,
+	reduce,
+	save,
+} from "../src/store.ts";
+import { createEntry, makeEngine, markPaid, monthRows } from "../src/model.ts";
 
 const today = "2026-02-28";
 const bill = createEntry("bill", {
@@ -17,6 +24,7 @@ it("loads the stored ledger, including an intentionally empty one", () => {
 		const stored = { entries, holidays: false, lang: "tr" };
 		expect(initialState(JSON.stringify(stored), today, "en")).toEqual({
 			...stored,
+			reminder: DEFAULT_REMINDER,
 			past: [],
 		});
 	}
@@ -46,6 +54,42 @@ it.each([
 			...bill,
 			series: {
 				...bill.series,
+				changes: [{ from: today, patch: { paid: true } }],
+			},
+		},
+	],
+	[
+		{
+			...bill,
+			series: {
+				...bill.series,
+				exceptions: [{ date: today, patch: { paidAmount: "12" } }],
+			},
+		},
+	],
+	[
+		{
+			...bill,
+			series: {
+				...bill.series,
+				exceptions: [{ date: today, patch: { carriedWithOverride: "false" } }],
+			},
+		},
+	],
+	[
+		{
+			...bill,
+			series: {
+				...bill.series,
+				exceptions: [{ date: today, patch: { carriedWhilePaid: "false" } }],
+			},
+		},
+	],
+	[
+		{
+			...bill,
+			series: {
+				...bill.series,
 				exceptions: [{ date: today, patch: { amount: "12" } }],
 			},
 		},
@@ -58,9 +102,9 @@ it.each([
 	},
 );
 
-it("keeps an unreadable stored ledger intact on initial render and settings changes", () => {
+it("keeps an unreadable ledger intact even after editing or clearing the sample", () => {
 	const setItem = vi.fn();
-	vi.stubGlobal("localStorage", { setItem });
+	vi.stubGlobal("localStorage", { getItem: () => null, setItem });
 	try {
 		const fallback = initialState("bad-json", today, "tr");
 		save(fallback);
@@ -68,6 +112,16 @@ it("keeps an unreadable stored ledger intact on initial render and settings chan
 		expect(setItem).not.toHaveBeenCalled();
 		const edited = reduce(fallback, { type: "replace", entries: [bill] });
 		save(edited);
+		save(reduce(edited, { type: "remove", id: bill.id }));
+		save(reduce(edited, { type: "replace", entries: [] }));
+		expect(setItem).not.toHaveBeenCalled();
+		// An empty browser still stores edits as usual.
+		save(
+			reduce(initialState(null, today, "tr"), {
+				type: "replace",
+				entries: [bill],
+			}),
+		);
 		expect(setItem).toHaveBeenCalledTimes(1);
 		expect(
 			initialState(setItem.mock.calls[0]?.[1], today, "tr").entries,
@@ -75,4 +129,109 @@ it("keeps an unreadable stored ledger intact on initial render and settings chan
 	} finally {
 		vi.unstubAllGlobals();
 	}
+});
+
+it("does not write a sample over storage when reading it failed", () => {
+	const setItem = vi.fn();
+	vi.stubGlobal("navigator", { language: "en" });
+	vi.stubGlobal("localStorage", {
+		getItem() {
+			throw new Error("blocked");
+		},
+		setItem,
+	});
+	try {
+		const state = load(today);
+		expect(ledgerChanged(null)).toBe(false);
+		save(state);
+		save(reduce(state, { type: "put", entry: bill }));
+		expect(setItem).not.toHaveBeenCalled();
+	} finally {
+		vi.unstubAllGlobals();
+	}
+});
+
+it("refuses a stale tab's settings even if it opened a valid ledger", () => {
+	let stored: string | null = JSON.stringify({ entries: [bill] });
+	const setItem = vi.fn((_key: string, value: string) => {
+		stored = value;
+	});
+	vi.stubGlobal("localStorage", { getItem: () => stored, setItem });
+	vi.stubGlobal("navigator", { language: "en" });
+	try {
+		const a = load(today);
+		const b = load(today);
+		expect(ledgerChanged(b.source ?? null)).toBe(false);
+		const paid = markPaid(makeEngine(true), bill, today, true);
+		const changed = reduce(a, { type: "put", entry: paid });
+		const result = save(changed);
+		if (result.status !== "saved") throw new Error(result.status);
+		expect(ledgerChanged(b.source ?? null)).toBe(true);
+		expect(ledgerChanged(result.source)).toBe(false);
+		expect(save(reduce(b, { type: "lang", lang: "tr" })).status).toBe("stale");
+		expect(load(today).entries).toEqual([paid]);
+		expect(setItem).toHaveBeenCalledTimes(1);
+		const next = reduce(changed, { type: "lang", lang: "tr" });
+		expect(save(next, result.source).status).toBe("saved");
+		expect(load(today)).toMatchObject({ lang: "tr", entries: [paid] });
+		expect(JSON.parse(stored)).not.toHaveProperty("source");
+		for (const other of [
+			null,
+			"bad",
+			JSON.stringify({ entries: [{ series: { version: 2 } }] }),
+		]) {
+			stored = other;
+			expect(ledgerChanged(result.source)).toBe(true);
+			expect(save(reduce(b, { type: "reminder", reminder: null })).status).toBe(
+				"stale",
+			);
+			expect(stored).toBe(other);
+		}
+	} finally {
+		vi.unstubAllGlobals();
+	}
+});
+
+it("reports a failed write and allows retry against the last successful snapshot", () => {
+	const setItem = vi.fn().mockImplementationOnce(() => {
+		throw new Error("full");
+	});
+	vi.stubGlobal("localStorage", { getItem: () => null, setItem });
+	try {
+		const state = reduce(initialState(null, today, "en"), {
+			type: "put",
+			entry: bill,
+		});
+		expect(save(state).status).toBe("failed");
+		expect(save(state).status).toBe("saved");
+		expect(setItem.mock.calls[1]).toEqual(setItem.mock.calls[0]);
+	} finally {
+		vi.unstubAllGlobals();
+	}
+});
+
+it("reloads the sample in the selected calendar and keeps both May salaries paid", () => {
+	const date = "2026-06-12";
+	const before = initialState(
+		JSON.stringify({ entries: [bill], holidays: false }),
+		date,
+		"en",
+	);
+	const loaded = reduce(before, { type: "sample", today: date });
+	expect(reduce(loaded, { type: "undo" }).entries).toEqual([bill]);
+	const reopened = initialState(JSON.stringify(loaded), date, "en");
+	const salaries = (state: typeof reopened) =>
+		monthRows(makeEngine(state.holidays), state.entries, "2026-05", date)
+			.filter((row) => row.entry.kind === "income")
+			.map((row) => [row.occurrence.dueDate, row.amount, row.status]);
+	expect(salaries(reopened)).toEqual([
+		["2026-05-01", 62000, "paid"],
+		["2026-05-29", 85000, "paid"],
+	]);
+	const on = reduce(reopened, { type: "holidays", on: true });
+	expect(on.holidays).toBe(true);
+	expect(salaries(on)).toEqual([
+		["2026-05-04", 62000, "paid"],
+		["2026-05-26", 85000, "paid"],
+	]);
 });

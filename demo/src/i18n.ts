@@ -71,8 +71,14 @@ const en = {
 	close: "Close",
 	newAmount: "New amount",
 	newDate: "New date",
-	cancelOne: "This payment is skipped; the rest stay.",
+	invalidDate: "Enter a valid date.",
+	cancelOne: "This payment is skipped. The rest stay.",
 	cancelFollowing: "The series ends before this payment.",
+	cancelPaid: (count: number, amount: string) =>
+		`Your totals will exclude ${count} ${count === 1 ? "payment" : "payments"} marked paid (${amount}).`,
+	cancelAllDates:
+		"This ends the series before its first payment. You can still edit or delete the entry in Data.",
+	noPayments: "Entries with no payments",
 	confirmCancel: "Cancel it",
 	newEntry: "New entry",
 	editing: "Edit entry",
@@ -83,13 +89,28 @@ const en = {
 	repeat: "Repeats",
 	roll: "On a day off",
 	count: "Number of payments",
+	wholeCount: "Enter a whole number from 0 to 600.",
 	countNone: "No end",
-	preview: "Preview",
-	fromNext: "The past stays as it is: changes apply from the next payment on",
-	willChange: "payments change in the year ahead",
+	previewThrough: (date: string) => `Preview through ${date}`,
+	firstDue: "First payment due",
+	firstAmount: "First payment amount",
+	priceConflict:
+		"A scheduled price change would replace this amount before the first payment. Change the schedule first, then edit the payment amount.",
+	paidConflict:
+		"The remaining payments are already paid. Open a payment to correct its amount.",
+	pastConflict:
+		"A later installment was due in the past. Choose “Only this one” to leave it unchanged.",
+	personHistory: (before: string, after: string) =>
+		`All payments, including past and paid ones, will move from ${before} to ${after}. This changes their individual totals.`,
+	kindHistory:
+		"Changing income or expense also changes past totals, including payments already marked paid.",
+	historyTitle: "Apply changes to every payment?",
+	historyConfirm: "Apply to all payments",
+	willChange: (count: number) =>
+		`${count} ${count === 1 ? "payment changes" : "payments change"}`,
 	willAdd: "added",
 	willRemove: "removed",
-	noChange: "No payment changes.",
+	noChange: "No changes to amounts or dates in this period.",
 	endedNote:
 		"This series has ended; only its name, type and person can change.",
 	delete: "Delete entry",
@@ -97,7 +118,6 @@ const en = {
 	deleteText:
 		"The entry and every payment of it, paid ones included, are removed.",
 	deleteConfirm: "Delete forever",
-	keep: "Keep",
 	create: "Add entry",
 	language: "Language",
 	holidays: "Turkish public holidays",
@@ -106,12 +126,24 @@ const en = {
 	exportIcs: "Export calendar (.ics)",
 	exportHint: "The next 12 months of due dates, for any calendar app.",
 	resetSample: "Load the sample household",
+	samplePrompt: "Replace your entries?",
+	sampleReplace:
+		"Loading the sample replaces all current entries and their payment history.",
+	sampleConfirm: "Replace all",
 	clearAll: "Delete everything",
 	clearTitle: "Delete every entry?",
 	clearConfirm: "Delete all entries",
 	storedHere: "Everything is stored in this browser only.",
 	undo: "Undo",
 	saved: "Saved",
+	notSaved: "Not saved",
+	saveFailed: "Couldn’t save. Changes are only in this tab.",
+	retry: "Try again",
+	outdated:
+		"Another tab changed the ledger. Reload to see the latest payments.",
+	reload: "Reload",
+	stale:
+		"Another tab changed the stored data. This tab is unsaved. In Data, select Everyone and copy the entries and settings before reloading.",
 	deleted: "Entry deleted",
 	markedPaid: "Marked paid",
 	markedUnpaid: "Marked unpaid",
@@ -127,16 +159,60 @@ const en = {
 	running: "Running",
 	dataTitle: "Stored data",
 	dataHint:
-		"This is all the app keeps: each entry with its PayRule series. Lists, totals and due dates are computed from it.",
+		"Everyone includes all entries, their PayRule series and your settings in this tab. Select an entry to copy it separately.",
 	copy: "Copy",
+	copyFailed: "Copy failed",
 	copied: "Copied",
 	entry: "Entry",
-	orphans: "edits no longer have a date (the calendar changed under them).",
+	orphans: (count: number) =>
+		count === 1
+			? "1 edit no longer matches a payment date."
+			: `${count} edits no longer match a payment date.`,
 	holiday: "Holiday",
 	madeWith: "A demo of",
 	fullApp: "The full app",
 	required: "Give it a name.",
-	positive: "The amount must be above zero.",
+	wholeAmount: "Enter 1 to 999,999,999 whole liras without kuruş.",
+	reminders: "Reminders",
+	remindersHint:
+		"From the reminder date, each unpaid payment shows how many days are left. Business days skip weekends and, when enabled, public holidays.",
+	remindMe: "Remind me",
+	remindOff: "Off",
+	remindOnDay: "On the due date",
+	dayBefore: "day before",
+	daysBefore: "days before",
+	businessDayBefore: "business day before",
+	businessDaysBefore: "business days before",
+	countIn: "Count in",
+	unitDays: "Days",
+	unitBusinessDays: "Business days",
+	next: "next",
+	nextPayment: "Next payment",
+	dueIn: "Due in",
+	day: "day",
+	days: "days",
+	businessDay: "business day",
+	businessDays: "business days",
+	defer: "Pay it at the end",
+	deferText:
+		"This payment is skipped and the plan gets one more after its last, for the same amount, so as many are still left to pay.",
+	deferAdded: "Added payment",
+	confirmDefer: "Move it to the end",
+	deferred: "Moved to the end",
+	replacementDue: "Replacement due",
+	deferredNote:
+		"This installment already has a payment on another date. Restoring it here would count it twice.",
+	scheduleConflict:
+		"This schedule would lose a payment or overwrite an edit. Choose a different schedule.",
+	calendarConflict:
+		"Holiday setting unchanged. This would change the payment count, move a paid installment to another month or overwrite an edit.",
+	calendarRestored:
+		"Undo also restored the holiday setting to keep all payments and edits.",
+	newer: "Your saved data needs a newer Mini Wageso.",
+	unreadable: "Mini Wageso could not read your saved data.",
+	temporary: "This is the sample household. Changes disappear when you reload.",
+	sampleSaved: "Sample updated",
+	sampleTitle: "Sample data",
 };
 
 type Strings = typeof en;
@@ -206,8 +282,14 @@ const tr: Strings = {
 	close: "Kapat",
 	newAmount: "Yeni tutar",
 	newDate: "Yeni tarih",
-	cancelOne: "Bu ödeme atlanır; diğerleri kalır.",
+	invalidDate: "Geçerli bir tarih gir.",
+	cancelOne: "Bu ödeme atlanır. Diğerleri kalır.",
 	cancelFollowing: "Seri bu ödemeden önce biter.",
+	cancelPaid: (count, amount) =>
+		`Ödendi olarak işaretlenen ${count} ödeme (${amount}) toplamlardan düşecek.`,
+	cancelAllDates:
+		"Seri ilk ödemeden önce biter. Kaydı Veri sekmesinden düzenleyebilir veya silebilirsin.",
+	noPayments: "Ödemesi olmayan kayıtlar",
 	confirmCancel: "İptal et",
 	newEntry: "Yeni kayıt",
 	editing: "Kaydı düzenle",
@@ -218,20 +300,32 @@ const tr: Strings = {
 	repeat: "Tekrar",
 	roll: "Tatile denk gelirse",
 	count: "Ödeme sayısı",
+	wholeCount: "0 ile 600 arasında bir tam sayı gir.",
 	countNone: "Bitiş yok",
-	preview: "Önizleme",
-	fromNext:
-		"Geçmiş olduğu gibi kalır: değişiklikler bir sonraki ödemeden itibaren geçerli",
-	willChange: "ödeme önümüzdeki bir yılda değişir",
+	previewThrough: (date) => `Önizleme · ${date} sonuna kadar`,
+	firstDue: "İlk ödeme vadesi",
+	firstAmount: "İlk ödeme tutarı",
+	priceConflict:
+		"Planlı tutar değişikliği ilk ödemeden önce bu tutarın yerini alacak. Önce takvimi değiştir, sonra ödemenin tutarını düzenle.",
+	paidConflict:
+		"Kalan taksitler zaten ödenmiş. Tutarı düzeltmek için ilgili ödemeyi aç.",
+	pastConflict:
+		"Sonraki taksitlerden birinin vadesi geçmiş. Onu değiştirmemek için yalnızca bu ödemeyi seç.",
+	personHistory: (before, after) =>
+		`Geçmiş ve ödenmiş taksitler dahil tüm ödemeler artık ${before} yerine ${after} adına kaydedilecek. İkisinin de kişisel toplamları değişecek.`,
+	kindHistory:
+		"Gelir ve gider türünü değiştirmek, ödenmiş tutarlar dahil geçmiş ayların toplamlarını da değiştirir.",
+	historyTitle: "Değişiklikler tüm ödemelere uygulansın mı?",
+	historyConfirm: "Tüm ödemelere uygula",
+	willChange: (count) => `${count} ödeme değişir`,
 	willAdd: "eklenir",
 	willRemove: "kalkar",
-	noChange: "Hiçbir ödeme değişmiyor.",
+	noChange: "Bu dönemde tutar ve tarihler değişmiyor.",
 	endedNote: "Bu seri bitmiş; yalnızca adı, türü ve kişisi değişebilir.",
 	delete: "Kaydı sil",
 	deleteTitle: "Bu kayıt silinsin mi?",
 	deleteText: "Kayıt ve ödenenler dahil bütün ödemeleri kaldırılır.",
 	deleteConfirm: "Kalıcı olarak sil",
-	keep: "Vazgeç",
 	create: "Kaydı ekle",
 	language: "Dil",
 	holidays: "Türkiye resmî tatilleri",
@@ -241,12 +335,24 @@ const tr: Strings = {
 	exportHint:
 		"Önümüzdeki 12 ayın vadeleri, herhangi bir takvim uygulaması için.",
 	resetSample: "Örnek haneyi yükle",
+	samplePrompt: "Kayıtların değiştirilsin mi?",
+	sampleReplace:
+		"Örnek hane yüklenince mevcut tüm kayıtların ve ödeme geçmişin silinir.",
+	sampleConfirm: "Tümünü değiştir",
 	clearAll: "Her şeyi sil",
 	clearTitle: "Bütün kayıtlar silinsin mi?",
 	clearConfirm: "Bütün kayıtları sil",
 	storedHere: "Her şey yalnızca bu tarayıcıda saklanır.",
 	undo: "Geri al",
 	saved: "Kaydedildi",
+	notSaved: "Kaydedilemedi",
+	saveFailed: "Kaydedilemedi. Değişiklikler yalnızca bu sekmede.",
+	retry: "Tekrar dene",
+	outdated:
+		"Kayıtlar başka bir sekmede değişti. Güncel ödemeleri görmek için yenile.",
+	reload: "Yenile",
+	stale:
+		"Başka bir sekmede kayıtlar değişti. Buradaki değişiklikler kaydedilmedi. Yenilemeden önce Veri sekmesinde Herkes’i seçip kayıtları ve ayarları kopyala.",
 	deleted: "Kayıt silindi",
 	markedPaid: "Ödendi işaretlendi",
 	markedUnpaid: "Ödenmedi yapıldı",
@@ -261,16 +367,59 @@ const tr: Strings = {
 	running: "Birikimli",
 	dataTitle: "Saklanan veri",
 	dataHint:
-		"Uygulamanın tuttuğu her şey bu: her kayıt ve PayRule serisi. Listeler, toplamlar ve vadeler bundan hesaplanır.",
+		"Herkes seçiliyken bu sekmedeki tüm kayıtları, PayRule serilerini ve ayarları görürsün. Tek bir kaydı kopyalamak için onu seç.",
 	copy: "Kopyala",
+	copyFailed: "Kopyalanamadı",
 	copied: "Kopyalandı",
 	entry: "Kayıt",
-	orphans: "düzenlemenin artık tarihi yok (takvim altlarından değişti).",
+	orphans: (count) =>
+		`${count} düzenleme artık bir ödeme tarihiyle eşleşmiyor.`,
 	holiday: "Tatil",
 	madeWith: "Bir demo:",
 	fullApp: "Uygulamanın tamamı",
 	required: "Bir ad ver.",
-	positive: "Tutar sıfırdan büyük olmalı.",
+	wholeAmount: "Kuruş kullanmadan 1 ile 999.999.999 arasında tam lira gir.",
+	reminders: "Hatırlatmalar",
+	remindersHint:
+		"Hatırlatma günü geldiğinde ödenmemiş kayıtların yanında vadeye kaç gün kaldığını görürsün. Hafta sonları ve ayar açıksa resmî tatiller iş günü sayılmaz.",
+	remindMe: "Hatırlat",
+	remindOff: "Kapalı",
+	remindOnDay: "Vade günü",
+	dayBefore: "gün önce",
+	daysBefore: "gün önce",
+	businessDayBefore: "iş günü önce",
+	businessDaysBefore: "iş günü önce",
+	countIn: "Sayım",
+	unitDays: "Gün",
+	unitBusinessDays: "İş günü",
+	next: "sıradaki",
+	nextPayment: "Sıradaki ödeme",
+	dueIn: "Vadeye kalan",
+	day: "gün",
+	days: "gün",
+	businessDay: "iş günü",
+	businessDays: "iş günü",
+	defer: "Sona ertele",
+	deferText:
+		"Bu ödeme atlanır ve planın sonuna aynı tutarda bir ödeme eklenir; ödenecek ödeme sayısı değişmez.",
+	deferAdded: "Eklenen ödeme",
+	confirmDefer: "Sona ertele",
+	deferred: "Sona ertelendi",
+	replacementDue: "Yeni vade",
+	deferredNote:
+		"Bu taksit başka bir tarihte kayıtlı. Burada geri getirirsen iki kez sayılır.",
+	scheduleConflict:
+		"Bu plan bir ödemenin kaybolmasına veya bir düzenlemenin silinmesine yol açıyor. Farklı bir plan seç.",
+	calendarConflict:
+		"Tatil ayarı değişmedi. Bu işlem ödeme sayısını veya ödenmiş bir taksitin ayını değiştirir ya da bir düzenlemeyi siler.",
+	calendarRestored:
+		"Ödemelerin ve düzenlemelerin korunması için tatil ayarı da geri alındı.",
+	newer:
+		"Kayıtlarını açmak için Mini Wageso’nun daha yeni bir sürümü gerekiyor.",
+	unreadable: "Mini Wageso kayıtlarını okuyamadı.",
+	temporary: "Örnek hanede yaptığın değişiklikler sayfa yenilenince silinir.",
+	sampleSaved: "Örnek hane güncellendi",
+	sampleTitle: "Örnek veriler",
 };
 
 export const STRINGS: Record<Lang, Strings> = { en, tr };
@@ -357,6 +506,7 @@ export interface Formatters {
 	fullDay: (date: string) => string;
 	/** "Fri" */
 	weekday: (date: string) => string;
+	relativeDay: (days: number) => string;
 	/** "Dec" */
 	monthName: (date: string) => string;
 	/** "December 2026" */
@@ -366,13 +516,24 @@ export interface Formatters {
 	sentence: (rule: Rule | null, start: string) => string;
 }
 
-export function formatters(lang: Lang): Formatters {
-	const t = STRINGS[lang];
+export function formatters(lang: Lang, temporary = false): Formatters {
+	const text = STRINGS[lang];
+	const t = temporary
+		? {
+				...text,
+				saved: text.sampleSaved,
+				storedHere: text.temporary,
+				dataTitle: text.sampleTitle,
+			}
+		: text;
 	const currency = new Intl.NumberFormat(locale(lang), {
 		style: "currency",
 		currency: "TRY",
 		currencyDisplay: "narrowSymbol",
 		maximumFractionDigits: 0,
+	});
+	const relative = new Intl.RelativeTimeFormat(locale(lang), {
+		numeric: "auto",
 	});
 	const compact = new Intl.NumberFormat(locale(lang), {
 		style: "currency",
@@ -403,6 +564,7 @@ export function formatters(lang: Lang): Formatters {
 			}).format(forIntl(date)),
 		weekday: (date) =>
 			dateFormat(lang, { weekday: "short" }).format(forIntl(date)),
+		relativeDay: (days) => relative.format(days, "day"),
 		monthName: (date) =>
 			dateFormat(lang, { month: "short" }).format(forIntl(date)),
 		month: (month) =>

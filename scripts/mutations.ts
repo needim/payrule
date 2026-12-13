@@ -36,8 +36,8 @@ const faults = [
 		test: "demo/tests/wageso.tear.ts",
 		assertion: "wageso-payments",
 		file: "demo/src/model.ts",
-		before: "at < from &&",
-		after: "at > from &&",
+		before: "if (amount !== scheduled)",
+		after: "if (amount !== scheduled && !(old === from && date < old))",
 	},
 	{
 		name: "cancelled payments enter the budget",
@@ -52,8 +52,8 @@ const faults = [
 		test: "docs/src/playground.tear.ts",
 		assertion: "story-payments",
 		file: "docs/src/model.ts",
-		before: "const policy = { payment: { grace: 0, ...payment }, shift: 0 };",
-		after: "const policy = { payment: { grace: 0, ...payment } };",
+		before: "shift: 0,",
+		after: "",
 	},
 ];
 const tear = resolveTearBinaryPath();

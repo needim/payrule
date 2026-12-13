@@ -41,6 +41,9 @@ export function stepMark(op: Op): { mark: Mark; label: string } {
 				: { mark: "edited", label: "edited" };
 		case "editAll":
 			return { mark: "edited", label: "edited" };
+		case "defer":
+			// The payment leaves its date for the end of the series: a date that isn't the rule's.
+			return { mark: "moved", label: "postponed" };
 		case "deleteOnly":
 		case "deleteFollowing":
 			return { mark: "cancelled", label: "cancelled" };
@@ -52,6 +55,7 @@ export function stepMark(op: Op): { mark: Mark; label: string } {
 		case "undo":
 			return { mark: "neutral", label: "undone" };
 		case "resume":
+		case "setPayment":
 		case "setSchedule":
 		case "scheduleFrom":
 			return { mark: "schedule", label: "schedule" };
@@ -65,6 +69,7 @@ export const ACTION_MARK: Record<string, Mark> = {
 	amount: "edited",
 	note: "edited",
 	move: "moved",
+	defer: "moved",
 	paid: "edited",
 	paidUpTo: "edited",
 	unpaid: "edited",
@@ -111,7 +116,12 @@ export function rowMarks(
 	for (const { change } of row.changeStarts) {
 		if (change.shift) found.add("moved");
 		if (edits(change.patch)) found.add("edited");
-		if (change.rule || change.start || change.payment) found.add("schedule");
+		if (
+			change.rule !== undefined ||
+			change.start != null ||
+			change.payment !== undefined
+		)
+			found.add("schedule");
 	}
 	const order: Mark[] = ["moved", "edited", "schedule"];
 	return order.filter((mark) => found.has(mark));

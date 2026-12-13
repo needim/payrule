@@ -17,34 +17,38 @@ import {
 	ChevronLeft,
 	ChevronRight,
 	Infinity as InfinityIcon,
+	SlidersHorizontal,
 } from "lucide-react";
 import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import { useApp } from "./App.tsx";
 import {
 	addDays,
 	addMonths,
-	inMonth,
+	dayDiff,
 	monthEnd,
 	monthOf,
 	monthStart,
-	weekdayOf,
 } from "./dates.ts";
 import { holidayOn } from "./holidays.ts";
 import { STATUS_LABELS } from "./i18n.ts";
 import {
+	calendarOf,
 	type Entry,
 	installment,
 	forecast,
 	type ForecastMonth,
 	markPaid,
 	monthRows,
+	nextDue,
 	overdueBefore,
+	remindersDue,
 	PEOPLE,
 	type Row,
 	rowsBetween,
 	totals,
 } from "./model.ts";
-import { Avatar, Choice, fit, Segmented } from "./ui.tsx";
+import { ledgerOf } from "./store.ts";
+import { ActionRow, Avatar, Choice, fit, Group, Segmented } from "./ui.tsx";
 
 const avatar = (person: string) =>
 	`${import.meta.env.BASE_URL}avatars/${person.toLowerCase()}.svg`;
@@ -303,11 +307,15 @@ function useWindow(
 export function RowList({
 	rows,
 	title,
+	reminders,
+	showTotal = true,
 	mark,
 	more,
 }: {
 	rows: readonly Row[];
 	title?: string;
+	reminders?: ReadonlyMap<string, string>;
+	showTotal?: boolean;
 	/** The title's colour, as a mark. */
 	mark?: string;
 	/** Rows left out above these (the title's sum counts them), and the way to them. */
@@ -328,10 +336,12 @@ export function RowList({
 			{title && (
 				<h3 className="mw-group-title" data-mark={mark}>
 					{title}
-					<span>
-						{sum < 0 ? "−" : "+"}
-						{f.money(Math.abs(sum))}
-					</span>
+					{showTotal && (
+						<span>
+							{sum < 0 ? "−" : "+"}
+							{f.money(Math.abs(sum))}
+						</span>
+					)}
 				</h3>
 			)}
 			<ul ref={list} className="mw-group-body mw-rows">
@@ -346,6 +356,7 @@ export function RowList({
 				{first > 0 && <li aria-hidden="true" style={{ height: first * ROW }} />}
 				{rows.slice(first, last).map((row) => {
 					const { entry, occurrence } = row;
+					const reminder = reminders?.get(row.id);
 					const paid = row.status === "paid";
 					const signed = `${entry.kind === "income" ? "+" : "−"}${f.money(row.amount)}`;
 					return (
@@ -389,11 +400,16 @@ export function RowList({
 												occurrence.dueDate,
 												occurrence.dueDate.slice(0, 4) !== today.slice(0, 4),
 											)}
-											<span className="mw-weekday">
-												{" "}
-												· {f.weekday(occurrence.dueDate)}
-											</span>
+											{!reminder && (
+												<span className="mw-weekday">
+													{" "}
+													· {f.weekday(occurrence.dueDate)}
+												</span>
+											)}
 										</span>
+										{reminder && (
+											<span className="mw-reminder">· {reminder}</span>
+										)}
 									</span>
 								</span>
 								<span className="mw-row-end">
@@ -425,7 +441,7 @@ export function Count({ entry, date }: { entry: Entry; date: string }) {
 	const count = installment(engine, entry, date);
 	if (!count) return null;
 	return (
-		<span className="mw-count mw-mono">
+		<span className="mw-installment mw-mono">
 			{count.number}/
 			{count.total ?? (
 				// The font's ∞ is too small to read at this size.
@@ -487,6 +503,27 @@ export function MonthView() {
 				: [],
 		[engine, entries, month, today],
 	);
+	// Label payments already in the month. Only later due dates need their own rows.
+	const { reminders, later, laterTitle } = useMemo(() => {
+		const reminders = new Map<string, string>();
+		const later: Row[] = [];
+		if (month === monthOf(today) && state.reminder) {
+			const due = remindersDue(engine, entries, today, state.reminder);
+			for (const row of due) {
+				const date = row.occurrence.dueDate;
+				reminders.set(row.id, f.relativeDay(dayDiff(today, date)));
+				if (monthOf(date) !== month) later.push(row);
+			}
+			if (!due.length) {
+				const next = nextDue(engine, entries, today);
+				if (next && monthOf(next.occurrence.dueDate) === month)
+					reminders.set(next.id, f.t.next);
+				else if (next) later.push(next);
+				return { reminders, later, laterTitle: f.t.nextPayment };
+			}
+		}
+		return { reminders, later, laterTitle: f.t.nextMonth };
+	}, [engine, entries, today, month, state.reminder, f]);
 	const card = useRef<HTMLElement>(null);
 	const away = useScrolledPast(card);
 	const net = useMemo(() => totals(rows).net, [rows]);
@@ -525,21 +562,37 @@ export function MonthView() {
 					})}
 				/>
 			)}
-			{rows.length > 0 && <RowList rows={rows} title={f.t.payments} />}
+			{rows.length > 0 && (
+				<RowList rows={rows} title={f.t.payments} reminders={reminders} />
+			)}
 			{rows.length === 0 && (
 				<p className="mw-empty">
 					{state.entries.length ? f.t.nothingThisMonth : f.t.noEntries}
 				</p>
+			)}
+			{later.length > 0 && (
+				<RowList
+					rows={later}
+					title={laterTitle}
+					reminders={reminders}
+					showTotal={false}
+				/>
 			)}
 		</div>
 	);
 }
 
 export function CalendarView() {
-	const { engine, today, f, state, month, setMonth } = useApp();
+	const {
+		engine,
+		today,
+		f,
+		month,
+		setMonth,
+		selectedDay: picked,
+		setSelectedDay,
+	} = useApp();
 	const entries = usePeople();
-	const [selection, setPicked] = useState(today);
-	const picked = inMonth(selection, month);
 	// The grid shows the ends of the months beside it too.
 	const byDay = useMemo(() => {
 		const map = new Map<string, Row[]>();
@@ -557,7 +610,9 @@ export function CalendarView() {
 		return map;
 	}, [engine, entries, month, today]);
 	const dayRows = byDay.get(picked) ?? [];
-	const holiday = state.holidays ? holidayOn(picked) : undefined;
+	// Days off as the series see them: the engine's calendar, holidays included when on.
+	const calendar = calendarOf(engine);
+	const holiday = calendar.isHoliday(picked) ? holidayOn(picked) : undefined;
 
 	return (
 		<div className="mw-view">
@@ -570,7 +625,7 @@ export function CalendarView() {
 				today={today}
 				value={picked}
 				onValueChange={(next) => {
-					if (typeof next === "string") setPicked(next);
+					if (typeof next === "string") setSelectedDay(next);
 				}}
 				month={month}
 				onMonthChange={setMonth}
@@ -589,9 +644,8 @@ export function CalendarView() {
 					<CalendarWeeks>
 						{(cell) => {
 							const rows = byDay.get(cell.date) ?? [];
-							const isHoliday =
-								state.holidays && holidayOn(cell.date) !== undefined;
-							const off = weekdayOf(cell.date) % 6 === 0 || isHoliday;
+							const isHoliday = calendar.isHoliday(cell.date);
+							const off = !calendar.isBusinessDay(cell.date);
 							return (
 								<CalendarDay
 									value={cell.date}
@@ -789,35 +843,49 @@ export function ForecastView() {
 }
 
 export function DataView() {
-	const { engine, f, state } = useApp();
+	const { engine, f, state, openEntry } = useApp();
 	const { t } = f;
-	const [id, setId] = useState("all");
-	const [copied, setCopied] = useState(false);
+	const [selected, setId] = useState("all");
+	const id = state.entries.some((e) => e.id === selected) ? selected : "all";
+	const [copyStatus, setCopyStatus] = useState<
+		"copy" | "copied" | "copyFailed"
+	>("copy");
+	useEffect(() => {
+		if (copyStatus === "copy") return;
+		const timer = setTimeout(() => setCopyStatus("copy"), 1800);
+		return () => clearTimeout(timer);
+	}, [copyStatus]);
 	const shown = state.entries.filter(
 		(entry) => id === "all" || entry.id === id,
 	);
 	const json = JSON.stringify(
-		id === "all" ? shown : (shown[0] ?? null),
+		id === "all" ? ledgerOf(state) : (shown[0] ?? null),
 		null,
 		2,
 	);
-	const orphans = state.entries.reduce(
-		(count, entry) => count + engine.compile(entry.series).orphans().length,
-		0,
-	);
+	const ended: Entry[] = [];
+	let orphans = 0;
+	for (const entry of shown) {
+		const plan = engine.compile(entry.series);
+		if (plan.size() === 0) ended.push(entry);
+		orphans += plan.orphans().length;
+	}
 	return (
 		<div className="mw-view">
 			<div className="mw-title">
 				<h2>{t.dataTitle}</h2>
 				<Button
 					className="mw-pill"
-					onClick={() => {
-						void navigator.clipboard?.writeText(json);
-						setCopied(true);
-						setTimeout(() => setCopied(false), 1500);
+					onClick={async () => {
+						try {
+							await navigator.clipboard.writeText(json);
+							setCopyStatus("copied");
+						} catch {
+							setCopyStatus("copyFailed");
+						}
 					}}
 				>
-					{copied ? t.copied : t.copy}
+					{t[copyStatus]}
 				</Button>
 			</div>
 			<p className="mw-lede">{t.dataHint}</p>
@@ -845,9 +913,22 @@ export function DataView() {
 					</div>
 				</div>
 			</div>
+			{ended.length > 0 && (
+				<Group title={t.noPayments}>
+					{ended.map((entry) => (
+						<ActionRow
+							key={entry.id}
+							icon={SlidersHorizontal}
+							onPress={() => openEntry(entry)}
+						>
+							{entry.name} · {entry.person}
+						</ActionRow>
+					))}
+				</Group>
+			)}
 			{orphans > 0 && (
 				<p className="mw-note" data-mark="moved">
-					{orphans} {t.orphans}
+					{t.orphans(orphans)}
 				</p>
 			)}
 			<pre className="mw-json">{json}</pre>

@@ -1,6 +1,7 @@
 // Thin wrappers that put ui-sdk's parts together the way the playground uses them.
+import { isComposing } from "@ui-sdk/core";
 import { Button } from "@ui-sdk/react/button";
-import { ChevronDown, Play, X } from "lucide-react";
+import { ChevronDown, Minus, Play, Plus, X } from "lucide-react";
 import {
 	DatePicker,
 	DatePickerContent,
@@ -14,7 +15,7 @@ import {
 	DialogDescription,
 	DialogTitle,
 } from "@ui-sdk/react/dialog";
-import { Field, FieldLabel } from "@ui-sdk/react/field";
+import { Field, FieldError, FieldLabel } from "@ui-sdk/react/field";
 import { Input } from "@ui-sdk/react/input";
 import {
 	Menu,
@@ -25,13 +26,6 @@ import {
 	MenuSeparator,
 	MenuTrigger,
 } from "@ui-sdk/react/menu";
-import {
-	NumberInput,
-	NumberInputControl,
-	NumberInputDecrement,
-	NumberInputGroup,
-	NumberInputIncrement,
-} from "@ui-sdk/react/number-input";
 import {
 	SegmentedControl,
 	SegmentedControlIndicator,
@@ -53,7 +47,10 @@ import {
 	TooltipShortcut,
 	TooltipTrigger,
 } from "@ui-sdk/react/tooltip";
-import { Fragment, type ReactNode, useCallback, useState } from "react";
+import { Fragment, type ReactNode, useCallback, useId, useState } from "react";
+import { IntegerField, useAmountEditing } from "./numeric-fields";
+import { wholeLira } from "./lira";
+import { formatMoney } from "./support";
 
 export interface Option<T extends string> {
 	value: T;
@@ -181,46 +178,102 @@ export function Choice<T extends string>({
 	);
 }
 
-/** A whole number with step buttons. Empty input falls back to `min`. */
+/** Amount buttons change the price by a convenient increment. A typed price never snaps to it. */
+export function MoneyField({
+	value,
+	onChange,
+	step,
+}: {
+	value: string;
+	onChange: (text: string) => void;
+	step: number;
+}) {
+	const [typing, setTyping] = useState(false);
+	const errorId = useId();
+	const amount = wholeLira(value, "tr-TR");
+	const editing = useAmountEditing(
+		() => {
+			setTyping(true);
+			if (amount !== null && String(amount) !== value) onChange(String(amount));
+		},
+		() => setTyping(false),
+	);
+	const change = (delta: number) => {
+		if (amount !== null && Number.isSafeInteger(amount + delta))
+			onChange(String(Math.max(0, amount + delta)));
+	};
+	return (
+		<div className="money">
+			<div className="money-controls">
+				<Button
+					type="button"
+					aria-label="Decrease amount"
+					disabled={!amount}
+					onClick={() => change(-step)}
+				>
+					<Minus size={14} />
+				</Button>
+				<Input
+					aria-label="Amount"
+					aria-invalid={amount === null}
+					aria-describedby={amount === null ? errorId : undefined}
+					inputMode="numeric"
+					autoComplete="off"
+					value={typing || amount === null ? value : formatMoney(amount)}
+					{...editing}
+					onValueChange={onChange}
+					onKeyDown={(event) => {
+						if (isComposing(event)) return;
+						if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+						event.preventDefault();
+						change(event.key === "ArrowUp" ? step : -step);
+					}}
+				/>
+				<Button
+					type="button"
+					aria-label="Increase amount"
+					disabled={amount === null || !Number.isSafeInteger(amount + step)}
+					onClick={() => change(step)}
+				>
+					<Plus size={14} />
+				</Button>
+			</div>
+			{amount === null && (
+				<span role="alert" className="hint" data-mark="overdue" id={errorId}>
+					Enter whole liras, e.g. 1250.
+				</span>
+			)}
+		</div>
+	);
+}
+
 export function NumberField({
 	value,
 	onChange,
+	onValidityChange,
 	label,
 	min,
 	max,
-	step,
-	format,
-	disabled,
-	className,
 }: {
 	value: number;
 	onChange: (value: number) => void;
+	onValidityChange: (valid: boolean) => void;
 	label: string;
-	min?: number;
-	max?: number;
-	step?: number;
-	format?: Intl.NumberFormatOptions;
-	disabled?: boolean;
-	className?: string;
+	min: number;
+	max: number;
 }) {
 	return (
-		<NumberInput
+		<IntegerField
 			value={value}
-			onValueChange={(next) => onChange(next ?? min ?? 0)}
-			{...(min !== undefined && { min })}
-			{...(max !== undefined && { max })}
-			{...(step !== undefined && { step })}
-			{...(format && { format })}
-			locale="tr-TR"
-			disabled={disabled ?? false}
-			className={className}
-		>
-			<NumberInputGroup>
-				<NumberInputDecrement aria-label={`Decrease ${label.toLowerCase()}`} />
-				<NumberInputControl aria-label={label} />
-				<NumberInputIncrement aria-label={`Increase ${label.toLowerCase()}`} />
-			</NumberInputGroup>
-		</NumberInput>
+			onChange={onChange}
+			onValidityChange={onValidityChange}
+			min={min}
+			max={max}
+			label={label}
+			less={`Decrease ${label.toLowerCase()}`}
+			more={`Increase ${label.toLowerCase()}`}
+			error={`Enter a whole number from ${min} to ${max}.`}
+		/>
 	);
 }
 
@@ -230,27 +283,37 @@ export function DateField({
 	onChange,
 	label,
 	disabled,
+	required = false,
 }: {
 	value: string;
 	onChange: (value: string) => void;
 	label: string;
 	disabled?: boolean;
+	required?: boolean;
 }) {
+	const [empty, setEmpty] = useState(false);
 	return (
-		<DatePicker
-			value={value}
-			onValueChange={(next) => {
-				if (typeof next === "string") onChange(next);
-			}}
-			disabled={disabled ?? false}
-			locale="en-GB"
-			weekStartsOn={1}
-			closeOnSelect
-		>
-			<DatePickerInput aria-label={label} />
-			<DatePickerTrigger aria-label={`Choose ${label.toLowerCase()}`} />
-			<DatePickerContent />
-		</DatePicker>
+		<>
+			<DatePicker
+				required={required}
+				value={required && empty ? null : value}
+				onValueChange={(next) => {
+					setEmpty(next === null);
+					if (typeof next === "string") onChange(next);
+				}}
+				disabled={disabled ?? false}
+				locale="en-GB"
+				weekStartsOn={1}
+				closeOnSelect
+			>
+				<DatePickerInput aria-label={label} />
+				<DatePickerTrigger aria-label={`Choose ${label.toLowerCase()}`} />
+				<DatePickerContent />
+			</DatePicker>
+			{required && (
+				<FieldError className="error">Enter a valid date.</FieldError>
+			)}
+		</>
 	);
 }
 

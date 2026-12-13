@@ -22,14 +22,25 @@ import {
 	useEffect,
 	useMemo,
 	useReducer,
+	useRef,
 	useState,
 } from "react";
 import type { Engine } from "payrule";
-import { monthOf } from "./dates.ts";
+import { inMonth, monthOf } from "./dates.ts";
 import { type Formatters, formatters } from "./i18n.ts";
 import { type Entry, makeEngine, type Row } from "./model.ts";
 import { EntrySheet, OccurrenceSheet, SettingsSheet } from "./sheets.tsx";
-import { type Action, load, reduce, save, type State } from "./store.ts";
+import {
+	type Action,
+	ledgerChanged,
+	ledgerOf,
+	load,
+	reduce,
+	save,
+	saveInTurn,
+	type SaveIssue,
+	type State,
+} from "./store.ts";
 import { CalendarView, DataView, ForecastView, MonthView } from "./views.tsx";
 
 export interface AppContext {
@@ -37,11 +48,12 @@ export interface AppContext {
 	today: string;
 	f: Formatters;
 	state: State;
-	dispatch: (action: Action) => void;
+	dispatch: (action: Action, message?: string) => void;
 	/** Stores an edited entry and offers to undo it. */
 	apply: (entry: Entry, message: string) => void;
-	/** Says what happened, with Undo. */
-	notify: (message: string) => void;
+	selectedDay: string;
+	setSelectedDay: (day: string) => void;
+	newEntryDate: string;
 	month: string;
 	setMonth: (month: string) => void;
 	person: string;
@@ -92,23 +104,61 @@ export function App({
 	/** A state to run on instead of the stored one, never saved (development's test data). */
 	fixed?: State;
 }) {
-	const [state, dispatch] = useReducer(
+	const [state, update] = useReducer(
 		reduce,
 		today,
 		(day) => fixed ?? load(day),
 	);
-	useEffect(() => {
-		if (!fixed) save(state);
-	}, [state, fixed]);
+	const source = useRef(state.source ?? null);
+	const message = useRef<string | undefined>(undefined);
+	const [issue, setIssue] = useState<SaveIssue | null>(null);
+	const [outdated, setOutdated] = useState(false);
+	const [attempt, retry] = useReducer((n: number) => n + 1, 0);
+	const dispatch = useCallback((action: Action, text?: string) => {
+		message.current = text;
+		update(action);
+	}, []);
 	useEffect(() => {
 		document.documentElement.lang = state.lang;
 	}, [state.lang]);
 
 	const engine = useMemo(() => makeEngine(state.holidays), [state.holidays]);
-	const f = useMemo(() => formatters(state.lang), [state.lang]);
+	const f = useMemo(
+		() => formatters(state.lang, state.unreadable),
+		[state.lang, state.unreadable],
+	);
+	useEffect(() => {
+		if (state.calendarConflict === "undo") toast(f.t.calendarRestored);
+	}, [state.calendarConflict, f.t.calendarRestored]);
 
 	const [tab, setTab] = useState<Tab>(tabFromHash);
+	useEffect(() => {
+		const select = () => setTab(tabFromHash());
+		window.addEventListener("hashchange", select);
+		return () => window.removeEventListener("hashchange", select);
+	}, []);
+	useEffect(() => {
+		if (fixed || state.unreadable) return;
+		const check = () => setOutdated(ledgerChanged(source.current));
+		window.addEventListener("storage", check);
+		window.addEventListener("focus", check);
+		document.addEventListener("visibilitychange", check);
+		check();
+		return () => {
+			window.removeEventListener("storage", check);
+			window.removeEventListener("focus", check);
+			document.removeEventListener("visibilitychange", check);
+		};
+	}, [fixed, state.unreadable]);
 	const [month, setMonth] = useState(() => monthOf(today));
+	const [selection, setSelectedDay] = useState(today);
+	const selectedDay = inMonth(selection, month);
+	const newEntryDate =
+		tab === "calendar"
+			? selectedDay
+			: tab === "month"
+				? inMonth(today, month)
+				: today;
 	const [person, setPerson] = useState("all");
 	const [occurrence, setOccurrence] = useState<{
 		id: string;
@@ -126,24 +176,49 @@ export function App({
 		[],
 	);
 
-	const notify = useCallback(
-		(message: string) => {
-			toast(message, {
+	useEffect(() => {
+		let active = true;
+		const finish = (problem: SaveIssue | null) => {
+			if (!active) return;
+			setIssue(problem);
+			const text = message.current;
+			message.current = undefined;
+			if (!text) return;
+			toast(problem ? f.t.notSaved : text, {
 				id: "edit",
 				action: {
 					label: f.t.undo,
 					onAction: () => dispatch({ type: "undo" }),
 				},
 			});
-		},
-		[f],
-	);
+		};
+		if (fixed || state.unreadable) finish(null);
+		else
+			saveInTurn(
+				() => {
+					if (!active) return;
+					const result = save(state, source.current);
+					if (result.status === "saved") {
+						source.current = result.source;
+						setOutdated(false);
+					}
+					finish(
+						result.status === "stale" || result.status === "failed"
+							? result.status
+							: null,
+					);
+				},
+				() => finish("failed"),
+			);
+		return () => {
+			active = false;
+		};
+	}, [state, fixed, attempt, f, dispatch]);
 	const apply = useCallback(
-		(entry: Entry, message: string) => {
-			dispatch({ type: "put", entry });
-			notify(message);
+		(entry: Entry, text: string) => {
+			dispatch({ type: "put", entry }, text);
 		},
-		[notify],
+		[dispatch],
 	);
 
 	const context = useMemo<AppContext>(
@@ -154,7 +229,9 @@ export function App({
 			state,
 			dispatch,
 			apply,
-			notify,
+			selectedDay,
+			setSelectedDay,
+			newEntryDate,
 			month,
 			setMonth,
 			person,
@@ -168,7 +245,19 @@ export function App({
 				setEditing(entry ? entry.id : null);
 			},
 		}),
-		[engine, today, f, state, apply, notify, month, person, ask],
+		[
+			engine,
+			today,
+			f,
+			state,
+			dispatch,
+			apply,
+			selectedDay,
+			newEntryDate,
+			month,
+			person,
+			ask,
+		],
 	);
 
 	const { t } = f;
@@ -208,6 +297,48 @@ export function App({
 							</Button>
 						</header>
 
+						{state.unreadable && (
+							<p className="mw-note" role="status">
+								{state.newer ? t.newer : t.unreadable} {t.temporary}
+							</p>
+						)}
+						{outdated && !issue && (
+							<div
+								className="mw-note mw-storage"
+								role="alert"
+								data-mark="overdue"
+							>
+								<span>{t.outdated}</span>
+								{JSON.stringify(ledgerOf(state)) === source.current && (
+									<Button
+										className="mw-pill"
+										onClick={() => window.location.reload()}
+									>
+										{t.reload}
+									</Button>
+								)}
+							</div>
+						)}
+						{issue && (
+							<div
+								className="mw-note mw-storage"
+								data-mark="overdue"
+								role="alert"
+							>
+								<span>{issue === "stale" ? t.stale : t.saveFailed}</span>
+								{issue === "failed" && (
+									<Button
+										className="mw-pill"
+										onClick={() => {
+											toast.dismiss("edit");
+											retry();
+										}}
+									>
+										{t.retry}
+									</Button>
+								)}
+							</div>
+						)}
 						<main className="mw-main">
 							<TabsPanel value="month">
 								<MonthView />

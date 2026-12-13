@@ -13,7 +13,8 @@ import {
 	formatIndex,
 	indexWidth,
 	type Row,
-	TR_HOLIDAYS,
+	calendarSpec,
+	holidaysBetween,
 } from "../support";
 import { Segmented } from "../ui";
 import { DateCard } from "../views";
@@ -68,10 +69,7 @@ function CalendarUsed({
 	};
 	const from = sorted[0] && shift(sorted[0], -10);
 	const to = sorted.length && shift(sorted[sorted.length - 1], 10);
-	const near =
-		holidays && from && to
-			? TR_HOLIDAYS.filter((h) => h.date >= from && h.date <= to)
-			: [];
+	const near = holidays && from && to ? holidaysBetween(from, to) : [];
 	const off = weekendDays.map((d) => WEEKDAY_NAMES[d - 1]).join(" and ");
 	return (
 		<details className="example-calendar">
@@ -131,12 +129,7 @@ export function Example({
 	const engine = useMemo(
 		() =>
 			createEngine({
-				calendars: {
-					default: {
-						weekendDays,
-						holidays: holidays ? TR_HOLIDAYS.map((h) => h.date) : [],
-					},
-				},
+				calendars: { default: calendarSpec(weekendDays, holidays) },
 			}),
 		[weekendDays, holidays],
 	);
@@ -224,7 +217,7 @@ export function Example({
 			(row) => row.occurrence && row.occurrence.date !== row.original,
 		);
 	const explain = (row: (typeof result.rows)[number]) =>
-		derive(row, state, engine, { weekendDays, useHolidays: holidays });
+		derive(row, state, engine);
 
 	return (
 		<figure className="example" data-pagefind-ignore>
@@ -348,9 +341,7 @@ export function Household({
 	const engine = useMemo(
 		() =>
 			createEngine({
-				calendars: {
-					default: { weekendDays, holidays: TR_HOLIDAYS.map((h) => h.date) },
-				},
+				calendars: { default: calendarSpec(weekendDays, true) },
 			}),
 		[weekendDays],
 	);
@@ -502,12 +493,7 @@ export function Household({
 										<DateCard
 											avatar={record.avatar}
 											title={`${record.name} · paid ${formatDate(paid, true)}, the rule's date ${formatDate(row.original)}`}
-											explain={() =>
-												derive(row, state, engine, {
-													weekendDays,
-													useHolidays: true,
-												})
-											}
+											explain={() => derive(row, state, engine)}
 											trigger={
 												<span
 													// Not the rule's date, whether moved or rolled: amber, like

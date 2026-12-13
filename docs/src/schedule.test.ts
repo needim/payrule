@@ -242,7 +242,7 @@ describe("changing the schedule of a selected row", () => {
 			],
 		} as const;
 		const date = "2026-02-28";
-		const schedule = scheduleAt(series, engine.compile(series), date);
+		const schedule = scheduleAt(series, engine, date);
 		expect(schedule).toMatchObject({
 			rule: { freq: "monthly", count: 3, byMonthDay: [31] },
 			payment: { roll: "following" },

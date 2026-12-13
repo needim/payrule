@@ -15,6 +15,7 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import ts from "typescript";
 import { evaluate, type Result, type VitestRun } from "./mutation-result.ts";
+import { guardSearches } from "./mutation-search.ts";
 import { root, testCopy } from "./test-copy.ts";
 
 const { values } = parseArgs({
@@ -49,14 +50,14 @@ type Mutation = {
 	before: string;
 	after: string;
 };
-const files = readdirSync(join(root, "src"), {
+const sources = readdirSync(join(root, "src"), {
 	recursive: true,
 	encoding: "utf8",
 })
 	.filter((f) => f.endsWith(".ts"))
 	.sort()
-	.map((f) => "src/" + f)
-	.filter((f) => !values.file || values.file === f);
+	.map((f) => "src/" + f);
+const files = sources.filter((f) => !values.file || values.file === f);
 function enumerate(file: string) {
 	const src = ts.createSourceFile(
 		file,
@@ -209,6 +210,18 @@ async function runVitest(bail: boolean): Promise<VitestRun | null> {
 }
 const results: (Mutation & Result)[] = [];
 try {
+	// Keep candidate locations in the original source. Instrument only after
+	// enumeration and after applying each edit at its original offset.
+	const baseline = new Map<string, string>();
+	for (const file of sources) {
+		const target = join(dir, file);
+		const source = readFileSync(target, "utf8");
+		const guarded = guardSearches(source);
+		if (guarded !== source) {
+			baseline.set(file, guarded);
+			writeFileSync(target, guarded);
+		}
+	}
 	// Run the same generated examples against the baseline and every mutant.
 	for (const path of tests) {
 		const file = join(dir, path);
@@ -233,10 +246,9 @@ try {
 		const source = readFileSync(join(root, file), "utf8");
 		assert.equal(source.slice(at, at + before.length), before);
 		const target = join(dir, file);
-		writeFileSync(
-			target,
-			source.slice(0, at) + after + source.slice(at + before.length),
-		);
+		const edited =
+			source.slice(0, at) + after + source.slice(at + before.length);
+		writeFileSync(target, baseline.has(file) ? guardSearches(edited) : edited);
 		const location = file + ":" + line + ":" + column;
 		const result = await evaluate((bail) => {
 			if (!bail)
@@ -245,7 +257,7 @@ try {
 				);
 			return runVitest(bail);
 		}, clean.passed);
-		writeFileSync(target, source);
+		writeFileSync(target, baseline.get(file) ?? source);
 		results.push({ ...mutation, ...result });
 		console.log(
 			result.outcome,

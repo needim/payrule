@@ -22,5 +22,13 @@ export default defineConfig({
 			},
 		},
 	},
-	test: { include: ["tests/**/*.test.ts"] },
+	// Vitest keeps transformed modules in one cache for the whole workspace, keyed by their
+	// content. The root and this package (like the docs) run different copies of vitest (their
+	// peers differ), and an entry one wrote imports its own copy: read by the other, `describe` finds no runner
+	// ("Cannot read properties of undefined (reading 'config')"), even when the root runs this
+	// package's tests with `--root`. The suites are small: they run without the cache.
+	test: {
+		include: ["tests/**/*.test.ts"],
+		fsModuleCache: false,
+	},
 });

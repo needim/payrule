@@ -17,6 +17,7 @@ type Row = {
 };
 type Fork =
 	| { op: "reschedule"; phone: number; laptop: number }
+	| { op: "split"; first: number; second: number; month: number }
 	| { op: "push"; anchor: string | null; grace: number }
 	| { op: "bill"; date: string; amount: number; other: number | null };
 type Action =
@@ -65,6 +66,15 @@ const sync: Model<State, Action> = model<State, Action>({
 						op: "reschedule",
 						phone: g.int(1, 30),
 						laptop: g.int(1, 30),
+					}),
+				),
+				generated(
+					"split",
+					g.object({
+						op: "split",
+						first: g.int(1, 28),
+						second: g.int(1, 28),
+						month: g.int(1, 11),
 					}),
 				),
 				generated(
@@ -129,6 +139,19 @@ const sync: Model<State, Action> = model<State, Action>({
 					patch: { amount: 200 },
 				}),
 			};
+		} else if (a.op === "split") {
+			const move = (from: string, day: number, amount: number) =>
+				engine.rescheduleFrom(
+					s.base,
+					from,
+					{ freq: "monthly", byMonthDay: [day] },
+					{ patch: { amount } },
+				);
+			s.pending = {
+				edit: a,
+				phone: move(s.base.start, a.first, 1200),
+				laptop: move(monthlyDate(s.base.start, a.month), a.second, 2100),
+			};
 		} else if (a.op === "bill") {
 			const item = s.rows.find((r) => r.date === a.date);
 			if (!item) throw new Error("Unknown bill");
@@ -169,6 +192,23 @@ const sync: Model<State, Action> = model<State, Action>({
 					amount: i >= 6 ? 200 : null,
 				}));
 				conflict = edit.phone !== edit.laptop;
+			} else if (edit.op === "split") {
+				// A day before January 15 starts in February. The second price
+				// can start in the same month as the final payment at the first
+				// price only if its day is strictly later.
+				const firstOffset = edit.first < 15 ? 1 : 0;
+				const secondOffset =
+					edit.first < 15 && edit.second <= edit.first ? 1 : 0;
+				s.rows = Array.from({ length: 12 }, (_, i) => {
+					const first = i < edit.month;
+					const date = monthlyDate(
+						s.base.start,
+						i + (first ? firstOffset : secondOffset),
+						first ? edit.first : edit.second,
+					);
+					return { ...row(date), amount: first ? 1200 : 2100 };
+				});
+				conflict = false;
 			} else {
 				const item = s.rows.find((r) => r.date === edit.date);
 				if (!item) throw new Error("Unknown bill");

@@ -9,11 +9,13 @@ import {
 	redoStory,
 	type History,
 } from "./history";
-import { initialState } from "./model";
+import { initialState, scheduleAt } from "./model";
+import { fromForm, toForm } from "./schedule";
 import {
 	followingEdit,
 	followingSchedule,
 	replay,
+	scheduleEdit,
 	type Op,
 	type Step,
 } from "./story";
@@ -37,6 +39,7 @@ const create: Step = {
 type Action =
 	| { op: "shift"; days: number; amount: number }
 	| { op: "schedule"; day: number; grace: number }
+	| { op: "policy"; grace: number }
 	| { op: "paid"; date: string }
 	| { op: "price"; date: string; amount: number }
 	| { op: "undo" }
@@ -98,6 +101,7 @@ const playground: Model<State, Action> = model<State, Action>({
 					"schedule",
 					g.object({ op: "schedule", day: g.int(1, 28), grace: g.int(0, 7) }),
 				),
+				generated("policy", g.object({ op: "policy", grace: g.int(1, 7) })),
 			);
 		else {
 			const date = g.element(payments(s).map((p) => p.original));
@@ -153,6 +157,19 @@ const playground: Model<State, Action> = model<State, Action>({
 					r.due = r.date;
 					r.amount = a.amount;
 				}
+		} else if (a.op === "policy") {
+			const { steps, selected: index } = s.history.now;
+			const { series } = replay(steps, engine)[index].state;
+			const { rule, payment } = scheduleAt(series, engine, selected);
+			const form = toForm(selected, rule, payment);
+			op = scheduleEdit(
+				fromForm({ ...form, grace: a.grace }),
+				fromForm(form),
+				selected,
+			);
+			for (const r of rows)
+				if (r.original >= selected) r.due = addDays(r.date, a.grace);
+			s.shareNext = true;
 		} else if (a.op === "schedule") {
 			op = followingSchedule(selected, {
 				start: selected,
@@ -182,7 +199,10 @@ const playground: Model<State, Action> = model<State, Action>({
 		const story = appendStep(s.history.now, {
 			op,
 			text: a.op,
-			tone: op.type === "scheduleFrom" ? "schedule" : "edit",
+			tone:
+				op.type === "scheduleFrom" || op.type === "setPayment"
+					? "schedule"
+					: "edit",
 		});
 		s.history = recordStory(s.history, a.op, story);
 		s.versions.splice(++s.cursor, Infinity, rows);

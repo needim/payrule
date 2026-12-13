@@ -70,6 +70,24 @@ exports[`corpus > 31st, day after in short months 1`] = `
 2027-12-31 → 2027-12-31 due 2027-12-31"
 `;
 
+exports[`corpus > A February deferral still has a replacement after the March schedule changes 1`] = `
+"2026-01-15 → 2026-01-15 due 2026-01-15
+2026-02-15 → 2026-02-15 due 2026-02-15 cancelled
+2026-03-05 → 2026-03-05 due 2026-03-05
+2026-04-05 → 2026-04-05 due 2026-04-05
+2026-05-05 → 2026-05-05 due 2026-05-05"
+`;
+
+exports[`corpus > A counted middle phase keeps all three payments after both neighbours move 1`] = `
+"2026-01-14 → 2026-01-14 due 2026-01-14
+2026-02-14 → 2026-02-14 due 2026-02-14
+2026-02-21 → 2026-02-21 due 2026-02-21 {"amount":1200}
+2026-03-05 → 2026-03-05 due 2026-03-05 {"amount":1200}
+2026-03-12 → 2026-03-12 due 2026-03-12 {"amount":1200}
+2026-03-19 → 2026-03-19 due 2026-03-19 {"amount":2100}
+2026-04-19 → 2026-04-19 due 2026-04-19 {"amount":2100}"
+`;
+
 exports[`corpus > A dated price and grace override a schedule that starts on the same day 1`] = `
 "2026-01-01 → 2026-01-01 due 2026-01-01 {"amount":100}
 2026-01-08 → 2026-01-08 due 2026-01-08 {"amount":100}
@@ -87,11 +105,26 @@ exports[`corpus > A deferred leap-day installment keeps its price while the occu
 2028-07-05 → 2028-07-05 due 2028-07-06 {"amount":240}"
 `;
 
+exports[`corpus > A merged deferral carries the amount once and leaves the receipt on February 1`] = `
+"2026-01-15 → 2026-01-15 due 2026-01-15
+2026-02-15 → 2026-02-15 due 2026-02-15 cancelled {"amount":200,"paid":true,"note":"receipt"}
+2026-03-15 → 2026-03-15 due 2026-03-15
+2026-05-15 → 2026-05-15 due 2026-05-15
+2026-07-15 → 2026-07-15 due 2026-07-15 {"amount":200}"
+`;
+
 exports[`corpus > A move back to the original day overrides the shift 1`] = `
 "2026-01-15 → 2026-01-18 due 2026-01-18
 2026-02-15 → 2026-02-15 due 2026-02-15 moved {"paid":true}
 2026-03-15 → 2026-03-18 due 2026-03-18
 2026-04-15 → 2026-04-18 due 2026-04-18"
+`;
+
+exports[`corpus > A phase selected by its first payment keeps both installments at the new price 1`] = `
+"2026-01-07 → 2026-01-07 due 2026-01-07
+2026-02-07 → 2026-02-07 due 2026-02-07
+2026-03-05 → 2026-03-05 due 2026-03-05 {"amount":2500}
+2026-04-05 → 2026-04-05 due 2026-04-05 {"amount":2500}"
 `;
 
 exports[`corpus > A pushed leap-day rule retains the odd-year anchor it passed 1`] = `
@@ -1422,6 +1455,16 @@ exports[`corpus > Future installments brought into a closed billing window 1`] =
 2026-02-10 → 2026-01-29 due 2026-01-29"
 `;
 
+exports[`corpus > Installments with one put off to the end after a raise 1`] = `
+"2026-03-15 → 2026-03-15 due 2026-03-16 {"paid":true}
+2026-04-15 → 2026-04-15 due 2026-04-15 {"paid":true}
+2026-05-15 → 2026-05-15 due 2026-05-15 cancelled
+2026-06-15 → 2026-06-15 due 2026-06-15
+2026-07-15 → 2026-07-15 due 2026-07-16 {"amount":5000}
+2026-08-15 → 2026-08-15 due 2026-08-17 {"amount":5000}
+2026-09-15 → 2026-09-15 due 2026-09-15 {"amount":4500}"
+`;
+
 exports[`corpus > Insurance on 29 February 1`] = `
 "2024-02-29 → 2024-02-29 due 2024-02-29 {"paid":true}
 2025-02-28 → 2025-02-28 due 2025-02-28 {"paid":true}
@@ -1964,6 +2007,22 @@ exports[`corpus > Sunday-start fortnight across New Year 1`] = `
 2026-01-13 → 2026-01-13 due 2026-01-13
 2026-01-25 → 2026-01-25 due 2026-01-25
 2026-01-27 → 2026-01-27 due 2026-01-27"
+`;
+
+exports[`corpus > Three merged schedules keep a dated price before the two pushed phases 1`] = `
+"2026-01-05 → 2026-01-05 due 2026-01-05
+2026-02-05 → 2026-02-05 due 2026-02-05 {"amount":1200}
+2026-03-03 → 2026-03-03 due 2026-03-03 {"amount":3000}
+2026-04-03 → 2026-04-03 due 2026-04-03 {"amount":3000}
+2026-05-01 → 2026-05-01 due 2026-05-01 {"amount":3000}
+2026-06-01 → 2026-06-01 due 2026-06-01 {"amount":3000}"
+`;
+
+exports[`corpus > Two devices split one loan at different installments and keep both prices 1`] = `
+"2026-02-07 → 2026-02-07 due 2026-02-07 {"amount":1100}
+2026-03-07 → 2026-03-07 due 2026-03-07 {"amount":1100}
+2026-04-05 → 2026-04-05 due 2026-04-05 {"amount":1400}
+2026-05-05 → 2026-05-05 due 2026-05-05 {"amount":1400}"
 `;
 
 exports[`corpus > Two pushed schedules share one boundary after a leap-day move 1`] = `
