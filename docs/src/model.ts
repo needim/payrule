@@ -28,6 +28,16 @@ export type PlaygroundSeries = Series<string, Patch>;
 const postponed = Symbol("postponed");
 type Replacement = { date: string; carried?: Patch };
 
+// The story records "Once" explicitly. Keep it with its phase if another edit moves
+// that phase, without adding a field to PayRule's JSON or treating a daily count of 1 as Once.
+const once = Symbol("once");
+const oneOffRule = Object.freeze({
+	freq: "daily",
+	count: 1,
+	[once]: true,
+} as const);
+export const isOneOffRule = (rule: Rule) => once in rule;
+
 export interface PlaygroundState {
 	data: EntryData;
 	series: PlaygroundSeries;
@@ -61,9 +71,10 @@ export function keepPostponements(
 	engine: Engine<string>,
 	after: PlaygroundState,
 ): PlaygroundState {
+	// Reject an invalid schedule before it can be saved as an unreadable story.
+	const next = engine.compile(fullSchedule(after.series));
 	const pairs = after[postponed];
 	if (!pairs) return after;
-	const next = engine.compile(fullSchedule(after.series));
 	for (const [source, replacement] of pairs) {
 		if (!next.isOriginal(source) || !next.isOriginal(replacement.date))
 			throw new Error(
@@ -91,6 +102,7 @@ export const initialState: PlaygroundState = {
 export function clean<T>(value: T): T {
 	if (Array.isArray(value)) return value.map(clean) as T;
 	if (value && typeof value === "object") {
+		if (once in value) return value;
 		const result: Record<string, unknown> = {};
 		for (const [key, v] of Object.entries(value)) {
 			// A change can pause the rule or clear a policy, including with an empty policy.
@@ -266,10 +278,9 @@ export function editAll(
 		data,
 		series: clean({
 			...state.series,
-			changes: state.series.changes?.map((c) => ({
-				...c,
-				patch: strip(c.patch),
-			})),
+			changes: state.series.changes
+				?.map((c) => ({ ...c, patch: strip(c.patch) }))
+				.filter((c) => Object.keys(clean(c)).length > 1),
 			exceptions: state.series.exceptions
 				?.map((e) => ({ ...e, patch: strip(e.patch) }))
 				.filter((e) => Object.keys(clean(e)).length > 1),
@@ -302,6 +313,25 @@ export const restore = (
 	original: string,
 ) => editException(engine, state, original, { cancelled: null });
 
+function phaseAt(series: PlaygroundSeries, original: string) {
+	let phase: Change<string, Patch> | undefined;
+	for (const c of series.changes ?? []) {
+		if (
+			c.rule !== undefined &&
+			c.from <= original &&
+			(!phase || c.from >= phase.from)
+		)
+			phase = c;
+	}
+	return phase;
+}
+
+function isOnce(series: PlaygroundSeries, original: string) {
+	const phase = phaseAt(series, original);
+	const rule = phase ? phase.rule : series.rule;
+	return !rule || isOneOffRule(rule);
+}
+
 /**
  * "Pay it at the end": PayRule's `deferOccurrence` cancels this occurrence and lengthens the
  * series by one, and the added payment takes its data. Whether it was paid stays with the date.
@@ -316,6 +346,8 @@ export function deferOccurrence(
 	const before = engine.compile(state.series);
 	const payment = before.occurrence(original);
 	if (!payment) throw new Error("This payment is missing.");
+	if (isOnce(state.series, original))
+		throw new Error("A one-off payment has no later installment.");
 	if (payment.patch?.paid ?? state.data.paid)
 		throw new Error("This payment is already paid.");
 	// Everything but whether it was paid goes with the payment: its own amount, name or note.
@@ -336,6 +368,17 @@ export function deferOccurrence(
 		throw new Error("No replacement payment was added.");
 	if (partOfPostponement(state, replacement.originalDate))
 		throw new Error("Another postponement already uses this replacement.");
+	if (isOnce(series, replacement.originalDate))
+		throw new Error("The last payment is a one-off.");
+	if (
+		state.series.until &&
+		engine
+			.compile(fullSchedule(state.series))
+			.isOriginal(replacement.originalDate)
+	)
+		throw new Error(
+			"The replacement would take a hidden payment. Resume the series first.",
+		);
 	if (
 		(today && replacement.dueDate < today) ||
 		before.next(replacement.dueDate, { by: "dueDate", inclusive: true })
@@ -343,9 +386,21 @@ export function deferOccurrence(
 		throw new Error(
 			"The new payment must come due after all current payments and cannot be overdue.",
 		);
-	const carried = series.exceptions?.find((e) => e.date === added)?.patch;
+	// The postponed debt keeps its price, even if it matches today's rate.
+	// The engine already carries differences. Keep explicit edits as well.
+	const patch = {
+		...series.exceptions?.find((e) => e.date === original)?.patch,
+		amount: payment.patch?.amount ?? state.data.amount,
+	};
+	// Paid stays with the date. Only override an inherited paid flag.
+	if (replacement.patch?.paid ?? state.data.paid) patch.paid = false;
+	else delete patch.paid;
+	const extended = engine.editOccurrence(series, replacement.originalDate, {
+		patch,
+	});
+	const carried = extended.exceptions?.find((e) => e.date === added)?.patch;
 	return {
-		...withSeries(state, series),
+		...withSeries(state, extended),
 		[postponed]: new Map(state[postponed]).set(original, {
 			date: replacement.originalDate,
 			carried: carried ?? undefined,
@@ -359,8 +414,7 @@ export function deferCheck(
 	original: string,
 	today?: string,
 ): "ok" | "noEnd" | "once" | "blocked" {
-	if (!state.series.rule && !state.series.changes?.some((c) => c.rule))
-		return "once";
+	if (isOnce(state.series, original)) return "once";
 	if (engine.compile(state.series).size() === null) return "noEnd";
 	try {
 		deferOccurrence(engine, state, original, today);
@@ -388,11 +442,19 @@ export function setPaid(
 	original: string,
 	paid: boolean,
 ): PlaygroundState {
+	// Usually clearing the flag is enough. A shared entry may inherit "paid"
+	// from the entry itself or from a change that applies to several dates.
+	const inherited =
+		!paid &&
+		(engine
+			.compile({ ...state.series, exceptions: undefined })
+			.occurrence(original)?.patch?.paid ??
+			state.data.paid);
 	return editException(
 		engine,
 		state,
 		original,
-		paid ? { patch: { paid: true } } : { unset: ["paid"] },
+		paid || inherited ? { patch: { paid } } : { unset: ["paid"] },
 	);
 }
 
@@ -428,21 +490,48 @@ export function undoOccurrence(
 	return carried ? editOnly(engine, reset, original, carried) : reset;
 }
 
+// Older stories and authored changes describe a full schedule. Edits made
+// in the form can instead leave the end or the recurrence up to replay.
+export type ScheduleChange = "repeat" | "end" | "both";
+
 /** Changes the schedule of the whole series. */
 export function setSchedule(
 	state: PlaygroundState,
 	start: string,
 	rule: Rule | null,
-	payment: PaymentPolicy | undefined,
+	payment: PaymentPolicy | null | undefined,
+	change?: ScheduleChange,
 ): PlaygroundState {
+	if (change === "repeat" && rule) rule = withEnd(rule, state.series.rule);
+	if (change === "end") {
+		if (!state.series.rule)
+			throw new Error("A one-off payment has no schedule to end.");
+		rule = withEnd(state.series.rule, rule);
+		start = state.series.start;
+	}
 	return withSeries(state, {
 		...state.series,
 		start,
 		rule: rule ?? undefined,
-		payment,
+		payment:
+			change && payment === undefined
+				? state.series.payment
+				: (payment ?? undefined),
 		// Changes before the new start no longer apply.
 		changes: state.series.changes?.filter((c) => c.from >= start),
 	});
+}
+
+/** A due date edit leaves the rule, its anchor, shifts and later policies alone. */
+export function setPayment(
+	engine: Engine<string>,
+	state: PlaygroundState,
+	payment: PaymentPolicy | null,
+	date?: string,
+): PlaygroundState {
+	return date === undefined
+		? withSeries(state, { ...state.series, payment: payment ?? undefined })
+		: addChange(engine, state, { from: date, payment });
 }
 
 /** What the schedule editor should show for this occurrence and those still to come. */
@@ -472,7 +561,8 @@ export function scheduleAt(
 		if (change.start != null) anchor = change.start;
 		if (change.payment !== undefined) payment = change.payment;
 	}
-	if (!rule) return { rule, payment };
+	if (!rule || isOneOffRule(rule)) return { rule: null, payment, anchor };
+	const source = rule;
 	rule = { ...rule };
 	if (rule.count != null) {
 		const compiled = engine.compile(fullSchedule(series));
@@ -494,7 +584,81 @@ export function scheduleAt(
 		if (rule.freq === "yearly" && !rule.byMonth?.length)
 			rule.byMonth = [Number(anchor.slice(5, 7))];
 	}
-	return { rule, payment };
+	return { rule, payment, anchor, source };
+}
+
+/** Take the recurrence from one rule and the end from another. */
+export function withEnd(rule: Rule, end?: Rule | null): Rule {
+	const { count: _count, until: _until, ...repeats } = rule;
+	return {
+		...repeats,
+		...(end?.count != null && { count: end.count }),
+		...(end?.until != null && { until: end.until }),
+	};
+}
+
+// Compare the values the form edits. A saved rule may include explicit defaults
+// and a shared link can list the fields in a different order.
+export function sameRule(left: Rule | null, right: Rule | null) {
+	if (!left || !right) return left === right;
+	const fields = [
+		...new Set([...Object.keys(left), ...Object.keys(right)]),
+	].sort();
+	const values = (rule: Rule) =>
+		JSON.stringify(
+			clean({
+				...rule,
+				interval: rule.interval ?? 1,
+				weekStart: rule.weekStart ?? "MO",
+			}),
+			fields,
+		);
+	return values(left) === values(right);
+}
+
+// Start the new count on the selected day with the existing anchor and shift.
+function changeEnd(
+	engine: Engine<string>,
+	state: PlaygroundState,
+	original: string,
+	anchor: string,
+	source: Rule,
+	rule: Rule,
+	payment?: PaymentPolicy | null,
+): PlaygroundState {
+	const next = addChange(engine, state, {
+		from: original,
+		start: anchor,
+		// A later start-only change can still supply a different default day.
+		rule: withEnd(source, rule),
+		payment,
+	});
+	const changes = next.series.changes ?? [];
+	const later = changes.filter((c) => c.from > original);
+	if (!rule.count || !later.some((c) => c.rule !== undefined)) return next;
+	// A longer count can push later schedules. Measure it from the same
+	// anchor, including the dates before the selection only in this probe.
+	// Starting the probe on a spill would lose the preceding month's date.
+	const start = anchor < original ? anchor : original;
+	const calendar = state.series.calendar;
+	const repeats = withEnd(start === anchor ? source : rule);
+	const position = engine
+		.compile({ start, calendar, rule: repeats })
+		.ordinal(original);
+	if (position === null)
+		throw new Error("The schedule no longer includes this payment.");
+	const pushed = engine.rescheduleFrom(
+		{ start, calendar, changes: later },
+		start,
+		{ ...repeats, count: position - 1 + rule.count },
+	);
+	return withSeries(next, {
+		...next.series,
+		changes: [
+			...changes.filter((c) => c.from <= original),
+			...(pushed.changes ?? []).filter((c) => c.from > original),
+		],
+	});
 }
 
 /** Switches to a new schedule from this original date on. */
@@ -503,16 +667,67 @@ export function scheduleFrom(
 	original: string,
 	start: string,
 	rule: Rule | null,
-	payment: PaymentPolicy | undefined,
+	payment: PaymentPolicy | null | undefined,
 	/** The engine with the calendar in use: it finds where the new rule puts this occurrence. */
 	real: Engine<string>,
+	end?: "never" | "once",
+	change?: ScheduleChange,
 ): PlaygroundState {
-	const policy = { payment: { grace: 0, ...payment }, shift: 0 };
+	if (rule && (change === "repeat" || change === "end")) {
+		const current = scheduleAt(state.series, real, original);
+		if (!current.rule)
+			throw new Error("A one-off payment has no recurring schedule.");
+		if (change === "end")
+			return changeEnd(
+				real,
+				state,
+				original,
+				current.anchor,
+				current.source,
+				withEnd(current.rule, rule),
+				payment,
+			);
+		rule = withEnd(rule, current.rule);
+		// Never may have been inherited from a step which is gone now.
+		if (rule.count != null || rule.until != null) end = undefined;
+	}
+	// A null rule in a stored change is a pause. The editor's Once still gives one payment.
+	if (end === "once") rule = oneOffRule;
+	const policy = {
+		...(change ? { payment } : { payment: { grace: 0, ...payment } }),
+		shift: 0,
+	};
 	// A later "Starts" date is a lower bound in the editor. A change's start
 	// alone would only set the phase and could generate payments before then.
 	if (rule && start > original) {
 		const paused = addChange(real, state, { from: original, rule: null });
-		return addChange(real, paused, { from: start, start, rule, ...policy });
+		const changes = paused.series.changes ?? [];
+		const conflict = changes.find(
+			(c) => c.rule !== undefined && c.from > original && c.from <= start,
+		);
+		if (conflict)
+			throw new Error(
+				`Choose a start before the next schedule change on ${conflict.from}.`,
+			);
+		// Reschedule just the tail. Its first original is the chosen start, so
+		// the engine can push later phases without moving this payment earlier.
+		const tail = real.rescheduleFrom(
+			{
+				start,
+				calendar: state.series.calendar,
+				changes: changes.filter((c) => c.from >= start),
+			},
+			start,
+			rule,
+			policy,
+		);
+		return withSeries(paused, {
+			...paused.series,
+			changes: [
+				...changes.filter((c) => c.from < start),
+				...(tail.changes ?? []),
+			],
+		});
 	}
 	// A start the user chose, a pause, or a date the rule doesn't give (after a pause, say):
 	// the change is written as given.
@@ -527,13 +742,33 @@ export function scheduleFrom(
 			...(start !== original ? { start } : {}),
 			...policy,
 		});
-	// "From this one on": PayRule's own, which keeps the occurrence's period paid when the
-	// new day comes earlier in it, and what is left of a count.
+	// A change to grace or rolling alone must not re-anchor the series. The 1st
+	// of March, for example, can be February's missing 31st under skip: forward.
+	if (
+		rule.freq === "monthly" &&
+		rule.skip === "forward" &&
+		original.endsWith("-01")
+	) {
+		const current = scheduleAt(state.series, real, original);
+		if (current.rule && sameRule(current.rule, rule))
+			return addChange(real, state, {
+				from: original,
+				payment: payment ?? null,
+			});
+	}
+	// An omitted end inherits the old count or date. For Never, let the engine place the
+	// first payment and adjust later boundaries, then leave this new phase open.
 	const changed = real.rescheduleFrom(
 		fullSchedule(state.series),
 		original,
-		rule,
+		end === "never" ? { ...rule, count: 1 } : rule,
 		policy,
 	);
+	if (end === "never") {
+		const phase = phaseAt(changed, original);
+		changed.changes = changed.changes?.map((c) =>
+			c === phase ? { ...c, rule } : c,
+		);
+	}
 	return withSeries(state, { ...changed, until: state.series.until });
 }

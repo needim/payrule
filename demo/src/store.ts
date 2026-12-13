@@ -146,6 +146,11 @@ const validPatch = ({ patch }: { patch?: Patch | null }) =>
 	(patch?.amount === undefined || Number.isFinite(patch.amount)) &&
 	(patch?.carriedAmount === undefined ||
 		Number.isFinite(patch.carriedAmount)) &&
+	(patch?.carriedWithOverride === undefined ||
+		typeof patch.carriedWithOverride === "boolean") &&
+	(patch?.carriedWhilePaid === undefined ||
+		typeof patch.carriedWhilePaid === "boolean") &&
+	(patch?.paidAmount === undefined || Number.isFinite(patch.paidAmount)) &&
 	(patch?.deferredAmount == null || Number.isFinite(patch.deferredAmount)) &&
 	(patch?.paid === undefined || typeof patch.paid === "boolean") &&
 	(patch?.deferredTo === undefined ||
@@ -165,7 +170,11 @@ function validEntry(e: Entry, engine: ReturnType<typeof makeEngine>) {
 		(e.plan.count === null ||
 			(Number.isSafeInteger(e.plan.count) && e.plan.count > 0)) &&
 		engine.issues(e.series).length === 0 &&
-		(e.series.changes ?? []).every(validPatch) &&
+		// Receipts belong to individual payments. An inherited paid flag could
+		// make an open schedule's search for the next unpaid date never finish.
+		(e.series.changes ?? []).every(
+			(change) => validPatch(change) && !change.patch?.paid,
+		) &&
 		(e.series.exceptions ?? []).every(validPatch)
 	);
 }
@@ -260,19 +269,28 @@ export function load(today: string): State {
 
 export type SaveIssue = "stale" | "failed";
 
+// A tab returning from the background may have missed a storage event.
+export function ledgerChanged(source: string | null): boolean {
+	try {
+		return localStorage.getItem(KEY) !== source;
+	} catch {
+		// The save path handles unavailable storage without discarding this tab.
+		return false;
+	}
+}
+
+/** The Data tab must be able to copy the same ledger a successful save would write. */
+export function ledgerOf({ entries, lang, holidays, reminder }: State): Ledger {
+	return { entries, lang, holidays, reminder };
+}
+
 export function save(
 	state: State,
 	expected: string | null = state.source ?? null,
 ): { status: "saved"; source: string } | { status: SaveIssue | "temporary" } {
 	if (state.unreadable) return { status: "temporary" };
-	const stored: Ledger = {
-		entries: state.entries,
-		lang: state.lang,
-		holidays: state.holidays,
-		reminder: state.reminder,
-	};
 	try {
-		const source = JSON.stringify(stored);
+		const source = JSON.stringify(ledgerOf(state));
 		const current = localStorage.getItem(KEY);
 		if (current !== source) {
 			if (current !== expected) return { status: "stale" };

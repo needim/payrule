@@ -16,14 +16,8 @@ import {
 	DrawerDescription,
 	DrawerTitle,
 } from "@ui-sdk/react/drawer";
-import { Field, FieldLabel } from "@ui-sdk/react/field";
-import {
-	NumberInput,
-	NumberInputControl,
-	NumberInputDecrement,
-	NumberInputGroup,
-	NumberInputIncrement,
-} from "@ui-sdk/react/number-input";
+import { Field, FieldError, FieldLabel } from "@ui-sdk/react/field";
+import { Input } from "@ui-sdk/react/input";
 import {
 	SegmentedControl,
 	SegmentedControlIndicator,
@@ -38,6 +32,11 @@ import {
 	SelectValue,
 } from "@ui-sdk/react/select";
 import { ChevronRight, type LucideIcon, X } from "lucide-react";
+import {
+	IntegerField,
+	useAmountEditing,
+} from "../../docs/src/numeric-fields.tsx";
+import { wholeLira } from "../../docs/src/lira.ts";
 import {
 	type CSSProperties,
 	type ReactNode,
@@ -198,16 +197,13 @@ export function ActionRow({
 export const fit = (text: string): CSSProperties =>
 	({ "--chars": text.length }) as CSSProperties;
 
-/** The app keeps whole liras, up to nine digits: what every list has room for. */
-export const MAX_AMOUNT = 999_999_999;
 export const MAX_NAME = 60;
 
-const AMOUNT_FORMAT: Intl.NumberFormatOptions = {
-	style: "currency",
-	currency: "TRY",
-	currencyDisplay: "narrowSymbol",
-	maximumFractionDigits: 0,
-};
+/** Only whole liras fit the ledger. Never round or reinterpret a partly typed decimal. */
+export function parseAmount(text: string, locale: string): number {
+	const amount = wholeLira(text, locale);
+	return amount !== null && amount <= 999_999_999 ? amount : 0;
+}
 
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
@@ -256,75 +252,87 @@ export function AmountInput({
 	locale,
 	label,
 	sign,
+	error,
+	required = false,
 }: {
 	value: number;
 	onChange: (value: number) => void;
 	locale: string;
 	label: string;
+	error: string;
+	required?: boolean;
 	/** "+" or "−" before the figure. */
 	sign?: string;
 }) {
-	const text = new Intl.NumberFormat(locale, AMOUNT_FORMAT).format(value);
+	// Preserve the exact keystrokes, including invalid input, until the user corrects it.
+	const [raw, setRaw] = useState<string | null>(null);
+	const text =
+		raw ?? (value ? new Intl.NumberFormat(locale).format(value) : "");
+	const invalid = !value && (required || text.length > 0);
+	const editing = useAmountEditing(
+		() => {
+			if (value) setRaw(String(value));
+		},
+		() => {
+			if (value) setRaw(null);
+		},
+	);
 	return (
-		<Field className="mw-amount" style={fit(`${sign ?? ""}${text}`)}>
+		<Field
+			className="mw-amount"
+			invalid={invalid}
+			style={fit(`${sign ?? ""}₺${text}`)}
+		>
 			<FieldLabel>{label}</FieldLabel>
-			<NumberInput
-				value={value}
-				onValueChange={(next) => onChange(Math.round(next ?? 0))}
-				min={0}
-				max={MAX_AMOUNT}
-				step={1}
-				locale={locale}
-				format={AMOUNT_FORMAT}
-			>
-				<NumberInputGroup>
-					{sign && (
-						<span className="mw-amount-sign" aria-hidden="true">
-							{sign}
-						</span>
-					)}
-					<NumberInputControl
-						enterKeyHint="done"
-						onFocus={(event) => {
-							// On iOS, selecting here can interrupt the native keyboard opening.
-							if (!matchMedia("(pointer: fine)").matches) return;
-							const field = event.currentTarget;
-							requestAnimationFrame(() => field.select());
-						}}
-					/>
-				</NumberInputGroup>
-			</NumberInput>
+			<div className="mw-amount-control">
+				<span className="mw-amount-sign" aria-hidden="true">
+					{sign}₺
+				</span>
+				<Input
+					value={text}
+					placeholder="0"
+					inputMode="numeric"
+					autoComplete="off"
+					onValueChange={(next) => {
+						setRaw(next);
+						onChange(parseAmount(next, locale));
+					}}
+					enterKeyHint="done"
+					{...editing}
+				/>
+			</div>
+			<FieldError className="mw-error">{error}</FieldError>
 		</Field>
 	);
 }
 
-/** A small whole number with step buttons at the end of a row. */
 export function CountInput({
 	value,
 	onChange,
+	onValidityChange,
 	less,
 	more,
+	error,
 }: {
 	value: number;
 	onChange: (value: number) => void;
+	onValidityChange: (valid: boolean) => void;
 	less: string;
 	more: string;
+	error: string;
 }) {
 	return (
-		<NumberInput
+		<IntegerField
 			className="mw-count"
 			value={value}
-			onValueChange={(next) => onChange(next ?? 0)}
+			onChange={onChange}
+			onValidityChange={onValidityChange}
 			min={0}
 			max={600}
-			step={1}
-		>
-			<NumberInputGroup>
-				<NumberInputDecrement aria-label={less} />
-				<NumberInputControl />
-				<NumberInputIncrement aria-label={more} />
-			</NumberInputGroup>
-		</NumberInput>
+			less={less}
+			more={more}
+			error={error}
+		/>
 	);
 }
 
@@ -333,26 +341,34 @@ export function DateInput({
 	onChange,
 	label,
 	locale,
+	error,
 }: {
 	value: string;
 	onChange: (value: string) => void;
 	label: string;
 	locale: string;
+	error: string;
 }) {
+	const [empty, setEmpty] = useState(false);
 	return (
-		<DatePicker
-			value={value}
-			onValueChange={(next) => {
-				if (typeof next === "string") onChange(next);
-			}}
-			locale={locale}
-			weekStartsOn={1}
-			closeOnSelect
-		>
-			<DatePickerInput />
-			<DatePickerTrigger aria-label={label} />
-			<DatePickerContent />
-		</DatePicker>
+		<>
+			<DatePicker
+				required
+				value={empty ? null : value}
+				onValueChange={(next) => {
+					setEmpty(next === null);
+					if (typeof next === "string") onChange(next);
+				}}
+				locale={locale}
+				weekStartsOn={1}
+				closeOnSelect
+			>
+				<DatePickerInput />
+				<DatePickerTrigger aria-label={label} />
+				<DatePickerContent />
+			</DatePicker>
+			<FieldError className="mw-error">{error}</FieldError>
+		</>
 	);
 }
 

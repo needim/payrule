@@ -35,10 +35,66 @@ it("falls back before a broken calendar can reach the ledger", async () => {
 });
 
 it.each([
+	{ view: "forecast" },
+	{ limit: "30" },
+	{ limit: 0 },
+	{ limit: 18.5 },
+	{ flowKeys: "rent" },
+	{ flowKeys: ["rent", 3] },
+])("rejects malformed ledger settings %j", async (settings) => {
+	expect(await decodeShared(plain({ ...sample, ...settings }))).toBeNull();
+});
+
+it("restores an expanded ledger without trusting an arbitrary row count from the URL", async () => {
+	const expanded = { ...sample, limit: 30 };
+	expect(await decodeShared(await encodeShared(expanded))).toEqual(expanded);
+	expect(
+		(await decodeShared(plain({ ...sample, limit: 1_000_000 })))?.limit,
+	).toBe(1_002);
+});
+
+it.each([
+	{ end: "once", rule: null, valid: true },
+	{ end: "never", rule: { freq: "monthly" }, valid: true },
+	{ end: "once", rule: { freq: "monthly" }, valid: false },
+	{ end: "never", rule: null, valid: false },
+	{ end: "never", rule: { freq: "monthly", count: 3 }, valid: false },
+	{
+		end: "never",
+		rule: { freq: "monthly", until: "2027-01-01" },
+		valid: false,
+	},
+	{ end: "invalid", rule: null, valid: false },
+])(
+	"checks a schedule's explicit end against its rule %j",
+	async ({ end, rule, valid }) => {
+		const date = "2026-01-01";
+		const op = { type: "scheduleFrom", date, start: date, rule, end };
+		const steps = [
+			...sample.steps,
+			{ op, text: "Rescheduled", tone: "schedule" },
+		];
+		const story = { ...sample, steps, selected: 1 };
+		expect(await decodeShared(plain(story))).toEqual(valid ? story : null);
+	},
+);
+
+it.each([
 	{ type: "unsupported" },
 	{ type: "editOnly", date: "2026-01-01", moveTo: "2026-01-02" },
 	{ type: "editFollowing", date: "2026-01-01", patch: { amount: {} } },
 	{ type: "paid", date: "2026-01-32", paid: true },
+	{ type: "setPayment" },
+	{ type: "setPayment", payment: { grace: -1 } },
+	{ type: "setPayment", date: "2026-02-29", payment: null },
+	{ type: "setSchedule", start: "2026-01-01", rule: null, change: "end" },
+	{
+		type: "scheduleFrom",
+		date: "2026-01-01",
+		start: "2026-01-01",
+		rule: { freq: "monthly" },
+		change: "unknown",
+	},
 	{
 		type: "setSchedule",
 		start: "2026-02-01",

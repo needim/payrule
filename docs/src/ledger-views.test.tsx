@@ -1,10 +1,25 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { assert, expect, it } from "vite-plus/test";
 import { createEngine } from "../../src";
+import { describeComparison } from "./components";
+import { rowMarks } from "./marks";
 import type { PlaygroundState } from "./model";
 import { SCENARIOS } from "./scenarios";
+import {
+	describeEnd,
+	describeScheduleEdit,
+	fromForm,
+	toForm,
+} from "./schedule";
 import { decodeShared, encodeShared } from "./share";
-import { newStory, replay, type Step } from "./story";
+import {
+	applyOp,
+	newStory,
+	previewSchedule,
+	replay,
+	scheduleEdit,
+	type Step,
+} from "./story";
 import { buildRows, calendarSpec } from "./support";
 import { CashFlow, flowCompanions, MonthView, type Companion } from "./views";
 
@@ -40,6 +55,93 @@ const text = (html: string) =>
 		.trim();
 const month = (html: string, label: string) =>
 	text(html.split(`aria-label="${label}, by entry"`)[1].split("</tr>")[0]);
+
+it.each([{ freq: "none" }, { freq: "daily" }, { grace: 2 }] as const)(
+	"previews the real dates when course fees override the base edit %o",
+	(edit) => {
+		const state = entry(sample("course-fees"));
+		const { start, rule, payment } = state.series;
+		const form = toForm(start, rule, payment);
+		const op = scheduleEdit(fromForm({ ...form, ...edit }), fromForm(form));
+		const { dates, comparison } = previewSchedule(state, op, engine, 18);
+		assert.isDefined(comparison);
+		expect(describeComparison(comparison, true)).toBe(
+			"All 4 payments keep their dates.",
+		);
+		expect(dates.map(({ date, due }) => [date, due])).toEqual([
+			["2026-01-01", "2026-01-01"],
+			["2026-02-01", "2026-02-01"],
+			["2026-02-05", "2026-02-08"],
+		]);
+	},
+);
+
+it("counts changed due dates without counting cancellations, and bounds the comparison on open plans", () => {
+	const state = entry(sample("phone-installments"));
+	const op = { type: "setPayment", payment: { grace: 2 } } as const;
+	const full = previewSchedule(state, op, engine, 18);
+	// 15 August is a Saturday. Both policies put its due date on Monday the 17th.
+	expect(full.comparison).toEqual({ before: 6, after: 6, same: 1, limit: 18 });
+	const open = previewSchedule(entry(sample("salary")), op, engine, 18);
+	assert.isDefined(open.comparison);
+	expect(describeComparison(open.comparison, true)).toContain("first 18");
+});
+
+it.each([
+	[{ count: 2 }, "2 payments"],
+	[{ count: 1 }, "1 payment"],
+	[{ until: "2026-01-15" }, "Until 15 Jan 2026"],
+	[{}, "No end date"],
+] as const)("names an end-only change %o in the ledger", (end, label) => {
+	const start = "2026-01-08";
+	const state = entry(sample("course-fees").slice(0, 1));
+	const op = scheduleEdit(
+		{ start, rule: { freq: "weekly", ...end } },
+		{ start, rule: { freq: "weekly", count: 3 } },
+		start,
+	);
+	assert(op.type === "scheduleFrom");
+	expect(describeScheduleEdit(op)).toBe(label);
+	const updated = applyOp(state, op, engine);
+	const rule = updated.series.changes?.find((c) => c.from === start)?.rule;
+	assert(rule);
+	expect(describeEnd(rule)).toBe(label);
+});
+
+it("does not hardcode the postponed installment count into a recurrence step", () => {
+	const state = entry(sample("phone-installments"));
+	const { start, rule } = state.series;
+	const form = toForm(start, rule);
+	const op = scheduleEdit(
+		fromForm({ ...form, start: "2026-03-01" }),
+		fromForm(form),
+	);
+	assert(op.type === "setSchedule");
+	expect(describeScheduleEdit(op)).toContain("01 Mar 2026");
+	expect(describeScheduleEdit(op)).not.toContain("7 times");
+});
+
+it("marks a cleared rolling policy on the first affected row only", () => {
+	const phone = entry(sample("phone-installments").slice(0, 1));
+	const next = applyOp(
+		phone,
+		{ type: "setPayment", date: "2026-04-15", payment: null },
+		engine,
+	);
+	const { rows } = buildRows(next, engine.compile(next.series), 6);
+	expect(rows.map((r) => rowMarks(r, undefined))).toEqual([
+		[],
+		["schedule"],
+		[],
+		[],
+		[],
+		[],
+	]);
+	expect(rows.slice(4).map((r) => r.occurrence.dueDate)).toEqual([
+		"2026-07-15",
+		"2026-08-15",
+	]);
+});
 
 it.each(["rent", undefined])(
 	"counts the rent once after renaming and reopening a story with source %s",
@@ -91,6 +193,35 @@ it("counts the client invoice in the same month as Next due", () => {
 	expect(month(html, "Aug 2026")).toContain("Aug 2026 +₺48.000");
 	expect(text(html)).toContain("In · 12 months +₺532.500");
 });
+
+it.each([
+	{ view: "flow", flowKeys: [], net: "+₺532.500" },
+	{ view: "month", flowKeys: ["rent", "card", "loan"], net: "−₺72.890" },
+] as const)(
+	"keeps $view and its comparison when reopening an invoice",
+	async ({ view, flowKeys, net }) => {
+		const restored = await decodeShared(
+			await encodeShared({
+				...newStory(sample("invoice"), "invoice"),
+				weekendDays: [6, 7],
+				useHolidays: true,
+				today: "2026-07-28",
+				view,
+				flowKeys: [...flowKeys],
+			}),
+		);
+		assert.isNotNull(restored);
+		expect(restored.view).toBe(view);
+		expect(restored.flowKeys).toEqual(flowKeys);
+		assert.isDefined(restored.today);
+		const others = flowCompanions(engine, samples, restored.steps[0].op).filter(
+			(c) => restored.flowKeys?.includes(c.key),
+		);
+		expect(text(flow(entry(restored.steps), restored.today, others))).toContain(
+			`Net ${net}`,
+		);
+	},
+);
 
 it("includes payments rolled into the twelve-month window from either side", () => {
 	const first = entry(sample("invoice"));
@@ -157,4 +288,80 @@ it("keeps the due day reachable even when grace spans several months", () => {
 	);
 	expect(html).toContain('aria-label="01 Apr 2026"');
 	expect(text(html)).toContain("#01 +90d");
+});
+
+it("offers a separate button for each phone installment moved onto June 15", () => {
+	const phone = entry(sample("phone-installments"));
+	const tied = applyOp(
+		phone,
+		{
+			type: "editOnly",
+			date: "2026-07-15",
+			moveTo: "2026-06-15",
+			patch: {},
+		},
+		engine,
+	);
+	const html = calendar(tied, 18);
+	expect(html).toContain('aria-description="Choose from 2 occurrences"');
+	for (const [index, amount] of [
+		["#04", "₺4.500"],
+		["#05", "₺5.000"],
+	]) {
+		const label = `Open ${index} · ${amount} · date, due 15 Jun 2026`;
+		const button = html
+			.split(`aria-label="${label}"`)[1]
+			?.split("</button>")[0];
+		expect(button).toContain(`>${index}</span>`);
+		expect(button).toContain(`>${amount}</span>`);
+	}
+});
+
+it("offers the day picker even for overlapping grace periods with no payment on the day", () => {
+	const html = calendar(
+		{
+			...entry(sample("invoice")),
+			series: {
+				start: "2026-06-10",
+				rule: { freq: "daily", count: 3 },
+				payment: { grace: 5 },
+			},
+		},
+		3,
+	);
+	expect(html).toMatch(
+		/<button[^>]*aria-label="13 Jun 2026"[^>]*aria-description="Choose from 3 occurrences"/,
+	);
+	expect(html).toContain('aria-label="Open #01 · ₺48.000 · due 15 Jun 2026"');
+});
+
+it("skips edits to deleted entries when replaying a link without a restore step", () => {
+	const phone = sample("phone-installments");
+	const last = entry(phone);
+	const steps: Step[] = [
+		...phone,
+		{ op: { type: "removeEntry" }, text: "Deleted", tone: "delete" },
+		{
+			op: {
+				type: "setSchedule",
+				start: last.series.start,
+				rule: null,
+				payment: { grace: 1 },
+			},
+			text: "Changed schedule",
+			tone: "schedule",
+		},
+		{
+			op: { type: "editAll", patch: { amount: 1 }, overwrite: true },
+			text: "Changed amount",
+			tone: "edit",
+		},
+		{ op: { type: "restoreEntry" }, text: "Restored", tone: "create" },
+	];
+	const history = replay(steps, engine);
+	for (const item of history.slice(-3, -1)) {
+		expect(item.skipped).toContain("deleted");
+		expect(item.state.removed).toBe(true);
+	}
+	expect(history.at(-1)?.state).toEqual(last);
 });

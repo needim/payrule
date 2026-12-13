@@ -40,6 +40,7 @@ import {
 	rowsBetween,
 	totals,
 } from "./model.ts";
+import { ledgerOf } from "./store.ts";
 import { ActionRow, Avatar, Choice, fit, Group, Segmented } from "./ui.tsx";
 
 const avatar = (person: string) =>
@@ -827,7 +828,7 @@ export function DataView() {
 		(entry) => id === "all" || entry.id === id,
 	);
 	const json = JSON.stringify(
-		id === "all" ? shown : (shown[0] ?? null),
+		id === "all" ? ledgerOf(state) : (shown[0] ?? null),
 		null,
 		2,
 	);
@@ -896,7 +897,7 @@ export function DataView() {
 			)}
 			{orphans > 0 && (
 				<p className="mw-note" data-mark="moved">
-					{orphans} {t.orphans}
+					{t.orphans(orphans)}
 				</p>
 			)}
 			<pre className="mw-json">{json}</pre>

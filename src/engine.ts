@@ -67,7 +67,7 @@ export interface SeriesDiff<D = string, P = Record<string, unknown>> {
 	orphans: Orphan<D>[];
 }
 
-/** A field two versions of a series changed in different ways: see `Engine.merge`. */
+/** A field or schedule that needs review after `Engine.merge`. */
 export interface MergeConflict {
 	/**
 	 * The field, as a path from the series: `"until"`, `"rule"`,
@@ -85,9 +85,9 @@ export interface MergeConflict {
 export interface SeriesMerge<D = string, P = Record<string, unknown>> {
 	series: Series<D, P>;
 	/**
-	 * Fields both versions changed differently; the merged series has the preferred one's. Also
-	 * an end both lengthened the same way (each deferred a payment, say): the merged series is
-	 * lengthened once, which is right only if they made the same edit.
+	 * Fields both versions changed differently, plus extensions that need review.
+	 * Two devices can defer different payments and extend the same rule just once.
+	 * A later rule can also hide an extension the merge cannot safely reapply.
 	 */
 	conflicts: MergeConflict[];
 	/**
@@ -308,6 +308,11 @@ export interface Engine<D> {
 	 * conflicts on the whole schedule. A moved phase stays deleted at its old
 	 * boundary. When a unique anchor identifies two different replacements of
 	 * the same original payment, the merge keeps only the preferred one.
+	 *
+	 * A replacement moving earlier makes room for a counted installment moved
+	 * later on the other device. If a new schedule hides a single deferral,
+	 * the merge tries to defer that original on the combined schedule. Check
+	 * `conflicts` before saving, especially for competing extensions.
 	 *
 	 * The result also says what to look at before saving: `orphans`, the edits one side made to
 	 * occurrences the other side's new schedule doesn't have, and `issues`, when the merged
@@ -767,9 +772,8 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 				);
 			const nextDay = toDay(next, "date");
 			// An edit stored for that date would land on the added payment.
-			if (
-				(series.exceptions ?? []).some((e) => toDay(e.date, "date") === nextDay)
-			)
+			const { same, others } = split(series.exceptions, (e) => e.date, nextDay);
+			if (mergeException(next, same, {}))
 				throw new PayruleError(
 					`${iso(next)} already has an exception stored, which the deferred payment would take; carry it over or drop it first`,
 				);
@@ -781,6 +785,7 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 						: rule;
 			const lengthened = {
 				...withRule(extended),
+				...(same.length && { exceptions: others }),
 				...(series.until != null && toDay(series.until, "until") < nextDay
 					? { until: copy(next) }
 					: {}),
@@ -1027,40 +1032,78 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 				);
 			const schedules = changesOf(true);
 			const [b, m, t] = schedules;
-			// A pushed phase keeps its anchor. An earlier replacement uses the
-			// selected date. Detect both on the moving side alone, even when
-			// another phase shares the anchor or the other edit resets it.
-			for (const side of [m, t]) {
-				const added = new Set<EpochDay | null>();
+			const dated = changesOf(false);
+			const anchorOf = (day: EpochDay, row: Change<D, unknown>) =>
+				row.rule === null
+					? null
+					: row.start == null
+						? day
+						: toDay(row.start, "start");
+			type Matches = Map<EpochDay, EpochDay | null>;
+			const unique = <K>(
+				index: Map<K, EpochDay | null>,
+				key: K,
+				day: EpochDay,
+			) => index.set(key, index.has(key) ? null : day);
+			// A pushed phase can land on the next phase's old boundary. Walk
+			// forward so that a replacement there cannot hide the next push.
+			const arrivals = (side: typeof b) => {
+				const added = new Map<EpochDay | null, EpochDay | null>();
 				for (const [day, row] of side) {
-					if (b.has(day)) continue;
-					if (row.rule === null) added.add(null);
-					else if (row.start != null) added.add(toDay(row.start, "start"));
+					if (row.rule !== null && row.start == null) continue;
+					const anchor = anchorOf(day, row);
+					const previous = b.get(day);
+					if (previous && anchorOf(day, previous) === anchor) continue;
+					unique(added, anchor, day);
 				}
-				for (const [day, row] of b) {
-					if (side.has(day)) continue;
-					const phase =
-						row.rule === null
-							? null
-							: row.start == null
-								? day
-								: toDay(row.start, "start");
-					if (added.has(phase) || added.has(day)) moved.add(day);
+				const incoming: Matches = new Map();
+				const phases = [...b];
+				const terms = dated[0].entries();
+				let term = terms.next().value;
+				for (const [i, [day, row]] of phases.entries()) {
+					// An earlier replacement uses the selected date. A push uses
+					// the last start crossed within this phase, as in rescheduleFrom.
+					const end = phases[i + 1]?.[0] ?? Infinity;
+					let destination = added.get(anchorOf(day, row)) ?? added.get(day);
+					while (term && term[0] < end) {
+						const [at, change] = term;
+						term = terms.next().value;
+						if (at < day || change.start == null || row.rule === null) continue;
+						const reset = added.get(toDay(change.start, "start"));
+						if (destination != null && destination > at)
+							destination = undefined;
+						if (reset != null && reset > at) destination = reset;
+					}
+					if (
+						destination != null &&
+						(!side.has(day) || incoming.get(day) != null)
+					)
+						unique(incoming, destination, day);
 				}
-			}
+				for (const source of incoming.values())
+					if (source != null) moved.add(source);
+				return incoming;
+			};
+			const mineArriving = arrivals(m);
+			const theirsArriving = arrivals(t);
 			// Competing replacements need an unambiguous match to choose a
 			// winner. Preserve separate phases that share an anchor.
-			const anchors = (rows: Map<EpochDay, Change<D, unknown>>) => {
-				const index = new Map<EpochDay, EpochDay | null>();
+			const anchors = (rows: typeof b, incoming?: Matches) => {
+				const index: Matches = new Map();
 				for (const [day, row] of rows) {
-					const anchor = row.start == null ? day : toDay(row.start, "start");
-					index.set(anchor, index.has(anchor) ? null : day);
+					// Pushes of the same phase can cross different start edits.
+					const source = incoming?.get(day) ?? day;
+					const anchor =
+						moved.has(source) || row.start == null
+							? source
+							: toDay(row.start, "start");
+					unique(index, anchor, day);
 				}
 				return index;
 			};
 			const old = anchors(b);
-			const remote = anchors(t);
-			for (const [anchor, left] of anchors(m)) {
+			const remote = anchors(t, theirsArriving);
+			for (const [anchor, left] of anchors(m, mineArriving)) {
 				const right = remote.get(anchor);
 				const prior = old.get(anchor);
 				if (left == null || right == null || left === right || prior === null)
@@ -1096,50 +1139,195 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 				if (preferTheirs) m.delete(left);
 				else t.delete(right);
 			}
+			// Merge an old phase's deletion separately from the phase taking
+			// its place. An offline edit at the old boundary belongs to the
+			// former, never to the arriving schedule.
+			const detach = (side: typeof b, incoming: Matches) => {
+				const result: typeof b = new Map();
+				for (const [day, source] of incoming) {
+					const row = side.get(day);
+					if (source == null || !row || !b.has(day)) continue;
+					result.set(day, row);
+					side.delete(day);
+					moved.add(day);
+				}
+				return result;
+			};
+			const replacements = [
+				new Map<EpochDay, Change<D, unknown>>(),
+				detach(m, mineArriving),
+				detach(t, theirsArriving),
+			] as const;
+			const mergeSchedules = (rows: typeof schedules) =>
+				list("changes", "from", rows, ["rule", "payment"], "schedule");
+			const remaining = mergeSchedules(schedules);
+			checkChanges(remaining, toDay, moved);
 			const changes = byDay(
 				[
-					...list(
-						"changes",
-						"from",
-						schedules,
-						["rule", "payment"],
-						"schedule",
-					),
-					...list(
-						"changes",
-						"from",
-						changesOf(false),
-						["rule", "payment"],
-						"date",
-					),
+					...remaining,
+					...mergeSchedules(replacements),
+					...list("changes", "from", dated, ["rule", "payment"], "date"),
 				],
 				(c) => c.from,
 			);
-			checkChanges(changes, toDay, moved);
-			const exceptions = list(
-				"exceptions",
-				"date",
-				versions((s) =>
-					byDate(
-						s.exceptions,
-						(e) => e.date,
-						(date, records) => mergeException(copy(date), records, {}),
-					),
+			checkChanges(changes, toDay);
+			const edits = versions((s) =>
+				byDate(
+					s.exceptions,
+					(e) => e.date,
+					(date, records) => mergeException(copy(date), records, {}),
 				),
-				[],
 			);
+			const exceptions = list("exceptions", "date", edits, []);
 			if (changes.length) series.changes = changes;
 			if (exceptions.length) series.exceptions = exceptions;
-			const merged = series as unknown as Series<D, unknown>;
-			const issues = engine.issues(merged);
+			const planOf = (s: Series<D, unknown>) =>
+				engine.issues(s).length ? null : compile(s);
+			const left = planOf(mine);
+			const right = planOf(theirs);
+			const phases = changes.filter((c) => c.rule !== undefined);
+			const candidate = series as unknown as Series<D, unknown>;
+			const issues = engine.issues(candidate);
+
+			// An earlier replacement can cut off a counted installment the other
+			// device moved later. Keep the schedule and its terms after that payment.
+			const alignPhases = (
+				local: InternalSeries<D, unknown>,
+				remote: InternalSeries<D, unknown>,
+			) => {
+				let previous = candidate.rule;
+				const shifted = new Map<Change<D, unknown>, Change<D, unknown>>();
+				const counts = new Map<EpochDay, number>();
+				let aligned = candidate;
+				for (const [i, phase] of phases.entries()) {
+					const counted = previous?.count != null;
+					previous = phase.rule;
+					if (!counted || !phase.rule || shifted.has(phase)) continue;
+					const day = toDay(phase.from, "from");
+					const source = mineArriving.get(day) ?? theirsArriving.get(day);
+					if (
+						source == null ||
+						source <= day ||
+						(mineArriving.has(day) && theirsArriving.has(day))
+					)
+						continue;
+					const other = mineArriving.has(day) ? remote : local;
+					const at = dateOf(source);
+					const prior = other.previousOriginal(at);
+					if (prior == null || toDay(prior, "date") < day) continue;
+					// An intentional cut on one device must survive a merge with
+					// the unchanged plan. Only protect a newly overlapping payment.
+					const old = planOf(base);
+					if (!old || !old[DAYS].originals(day, source - 1).next().done)
+						continue;
+					const anchors = changes.filter(
+						(c): c is typeof c & { start: D } =>
+							c.rule === undefined && c.start != null,
+					);
+					const move = pushPhases(
+						candidate,
+						compile(candidate),
+						anchors,
+						phases.slice(i),
+						toDay(prior, "date"),
+					);
+					for (const [change, replacement] of move.pushed) {
+						shifted.set(change, replacement);
+					}
+					for (const [start, count] of move.retained) counts.set(start, count);
+					aligned = withReach(aligned, move.reach);
+				}
+				if (!shifted.size) return candidate;
+				const saved = {
+					...aligned,
+					changes: foldedChanges(changes.map((c) => shifted.get(c) ?? c)),
+				};
+				verifyCounts(saved, counts);
+				return saved;
+			};
+
+			// Cancellations alone remove payments. A cancellation paired with an
+			// extension needs an extra original even if another rule took over.
+			const reconcileEnd = (
+				aligned: Series<D, unknown>,
+				localPlan: InternalSeries<D, unknown>,
+				remotePlan: InternalSeries<D, unknown>,
+			) => {
+				const last = phases.at(-1);
+				const cancelled = exceptions.filter(
+					(e) => e.cancelled && !edits[0].get(toDay(e.date, "date"))?.cancelled,
+				);
+				if (!last || !cancelled.length) return aligned;
+				const original = planOf(base)?.size();
+				const local = localPlan.size();
+				const remote = remotePlan.size();
+				if (original == null || local == null || remote == null) return aligned;
+				const newCancellations = (
+					side: (typeof edits)[0],
+					other: (typeof edits)[0],
+				) =>
+					cancelled.filter((e) => {
+						const day = toDay(e.date, "date");
+						return side.get(day)?.cancelled && !other.get(day)?.cancelled;
+					}).length;
+				const actual = compile(aligned).size() ?? Infinity;
+				const omitted = (size: number, other: number, count: number) =>
+					size > original &&
+					count > 0 &&
+					actual < other + Math.min(size - original, count);
+				if (
+					!omitted(local, remote, newCancellations(edits[1], edits[2])) &&
+					!omitted(remote, local, newCancellations(edits[2], edits[1]))
+				)
+					return aligned;
+
+				// Replay only an isolated extension of a pre-existing end. A
+				// competing extension, occupied target or unknown price needs review.
+				const [first] = cancelled;
+				const extended =
+					lengthens("rule", base.rule, candidate.rule) ||
+					phases.some((c) =>
+						lengthens("rule", b.get(toDay(c.from, "from"))?.rule, c.rule),
+					);
+				if (
+					first &&
+					cancelled.length === 1 &&
+					extended &&
+					Math.max(local, remote) === original + 1 &&
+					Math.min(local, remote) === actual
+				) {
+					try {
+						const restored = engine.editOccurrence(aligned, first.date, {
+							cancelled: false,
+						});
+						return engine.deferOccurrence(restored, first.date);
+					} catch (error) {
+						if (!(error instanceof PayruleError)) throw error;
+					}
+				}
+				const day = toDay(last.from, "from");
+				conflicts.push({
+					path: `changes[${iso(last.from)}].schedule.rule`,
+					base: b.get(day)?.rule,
+					mine: m.get(day)?.rule,
+					theirs: t.get(day)?.rule,
+				});
+				return aligned;
+			};
+			let merged = candidate;
+			if (
+				!issues.length &&
+				conflicts.every((c) => c.path.includes(".patch.")) &&
+				left &&
+				right &&
+				phases.length
+			) {
+				merged = reconcileEnd(alignPhases(left, right), left, right);
+			}
 			// The orphans the merge made: neither side had them.
 			const orphaned = new Set(
-				[mine, theirs].flatMap((side) =>
-					engine.issues(side).length
-						? []
-						: compile(side)
-								.orphans()
-								.map((o) => toDay(o.date, "date")),
+				[left, right].flatMap((side) =>
+					side ? side.orphans().map((o) => toDay(o.date, "date")) : [],
 				),
 			);
 			const orphans = issues.length
@@ -1147,7 +1335,7 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 				: compile(merged)
 						.orphans()
 						.filter((o) => !orphaned.has(toDay(o.date, "date")));
-			return { series: series as never, conflicts, orphans, issues };
+			return { series: merged as never, conflicts, orphans, issues };
 		},
 
 		compact(series, compactOptions) {
@@ -1421,16 +1609,10 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 				if (from <= day) current = change.rule;
 				else nextRule = Math.min(nextRule, from);
 			}
-			// Stop at the boundary itself. A later rule may never produce a first date.
-			const countBefore = (from: EpochDay, end: EpochDay) => {
-				let count = 0;
-				for (const _ of compiled[DAYS].originals(from, end - 1)) count++;
-				return count;
-			};
 			// A counted rule keeps its count: what is left of it from this occurrence on.
 			const inherited =
 				current?.count != null && rule.count == null && rule.until == null
-					? countBefore(day, nextRule)
+					? countBefore(compiled, day, nextRule)
 					: null;
 			let next = inherited === null ? rule : { ...rule, count: inherited };
 			// And a rule with an end keeps its end.
@@ -1491,20 +1673,6 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 			// Later, the occurrence moves to the new rule's first date: an end before that date
 			// moves to it, so the occurrence isn't lost.
 			const moved = firstDay !== null && firstDay > day ? firstDay : null;
-			// Stop on the k-th original. An irregular calendar may never give another.
-			const kth = (
-				originals: Generator<EpochDay>,
-				k: number,
-				none: EpochDay,
-			) => {
-				let last = none;
-				for (let i = 0; i < k; i++) {
-					const original = originals.next();
-					if (original.done) break;
-					last = original.value;
-				}
-				return last;
-			};
 			// The new rule's stretch holds its occurrences: the first, or all of a count. A later
 			// change of rule (or a pause) that would cut them off starts the day after the last,
 			// and holds as many occurrences as it did, so it can push the next one in turn.
@@ -1513,80 +1681,24 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 					change.rule !== undefined && toDay(change.from, "from") > day,
 			);
 			// Only a later boundary or the series end can need pushing.
-			let reach =
+			const through =
 				firstDay !== null &&
 				next.count != null &&
 				(later.length > 0 || series.until != null)
 					? kth(probe[DAYS].originals(firstDay), next.count, day)
 					: (firstDay ?? day);
-			const pushed = new Map<object, { from: EpochDay; anchor: D }>();
-			const retained = new Map<EpochDay, number>();
+			const { reach, retained, pushed } = pushPhases(
+				series,
+				compiled,
+				anchors,
+				later,
+				through,
+			);
 			if (inherited !== null) retained.set(fromDay, inherited);
-			// A pushed rule that ends by date ends on the last of the occurrences it holds, so
-			// that moving it doesn't end it before it starts.
-			const untils = new Map<object, EpochDay>();
-			for (const [i, change] of later.entries()) {
-				if (toDay(change.from, "from") > reach) break;
-				const start = reach + 1;
-				const after = later[i + 1];
-				const end = after === undefined ? Infinity : toDay(after.from, "from");
-				// Preserve the last anchor already in effect in this phase. A
-				// start-only edit passed during the push stays on its date, but
-				// must still govern this rule when the rule starts again.
-				const original = toDay(change.from, "from");
-				let anchor = change.start ?? change.from;
-				for (const c of anchors) {
-					const at = toDay(c.from, "from");
-					if (at >= start || at >= end) break;
-					if (at >= original) anchor = c.start;
-				}
-				pushed.set(change, { from: start, anchor });
-				if (change.rule == null) continue;
-				const ends = change.rule.until != null;
-				if (
-					after === undefined &&
-					!ends &&
-					series.until == null &&
-					change.rule.count == null
-				)
-					continue;
-				const held = countBefore(original, end);
-				if (held && change.rule.count != null) retained.set(start, held);
-				const date = adapter.fromParts(fromEpochDay(start));
-				const moved = compile({
-					start: date,
-					calendar: series.calendar ?? null,
-					changes: [
-						{
-							from: date,
-							rule: { ...change.rule, count: null, until: null },
-							start: anchor,
-						},
-						...anchors.filter((c) => toDay(c.from, "from") >= start),
-					],
-				});
-				const last = kth(moved[DAYS].originals(start), held, start - 1);
-				if (ends) untils.set(change, last);
-				reach = Math.max(reach, last);
-			}
 			const stepped = changes.flatMap((change) => {
 				const at = toDay(change.from, "from");
-				const move = pushed.get(change);
-				const until = untils.get(change);
-				if (move !== undefined)
-					return {
-						...change,
-						...(until === undefined
-							? {}
-							: {
-									rule: {
-										...(change.rule as Rule<D>),
-										until: adapter.fromParts(fromEpochDay(until)),
-									},
-								}),
-						from: adapter.fromParts(fromEpochDay(move.from)),
-						...(change.rule === null ? {} : { start: copy(move.anchor) }),
-					};
+				const replacement = pushed.get(change);
+				if (replacement) return replacement;
 				if (at <= fromDay || at > day) return change;
 				if (change.rule === undefined)
 					return (
@@ -1601,34 +1713,129 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 					: null;
 			const ruleEnd = past(keptUntil);
 			if (ruleEnd !== null) next = { ...next, until: ruleEnd };
-			// The series end must include the last installment kept by each rule.
-			const seriesEnd =
-				series.until != null && toDay(series.until, "until") < reach
-					? dateOf(reach)
-					: null;
-			const ended =
-				seriesEnd === null ? series : { ...series, until: seriesEnd };
+			const ended = withReach(series, reach);
 			// A pause or an empty phase and its successor may be pushed to the
 			// same day. Fold the schedules in order, keeping independent terms apart.
-			const normalized = pushed.size
-				? groupByDay(stepped, (c) => c.from).flatMap(([at, records]) =>
-						changesOn(at, records),
-					)
-				: stepped;
+			const normalized = pushed.size ? foldedChanges(stepped) : stepped;
 			const saved = writeChange({ ...ended, changes: normalized }, from, {
 				...edit,
 				rule: next,
 				...(from === originalDate ? {} : { start: copy(originalDate) }),
 			});
-			if (retained.size) {
-				const consumed = new Map<EpochDay, number>();
-				compileSeries(saved, adapter, calendars, writeDate, consumed);
-				checkInstallments(retained, consumed);
-			}
+			verifyCounts(saved, retained);
 			return saved;
 		},
 	};
 	return engine;
+
+	function countBefore<P>(
+		plan: InternalSeries<D, P>,
+		from: EpochDay,
+		end: EpochDay,
+	) {
+		let count = 0;
+		for (const _ of plan[DAYS].originals(from, end - 1)) count++;
+		return count;
+	}
+	// Stop on the k-th original. An irregular calendar may never give another.
+	function kth(originals: Generator<EpochDay>, k: number, none: EpochDay) {
+		let last = none;
+		for (let i = 0; i < k; i++) {
+			const original = originals.next();
+			if (original.done) break;
+			last = original.value;
+		}
+		return last;
+	}
+
+	// Keep all the installments in the phases displaced by an earlier
+	// schedule. Both rescheduling and merging must propagate the same pushes.
+	function pushPhases<P>(
+		series: Series<D, P>,
+		compiled: InternalSeries<D, P>,
+		anchors: (Change<D, P> & { start: D })[],
+		later: Change<D, P>[],
+		reach: EpochDay,
+	) {
+		const pushed = new Map<Change<D, P>, Change<D, P>>();
+		const retained = new Map<EpochDay, number>();
+
+		for (const [i, change] of later.entries()) {
+			if (toDay(change.from, "from") > reach) break;
+			const start = reach + 1;
+			const after = later[i + 1];
+			const end = after === undefined ? Infinity : toDay(after.from, "from");
+			// Preserve the last anchor already in effect in this phase. A
+			// start-only edit passed during the push stays on its date, but
+			// must still govern this rule when the rule starts again.
+			const original = toDay(change.from, "from");
+			let anchor = change.start ?? change.from;
+			for (const c of anchors) {
+				const at = toDay(c.from, "from");
+				if (at >= start || at >= end) break;
+				if (at >= original) anchor = c.start;
+			}
+			const replacement: Change<D, P> = {
+				...change,
+				from: dateOf(start),
+				...(change.rule === null ? {} : { start: copy(anchor) }),
+			};
+			pushed.set(change, replacement);
+			if (change.rule == null) continue;
+			const ends = change.rule.until != null;
+			if (
+				after === undefined &&
+				!ends &&
+				series.until == null &&
+				change.rule.count == null
+			)
+				continue;
+			const held = countBefore(compiled, original, end);
+			if (held && change.rule.count != null) retained.set(start, held);
+			const date = adapter.fromParts(fromEpochDay(start));
+			const moved = compile({
+				start: date,
+				calendar: series.calendar ?? null,
+				changes: [
+					{
+						from: date,
+						rule: { ...change.rule, count: null, until: null },
+						start: anchor,
+					},
+					...anchors.filter((c) => toDay(c.from, "from") >= start),
+				],
+			});
+			const last = kth(moved[DAYS].originals(start), held, start - 1);
+			// A rule ending by date must still cover the installments it held.
+			if (ends) replacement.rule = { ...change.rule, until: dateOf(last) };
+			reach = Math.max(reach, last);
+		}
+
+		return { reach, retained, pushed };
+	}
+
+	function withReach<P>(series: Series<D, P>, reach: EpochDay): Series<D, P> {
+		// The series end must include the last installment kept by each rule.
+		const seriesEnd =
+			series.until != null && toDay(series.until, "until") < reach
+				? dateOf(reach)
+				: null;
+		return seriesEnd === null ? series : { ...series, until: seriesEnd };
+	}
+	function foldedChanges<P>(rows: Change<D, P>[]) {
+		return groupByDay(rows, (c) => c.from).flatMap(([at, records]) =>
+			changesOn(at, records),
+		);
+	}
+	function verifyCounts<P>(
+		saved: Series<D, P>,
+		retained: Map<EpochDay, number>,
+	) {
+		if (!retained.size) return;
+		const consumed = new Map<EpochDay, number>();
+		compileSeries(saved, adapter, calendars, writeDate, consumed);
+		checkInstallments(retained, consumed);
+	}
 
 	/**
 	 * The occurrences of compiled series with their match day in `[lo, hi]`, merged in order.

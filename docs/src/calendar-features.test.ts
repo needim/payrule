@@ -257,12 +257,15 @@ describe("postponing to the end", () => {
 		).toBe(175);
 	});
 
-	it("cancels the payment and adds one after the last", () => {
+	it("cancels the payment and records its price after the last installment", () => {
 		const state = applyOp(plan, defer.op, without);
 		expect(state.series).toEqual({
 			start: "2026-01-15",
 			rule: { freq: "monthly", count: 4 },
-			exceptions: [{ date: "2026-02-15", cancelled: true }],
+			exceptions: [
+				{ date: "2026-02-15", cancelled: true },
+				{ date: "2026-04-15", patch: { amount: 300 } },
+			],
 		});
 		const rows = buildRows(state, without.compile(state.series), 5).rows;
 		expect(rows.map((r) => [r.original, r.cancelled])).toEqual([

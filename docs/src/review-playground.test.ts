@@ -2,7 +2,13 @@ import { spawnSync } from "node:child_process";
 import { assert, describe, expect, it } from "vite-plus/test";
 import { createEngine } from "../../src";
 import { exportCode, exportICS, exportTest, exportInput } from "./export";
-import { dayDiff, type PlaygroundState, removeEntry } from "./model";
+import {
+	dayDiff,
+	deleteFollowing,
+	type PlaygroundState,
+	removeEntry,
+	resumeSeries,
+} from "./model";
 import { applyOp, followingEdit, newStory, type Op, type Step } from "./story";
 import { encodeShared, decodeShared } from "./share";
 import { buildRows } from "./support";
@@ -21,6 +27,67 @@ const entry: PlaygroundState = {
 };
 
 describe("playground exports", () => {
+	it("keeps event IDs when cancelling later payments and resuming them", () => {
+		const created = { type: "create", entry, id: "rent" } as const;
+		const events = (state: PlaygroundState) =>
+			[
+				...exportICS(engine, state, start, created).matchAll(
+					/^BEGIN:VEVENT\r\n([\s\S]*?)^END:VEVENT\r?$/gm,
+				),
+			].map(([event]) => [
+				event.match(/^UID:(.*)$/m)?.[1],
+				event.includes("STATUS:CANCELLED"),
+			]);
+		const expected = Array.from(
+			{ length: 12 },
+			(_, i) =>
+				`entry-rent-2026${String(i + 1).padStart(2, "0")}01@payrule.ned.im`,
+		);
+		const cut = deleteFollowing(entry, "2026-02-01");
+		expect(events(entry)).toEqual(expected.map((uid) => [uid, false]));
+		expect(events(cut)).toEqual(expected.map((uid, i) => [uid, i > 0]));
+		expect(events(removeEntry(cut))).toEqual(
+			expected.map((uid) => [uid, true]),
+		);
+		expect(events(resumeSeries(cut))).toEqual(events(entry));
+	});
+
+	it("cancels by original even if due dates cross the cutoff or export window", () => {
+		const finite: PlaygroundState = {
+			...entry,
+			series: {
+				start,
+				rule: { freq: "monthly", until: "2026-04-01" },
+				exceptions: [
+					{ date: start, moveTo: "2026-03-10" },
+					{ date: "2026-02-01", cancelled: true },
+					{ date: "2026-03-01", moveTo: "2026-01-10" },
+					{ date: "2026-04-01", moveTo: "2027-01-01" },
+				],
+			},
+		};
+		const file = exportICS(
+			engine,
+			deleteFollowing(finite, "2026-03-01"),
+			start,
+			{ type: "create", entry: finite, id: "rent" },
+		);
+		expect(
+			file
+				.split("BEGIN:VEVENT")
+				.slice(1)
+				.map((event) => [
+					event.match(/^UID:entry-rent-(\d+)@/m)?.[1],
+					event.match(/^DTSTART;VALUE=DATE:(\d+)/m)?.[1],
+					event.includes("STATUS:CANCELLED"),
+				]),
+		).toEqual([
+			["20260301", "20260110", true],
+			["20260201", "20260201", true],
+			["20260101", "20260310", false],
+		]);
+	});
+
 	it("exports no active calendar events after deleting an entry", () => {
 		const created = { type: "create", entry } as const;
 		const activeEvents = (state: PlaygroundState) => {

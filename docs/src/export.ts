@@ -1,5 +1,9 @@
 import { type CalendarSpec, type Engine, formatICS } from "../../src";
-import type { PlaygroundSeries, PlaygroundState } from "./model";
+import {
+	type PlaygroundSeries,
+	type PlaygroundState,
+	resumeSeries,
+} from "./model";
 import type { Op } from "./story";
 import { formatMoney } from "./support";
 
@@ -165,7 +169,7 @@ const hash = (text: string): string => {
 
 /**
  * The entry's next twelve months from `today` as an iCalendar file: one event per occurrence on
- * its due date, cancelled ones included so a calendar that had them removes them.
+ * its due date. Include cancellations under the same UIDs as their active events.
  *
  * `created` is the story's first step (the entry as it was created): its ID supplies the key (older links keep their original hash), so
  * two entries get different UIDs while one entry keeps its UIDs through every later edit.
@@ -179,22 +183,26 @@ export function exportICS(
 	const end = new Date(`${today}T00:00:00Z`);
 	end.setUTCFullYear(end.getUTCFullYear() + 1);
 	end.setUTCDate(end.getUTCDate() - 1);
+	// “Cancel it and all following” hides originals. Resume only that cutoff to recover
+	// their event IDs, keeping the rule's own end, exceptions and due-date window.
+	const { until } = state.series;
 	const occurrences = engine.between(
 		[
 			{
 				key: `entry-${created?.type === "create" && created.id ? created.id : hash(JSON.stringify(created) ?? "")}`,
-				series: state.series,
+				series: until ? resumeSeries(state).series : state.series,
 			},
 		],
 		today,
 		end.toISOString().slice(0, 10),
 		{ by: "dueDate", includeCancelled: true },
 	);
-	// A deleted entry's events are written cancelled, so a calendar that has them removes them.
 	return formatICS(
-		state.removed
-			? occurrences.map((o) => ({ ...o, cancelled: true }))
-			: occurrences,
+		occurrences.map((o) =>
+			state.removed || (until && o.originalDate > until)
+				? { ...o, cancelled: true }
+				: o,
+		),
 		{
 			summary: (o) => {
 				const data = { ...state.data, ...o.patch };

@@ -27,6 +27,7 @@ import {
 import { PayruleError } from "payrule";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { useApp } from "./App.tsx";
+import { yearAheadEnd } from "./dates.ts";
 import {
 	type Lang,
 	REPEAT_LABELS,
@@ -38,6 +39,7 @@ import {
 	calendarFile,
 	canDefer,
 	canResetOccurrence,
+	cancelledReceipts,
 	cancelOccurrence,
 	changeAmount,
 	createEntry,
@@ -53,12 +55,14 @@ import {
 	type Kind,
 	markPaid,
 	moveOccurrence,
-	nextOriginal,
+	isLocked,
+	nextPayment,
 	PEOPLE,
 	planRule,
 	previewDates,
 	previewDefer,
-	previewUpdate,
+	previewEdit,
+	PriceConflict,
 	type ReminderSetting,
 	REPEATS,
 	type Repeat,
@@ -70,7 +74,6 @@ import {
 	rowOf,
 	scheduleOf,
 	type Scope,
-	untouched,
 	updateEntry,
 } from "./model.ts";
 import {
@@ -315,24 +318,51 @@ function StepBody({
 	const [amount, setAmount] = useState(row.amount);
 	const [moveTo, setMoveTo] = useState(occurrence.date);
 	const [scope, setScope] = useState<Scope>("one");
+	const summaryId = useId();
 
-	if (step === "amount")
+	// A later original may already have been paid in an earlier month. Check
+	// the exact result before offering Save, including on the cancellation sheet.
+	let edited: Entry | undefined;
+	let warning: ReactNode;
+	try {
+		if (
+			step === "amount" &&
+			amount > 0 &&
+			(scope !== "one" || amount !== row.amount)
+		)
+			edited = changeAmount(engine, entry, date, amount, scope, today);
+		if (edited === entry) edited = undefined;
+		if (step === "cancel")
+			edited = cancelOccurrence(engine, entry, date, scope, today);
+	} catch (error) {
+		if (!(error instanceof PayruleError) || scope !== "following") throw error;
+		warning = (
+			<p role="alert" className="mw-error">
+				{t.pastConflict}
+			</p>
+		);
+	}
+
+	if (step === "amount") {
 		return (
 			<>
 				<AmountInput
 					label={t.newAmount}
+					error={t.wholeAmount}
 					value={amount}
 					onChange={setAmount}
 					locale={f.locale}
 					sign={sign(entry.kind)}
 				/>
 				{recurring && <ScopeChoice value={scope} onChange={setScope} />}
+				{warning}
 				<Button
 					className="mw-primary"
 					data-variant="solid"
-					disabled={!(amount > 0)}
+					disabled={!edited}
 					onClick={() => {
-						apply(changeAmount(engine, entry, date, amount, scope), t.saved);
+						if (!edited) return;
+						apply(edited, t.saved);
 						onDone();
 					}}
 				>
@@ -340,15 +370,25 @@ function StepBody({
 				</Button>
 			</>
 		);
+	}
 
 	if (step === "move")
 		return (
-			<>
+			<form
+				className="mw-form"
+				onSubmit={(event) => {
+					event.preventDefault();
+					if (moveTo === occurrence.date) return;
+					apply(moveOccurrence(engine, entry, date, moveTo), t.saved);
+					onDone();
+				}}
+			>
 				<Group>
 					<Fact label={t.ruleDate}>{f.fullDay(occurrence.originalDate)}</Fact>
 					<Line label={t.newDate}>
 						<DateInput
 							label={t.newDate}
+							error={t.invalidDate}
 							value={moveTo}
 							onChange={setMoveTo}
 							locale={f.locale}
@@ -358,14 +398,12 @@ function StepBody({
 				<Button
 					className="mw-primary"
 					data-variant="solid"
-					onClick={() => {
-						apply(moveOccurrence(engine, entry, date, moveTo), t.saved);
-						onDone();
-					}}
+					type="submit"
+					disabled={moveTo === occurrence.date}
 				>
 					{t.save}
 				</Button>
-			</>
+			</form>
 		);
 
 	if (step === "defer") {
@@ -401,6 +439,16 @@ function StepBody({
 		);
 	}
 
+	const summary =
+		scope === "one"
+			? t.cancelOne
+			: engine.compile(entry.series).ordinal(date) === 1
+				? t.cancelAllDates
+				: t.cancelFollowing;
+	const lost = edited && cancelledReceipts(engine, entry, edited);
+	const receipts = lost?.count
+		? t.cancelPaid(lost.count, f.money(lost.amount))
+		: "";
 	return (
 		<>
 			<Group>
@@ -411,18 +459,23 @@ function StepBody({
 				<Fact label={t.dueDate}>{f.fullDay(occurrence.dueDate)}</Fact>
 			</Group>
 			{recurring && <ScopeChoice value={scope} onChange={setScope} />}
-			<p className="mw-sheet-note">
-				{scope === "one"
-					? t.cancelOne
-					: engine.compile(entry.series).ordinal(date) === 1
-						? t.cancelAllDates
-						: t.cancelFollowing}
-			</p>
+			<div id={summaryId} aria-live="polite">
+				{warning ?? <p className="mw-sheet-note">{summary}</p>}
+				{receipts && (
+					<p className="mw-note" data-mark="moved">
+						{receipts}
+					</p>
+				)}
+			</div>
 			<Button
 				className="mw-primary"
 				data-danger
+				aria-describedby={summaryId}
+				data-agent-confirm={receipts ? `${summary} ${receipts}` : summary}
+				disabled={!edited}
 				onClick={() => {
-					apply(cancelOccurrence(engine, entry, date, scope), t.cancelled);
+					if (!edited) return;
+					apply(edited, t.cancelled);
 					onDone();
 				}}
 			>
@@ -619,6 +672,7 @@ export function EntrySheet({
 	wasOpen.current = open;
 	if (open) last.current = { key: entry?.id ?? "new", entry };
 	const formId = useId();
+	const [countValid, setCountValid] = useState(true);
 	const shown = last.current.entry;
 	return (
 		<Sheet
@@ -636,6 +690,7 @@ export function EntrySheet({
 					data-variant="solid"
 					type="submit"
 					form={formId}
+					disabled={!countValid}
 				>
 					{shown ? f.t.save : f.t.add}
 				</Button>
@@ -644,6 +699,8 @@ export function EntrySheet({
 			<EntryForm
 				key={`${last.current.key}:${opens.current}`}
 				formId={formId}
+				countValid={countValid}
+				onCountValidityChange={setCountValid}
 				entry={shown}
 				onClose={onClose}
 			/>
@@ -653,10 +710,14 @@ export function EntrySheet({
 
 function EntryForm({
 	formId,
+	countValid,
+	onCountValidityChange,
 	entry,
 	onClose,
 }: {
 	formId: string;
+	countValid: boolean;
+	onCountValidityChange: (valid: boolean) => void;
 	entry: Entry | undefined;
 	onClose: () => void;
 }) {
@@ -675,20 +736,25 @@ function EntryForm({
 				},
 	);
 	const [tried, setTried] = useState(false);
-	const [confirmType, setConfirmType] = useState(false);
-	const changesHistory =
-		entry &&
-		entry.kind !== draft.kind &&
-		(!untouched(entry) || entry.series.start < today);
+	const [confirmHistory, setConfirmHistory] = useState(false);
 	const set = (part: Partial<Draft>) => setDraft((d) => ({ ...d, ...part }));
 	const setPlan = (part: Partial<Draft["plan"]>) =>
 		setDraft((d) => ({ ...d, plan: { ...d.plan, ...part } }));
 
 	// A series with history keeps its past: the form then edits from the next payment on.
-	const locked = entry !== undefined && !untouched(entry);
+	const locked = entry !== undefined && isLocked(engine, entry, today);
+	const historyWarning =
+		entry && (locked || entry.series.start < today)
+			? [
+					entry.kind !== draft.kind && t.kindHistory,
+					entry.person !== draft.person &&
+						t.personHistory(entry.person, draft.person),
+				]
+					.filter(Boolean)
+					.join(" ")
+			: "";
 	const once = draft.plan.repeat === "once";
-	const next = locked && entry ? nextOriginal(engine, entry, today) : null;
-	const ended = locked && !once && next === null;
+	const ended = locked && !once && nextPayment(engine, entry, today) === null;
 	const repeats: readonly Repeat[] = !locked
 		? REPEATS
 		: once
@@ -697,18 +763,24 @@ function EntryForm({
 
 	const errors = {
 		name: draft.name.trim() ? undefined : t.required,
-		amount: draft.amount > 0 ? undefined : t.positive,
+		amount: draft.amount <= 0 && !ended,
 	};
-	const valid = !errors.name && !errors.amount;
+	const valid = countValid && !errors.name && !errors.amount;
 	const conflictMessage = useRef<HTMLParagraphElement>(null);
 	let change = null;
-	let conflict = false;
+	let first = null;
+	let conflict: string | undefined;
 	if (locked && entry && !once && !ended && valid) {
 		try {
-			change = previewUpdate(engine, entry, draft, today);
+			({ change, first } = previewEdit(engine, entry, draft, today));
 		} catch (error) {
 			if (!(error instanceof PayruleError)) throw error;
-			conflict = true;
+			conflict =
+				error instanceof PriceConflict
+					? error.reason === "paid"
+						? t.paidConflict
+						: t.priceConflict
+					: t.scheduleConflict;
 		}
 	}
 
@@ -719,8 +791,8 @@ function EntryForm({
 			conflictMessage.current?.focus();
 			return;
 		}
-		if (changesHistory && !confirmed) {
-			setConfirmType(true);
+		if (historyWarning && !confirmed) {
+			setConfirmHistory(true);
 			return;
 		}
 		const clean = { ...draft, name: draft.name.trim() };
@@ -741,7 +813,6 @@ function EntryForm({
 			<form
 				id={formId}
 				className="mw-form"
-				noValidate
 				onSubmit={(event) => {
 					event.preventDefault();
 					submit();
@@ -757,25 +828,22 @@ function EntryForm({
 					]}
 				/>
 
-				{changesHistory && (
+				{historyWarning && (
 					<p className="mw-note" data-mark="moved">
-						{t.kindHistory}
+						{historyWarning}
 					</p>
 				)}
 				{!ended && (
 					<div>
 						<AmountInput
 							label={t.amount}
+							error={t.wholeAmount}
+							required={tried}
 							value={draft.amount}
 							onChange={(amount) => set({ amount })}
 							locale={f.locale}
 							sign={sign(draft.kind)}
 						/>
-						{tried && errors.amount && (
-							<p className="mw-error" role="alert">
-								{errors.amount}
-							</p>
-						)}
 					</div>
 				)}
 
@@ -819,17 +887,16 @@ function EntryForm({
 						<Group
 							title={t.schedule}
 							note={
-								locked && !once && next
-									? `${t.fromNext} (${f.day(next)}).`
-									: !locked && !once
-										? `${t.count}: 0 = ${t.countNone.toLowerCase()}.`
-										: undefined
+								!locked && !once
+									? `${t.count}: 0 = ${t.countNone.toLowerCase()}.`
+									: undefined
 							}
 						>
 							{(!locked || once) && (
 								<Line label={once ? t.date : t.startDate}>
 									<DateInput
 										label={once ? t.date : t.startDate}
+										error={t.invalidDate}
 										value={draft.start}
 										onChange={(start) => set({ start })}
 										locale={f.locale}
@@ -866,6 +933,8 @@ function EntryForm({
 								<Line label={t.count}>
 									<CountInput
 										value={draft.plan.count ?? 0}
+										error={t.wholeCount}
+										onValidityChange={onCountValidityChange}
 										onChange={(count) => setPlan({ count: count || null })}
 										less={t.fewer}
 										more={t.more}
@@ -874,57 +943,82 @@ function EntryForm({
 							)}
 						</Group>
 
-						<Group title={change || conflict ? t.preview : t.nextDates}>
-							{conflict ? (
-								<p
-									ref={conflictMessage}
-									className="mw-preview-text mw-error"
-									role="alert"
-									tabIndex={-1}
-								>
-									{t.scheduleConflict}
-								</p>
-							) : change ? (
-								<p className="mw-preview-text">
-									{change.changed + change.added + change.removed === 0
-										? t.noChange
-										: [
-												change.changed && t.willChange(change.changed),
-												change.added && `${change.added} ${t.willAdd}`,
-												change.removed && `${change.removed} ${t.willRemove}`,
-											]
-												.filter(Boolean)
-												.join(", ")}
-								</p>
-							) : (
-								<>
-									<p className="mw-preview-text">
-										<Sparkles size={15} aria-hidden="true" />
-										{f.sentence(planRule(draft.plan), draft.start)}
-									</p>
-									{previewDates(engine, draft, 3).map((o) => (
-										<Fact key={o.originalDate} label={f.fullDay(o.date)}>
-											{o.dueDate !== o.date && (
-												<span className="mw-chip" data-mark="moved">
-													{t.dueDate.toLowerCase()} {f.day(o.dueDate)}
+						{countValid && (
+							<Group
+								title={
+									locked && !once
+										? t.previewThrough(f.day(yearAheadEnd(today), true))
+										: t.nextDates
+								}
+							>
+								{first && (
+									<>
+										<Fact label={t.firstDue}>
+											{f.fullDay(first.dueDate)}
+											{first.dueDate < today && !first.patch?.paid && (
+												<span className="mw-chip" data-mark="overdue">
+													{STATUS_LABELS[lang].overdue}
 												</span>
 											)}
 										</Fact>
-									))}
-								</>
-							)}
-						</Group>
+										<Fact label={t.firstAmount}>
+											{f.money(
+												first.patch?.amount ?? entry?.amount ?? draft.amount,
+											)}
+										</Fact>
+									</>
+								)}
+								{conflict ? (
+									<p
+										ref={conflictMessage}
+										className="mw-preview-text mw-error"
+										role="alert"
+										tabIndex={-1}
+									>
+										{conflict}
+									</p>
+								) : change ? (
+									<p className="mw-preview-text">
+										{change.changed + change.added + change.removed === 0
+											? t.noChange
+											: [
+													change.changed && t.willChange(change.changed),
+													change.added && `${change.added} ${t.willAdd}`,
+													change.removed && `${change.removed} ${t.willRemove}`,
+												]
+													.filter(Boolean)
+													.join(", ")}
+									</p>
+								) : locked && !once ? null : (
+									<>
+										<p className="mw-preview-text">
+											<Sparkles size={15} aria-hidden="true" />
+											{f.sentence(planRule(draft.plan), draft.start)}
+										</p>
+										{previewDates(engine, draft, 3).map((o) => (
+											<Fact key={o.originalDate} label={f.fullDay(o.date)}>
+												{o.dueDate !== o.date && (
+													<span className="mw-chip" data-mark="moved">
+														{t.dueDate.toLowerCase()} {f.day(o.dueDate)}
+													</span>
+												)}
+											</Fact>
+										))}
+									</>
+								)}
+							</Group>
+						)}
 					</>
 				)}
 			</form>
 
 			{entry && (
 				<Group>
-					<AlertDialog open={confirmType} onOpenChange={setConfirmType}>
+					<AlertDialog open={confirmHistory} onOpenChange={setConfirmHistory}>
 						<Confirmation
-							title={t.kindTitle}
-							text={t.kindHistory}
-							confirm={t.kindConfirm}
+							title={t.historyTitle}
+							text={historyWarning}
+							confirm={t.historyConfirm}
 							onConfirm={() => submit(true)}
 						/>
 					</AlertDialog>

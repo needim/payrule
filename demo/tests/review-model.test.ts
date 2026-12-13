@@ -242,7 +242,7 @@ describe("installment history", () => {
 			...draft,
 			plan: { ...draft.plan, count: 1 },
 		});
-		const touched = markPaid(engine, original, start, true);
+		const touched = changeAmount(engine, original, start, 110, "one");
 		const replacement: Draft = {
 			...draft,
 			amount: 150,
@@ -281,6 +281,8 @@ describe("installment history", () => {
 
 	it("replaces a dated roll when requested and keeps the independent price", () => {
 		const first = "2026-02-01";
+		// Sunday's original is due on Friday under the old policy.
+		const today = "2026-01-30";
 		const original = createEntry("course", { ...draft, start: first });
 		const entry = {
 			...original,
@@ -294,10 +296,10 @@ describe("installment history", () => {
 			engine,
 			entry,
 			{
-				...draftOf(engine, entry, first),
+				...draftOf(engine, entry, today),
 				plan: { ...draft.plan, repeat: "monthly", roll: "following" },
 			},
-			first,
+			today,
 		);
 		expect(saved.series.changes?.at(-1)).toEqual({
 			from: first,
@@ -336,12 +338,12 @@ describe("installment history", () => {
 			rows.map((o) => [o.originalDate, o.date, o.dueDate, o.patch]),
 		).toEqual([
 			["2026-01-15", "2026-02-15", "2026-02-15", undefined],
-			["2026-02-28", "2026-02-28", "2026-03-02", { paid: true, amount: 150 }],
+			["2026-02-28", "2026-02-28", "2026-03-02", { paid: true, amount: 130 }],
 			["2026-03-31", "2026-03-31", "2026-03-31", { amount: 150 }],
 		]);
 		expect(
 			monthRows(engine, [saved], "2026-03", today).map((r) => r.amount),
-		).toEqual([150, 150]);
+		).toEqual([130, 150]);
 	});
 
 	it("describes the schedule in effect on each original date", () => {
@@ -462,25 +464,22 @@ describe("installment history", () => {
 			expect(e).toEqual(before);
 		}
 	});
-	it("keeps the second exception when a shorter schedule has only one replacement", () => {
+	it("refuses to leave a second discount without an installment on a shorter schedule", () => {
 		const weekly: Draft = { ...draft, plan: { ...draft.plan, count: null } };
 		let e = createEntry("plan", weekly);
 		e = { ...e, series: { ...e.series, until: "2026-02-01" } };
 		e = changeAmount(engine, e, "2026-01-08", 160, "one");
 		e = changeAmount(engine, e, "2026-01-15", 180, "one");
-		const saved = updateEntry(
-			engine,
-			e,
-			{ ...weekly, plan: { ...weekly.plan, repeat: "monthly" } },
-			start,
-		);
-		expect(rowOf(engine, saved, "2026-02-01", start)?.amount).toBe(160);
-		expect(
-			engine
-				.compile(saved.series)
-				.orphans()
-				.map((o) => o.date),
-		).toEqual(["2026-01-15"]);
+		const replacement: Draft = {
+			...weekly,
+			plan: { ...weekly.plan, repeat: "monthly" },
+		};
+		for (const save of [previewUpdate, updateEntry])
+			expect(() => save(engine, e, replacement, start)).toThrow(
+				/edited payment/,
+			);
+		expect(rowOf(engine, e, "2026-01-08", start)?.amount).toBe(160);
+		expect(rowOf(engine, e, "2026-01-15", start)?.amount).toBe(180);
 	});
 	it("restores a cancelled payment with its paid amount and moved date", () => {
 		let e = changeAmount(engine, createEntry("plan", draft), start, 150, "one");

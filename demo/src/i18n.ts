@@ -71,8 +71,11 @@ const en = {
 	close: "Close",
 	newAmount: "New amount",
 	newDate: "New date",
-	cancelOne: "This payment is skipped; the rest stay.",
+	invalidDate: "Enter a valid date.",
+	cancelOne: "This payment is skipped. The rest stay.",
 	cancelFollowing: "The series ends before this payment.",
+	cancelPaid: (count: number, amount: string) =>
+		`Your totals will exclude ${count} ${count === 1 ? "payment" : "payments"} marked paid (${amount}).`,
 	cancelAllDates:
 		"This ends the series before its first payment. You can still edit or delete the entry in Data.",
 	noPayments: "Entries with no payments",
@@ -86,18 +89,28 @@ const en = {
 	repeat: "Repeats",
 	roll: "On a day off",
 	count: "Number of payments",
+	wholeCount: "Enter a whole number from 0 to 600.",
 	countNone: "No end",
-	preview: "Preview",
-	fromNext: "Amount and schedule changes start with the next payment",
+	previewThrough: (date: string) => `Preview through ${date}`,
+	firstDue: "First payment due",
+	firstAmount: "First payment amount",
+	priceConflict:
+		"A scheduled price change would replace this amount before the first payment. Change the schedule first, then edit the payment amount.",
+	paidConflict:
+		"The remaining payments are already paid. Open a payment to correct its amount.",
+	pastConflict:
+		"A later installment was due in the past. Choose “Only this one” to leave it unchanged.",
+	personHistory: (before: string, after: string) =>
+		`All payments, including past and paid ones, will move from ${before} to ${after}. This changes their individual totals.`,
 	kindHistory:
 		"Changing income or expense also changes past totals, including payments already marked paid.",
-	kindTitle: "Change the type for every payment?",
-	kindConfirm: "Change type",
+	historyTitle: "Apply changes to every payment?",
+	historyConfirm: "Apply to all payments",
 	willChange: (count: number) =>
-		`${count} ${count === 1 ? "payment changes" : "payments change"} in the year ahead`,
+		`${count} ${count === 1 ? "payment changes" : "payments change"}`,
 	willAdd: "added",
 	willRemove: "removed",
-	noChange: "No payment changes.",
+	noChange: "No changes to amounts or dates in this period.",
 	endedNote:
 		"This series has ended; only its name, type and person can change.",
 	delete: "Delete entry",
@@ -126,8 +139,11 @@ const en = {
 	notSaved: "Not saved",
 	saveFailed: "Couldn’t save. Changes are only in this tab.",
 	retry: "Try again",
+	outdated:
+		"Another tab changed the ledger. Reload to see the latest payments.",
+	reload: "Reload",
 	stale:
-		"Stored data changed in another tab. Changes here are unsaved. Copy them from Data before reloading.",
+		"Another tab changed the stored data. This tab is unsaved. In Data, select Everyone and copy the entries and settings before reloading.",
 	deleted: "Entry deleted",
 	markedPaid: "Marked paid",
 	markedUnpaid: "Marked unpaid",
@@ -143,17 +159,20 @@ const en = {
 	running: "Running",
 	dataTitle: "Stored data",
 	dataHint:
-		"This is all the app keeps: each entry with its PayRule series. Lists, totals and due dates are computed from it.",
+		"Everyone includes all entries, their PayRule series and your settings in this tab. Select an entry to copy it separately.",
 	copy: "Copy",
 	copyFailed: "Copy failed",
 	copied: "Copied",
 	entry: "Entry",
-	orphans: "edits no longer have a date (the calendar changed under them).",
+	orphans: (count: number) =>
+		count === 1
+			? "1 edit no longer matches a payment date."
+			: `${count} edits no longer match a payment date.`,
 	holiday: "Holiday",
 	madeWith: "A demo of",
 	fullApp: "The full app",
 	required: "Give it a name.",
-	positive: "The amount must be above zero.",
+	wholeAmount: "Enter 1 to 999,999,999 whole liras without kuruş.",
 	reminders: "Reminders",
 	remindersHint:
 		"Coming up shows unpaid payments from the reminder date through the due date. Business days skip weekends and, when enabled, public holidays.",
@@ -263,8 +282,11 @@ const tr: Strings = {
 	close: "Kapat",
 	newAmount: "Yeni tutar",
 	newDate: "Yeni tarih",
-	cancelOne: "Bu ödeme atlanır; diğerleri kalır.",
+	invalidDate: "Geçerli bir tarih gir.",
+	cancelOne: "Bu ödeme atlanır. Diğerleri kalır.",
 	cancelFollowing: "Seri bu ödemeden önce biter.",
+	cancelPaid: (count, amount) =>
+		`Ödendi olarak işaretlenen ${count} ödeme (${amount}) toplamlardan düşecek.`,
 	cancelAllDates:
 		"Seri ilk ödemeden önce biter. Kaydı Veri sekmesinden düzenleyebilir veya silebilirsin.",
 	noPayments: "Ödemesi olmayan kayıtlar",
@@ -278,18 +300,27 @@ const tr: Strings = {
 	repeat: "Tekrar",
 	roll: "Tatile denk gelirse",
 	count: "Ödeme sayısı",
+	wholeCount: "0 ile 600 arasında bir tam sayı gir.",
 	countNone: "Bitiş yok",
-	preview: "Önizleme",
-	fromNext:
-		"Tutar ve plan değişiklikleri bir sonraki ödemeden itibaren geçerli",
+	previewThrough: (date) => `Önizleme · ${date} sonuna kadar`,
+	firstDue: "İlk ödeme vadesi",
+	firstAmount: "İlk ödeme tutarı",
+	priceConflict:
+		"Planlı tutar değişikliği ilk ödemeden önce bu tutarın yerini alacak. Önce takvimi değiştir, sonra ödemenin tutarını düzenle.",
+	paidConflict:
+		"Kalan taksitler zaten ödenmiş. Tutarı düzeltmek için ilgili ödemeyi aç.",
+	pastConflict:
+		"Sonraki taksitlerden birinin vadesi geçmiş. Onu değiştirmemek için yalnızca bu ödemeyi seç.",
+	personHistory: (before, after) =>
+		`Geçmiş ve ödenmiş taksitler dahil tüm ödemeler artık ${before} yerine ${after} adına kaydedilecek. İkisinin de kişisel toplamları değişecek.`,
 	kindHistory:
 		"Gelir ve gider türünü değiştirmek, ödenmiş tutarlar dahil geçmiş ayların toplamlarını da değiştirir.",
-	kindTitle: "Tüm ödemelerin türü değişsin mi?",
-	kindConfirm: "Türü değiştir",
-	willChange: (count) => `Önümüzdeki bir yılda ${count} ödeme değişir`,
+	historyTitle: "Değişiklikler tüm ödemelere uygulansın mı?",
+	historyConfirm: "Tüm ödemelere uygula",
+	willChange: (count) => `${count} ödeme değişir`,
 	willAdd: "eklenir",
 	willRemove: "kalkar",
-	noChange: "Hiçbir ödeme değişmiyor.",
+	noChange: "Bu dönemde tutar ve tarihler değişmiyor.",
 	endedNote: "Bu seri bitmiş; yalnızca adı, türü ve kişisi değişebilir.",
 	delete: "Kaydı sil",
 	deleteTitle: "Bu kayıt silinsin mi?",
@@ -317,8 +348,11 @@ const tr: Strings = {
 	notSaved: "Kaydedilemedi",
 	saveFailed: "Kaydedilemedi. Değişiklikler yalnızca bu sekmede.",
 	retry: "Tekrar dene",
+	outdated:
+		"Kayıtlar başka bir sekmede değişti. Güncel ödemeleri görmek için yenile.",
+	reload: "Yenile",
 	stale:
-		"Başka bir sekmede kayıtlar değişti. Buradaki değişiklikler kaydedilmedi. Yenilemeden önce Veri sekmesinden kopyalayabilirsin.",
+		"Başka bir sekmede kayıtlar değişti. Buradaki değişiklikler kaydedilmedi. Yenilemeden önce Veri sekmesinde Herkes’i seçip kayıtları ve ayarları kopyala.",
 	deleted: "Kayıt silindi",
 	markedPaid: "Ödendi işaretlendi",
 	markedUnpaid: "Ödenmedi yapıldı",
@@ -333,17 +367,18 @@ const tr: Strings = {
 	running: "Birikimli",
 	dataTitle: "Saklanan veri",
 	dataHint:
-		"Uygulamanın tuttuğu her şey bu: her kayıt ve PayRule serisi. Listeler, toplamlar ve vadeler bundan hesaplanır.",
+		"Herkes seçiliyken bu sekmedeki tüm kayıtları, PayRule serilerini ve ayarları görürsün. Tek bir kaydı kopyalamak için onu seç.",
 	copy: "Kopyala",
 	copyFailed: "Kopyalanamadı",
 	copied: "Kopyalandı",
 	entry: "Kayıt",
-	orphans: "düzenlemenin artık tarihi yok (takvim altlarından değişti).",
+	orphans: (count) =>
+		`${count} düzenleme artık bir ödeme tarihiyle eşleşmiyor.`,
 	holiday: "Tatil",
 	madeWith: "Bir demo:",
 	fullApp: "Uygulamanın tamamı",
 	required: "Bir ad ver.",
-	positive: "Tutar sıfırdan büyük olmalı.",
+	wholeAmount: "Kuruş kullanmadan 1 ile 999.999.999 arasında tam lira gir.",
 	reminders: "Hatırlatmalar",
 	remindersHint:
 		"Ödeme, hatırlatma gününden vade gününün sonuna kadar Yaklaşanlar’da görünür. Ödediğinde listeden çıkar. Hafta sonları ve ayar açıksa resmî tatiller iş günü sayılmaz.",

@@ -5,6 +5,8 @@ import {
 	type WeekdayCode,
 	type WeekdaySpec,
 } from "../../src";
+import { isOneOffRule, withEnd } from "./model";
+import type { Op } from "./story";
 
 export const WEEKDAYS: { code: WeekdayCode; short: string; long: string }[] = [
 	{ code: "MO", short: "Mon", long: "Monday" },
@@ -142,6 +144,11 @@ export function toForm(
 		form.dayMode = "position";
 		form.position = rule.bySetPos?.[0] ?? 1;
 		form.target = rule.byDayType;
+	} else if (rule.byMonthDay?.[0] === -2) {
+		// Second-to-last day is a Position choice, not a numbered day.
+		form.dayMode = "position";
+		form.position = -2;
+		form.target = "day";
 	} else if (rule.byMonthDay?.length) {
 		form.monthDay = rule.byMonthDay[0];
 	}
@@ -149,11 +156,15 @@ export function toForm(
 	return form;
 }
 
-export function fromForm(form: ScheduleForm): {
+export interface ScheduleValue {
 	start: string;
 	rule: Rule | null;
 	payment?: PaymentPolicy;
-} {
+	// Without an explicit choice, rescheduling inherits the previous rule's end.
+	end?: "never";
+}
+
+export function fromForm(form: ScheduleForm): ScheduleValue {
 	const payment: PaymentPolicy = {};
 	if (form.grace > 0) {
 		payment.grace = form.grace;
@@ -199,7 +210,12 @@ export function fromForm(form: ScheduleForm): {
 	delete rule.until;
 	if (form.end === "count") rule.count = form.count;
 	if (form.end === "until") rule.until = form.until;
-	return { start: form.start, rule, payment: paymentOrNone };
+	return {
+		start: form.start,
+		rule,
+		payment: paymentOrNone,
+		...(form.end === "never" && { end: form.end }),
+	};
 }
 
 /** "03 Oct 2025", or "Fri, 03 Oct 2025": a two-digit day and three-letter names, so dates line up in mono. */
@@ -217,6 +233,26 @@ export const formatDate = (iso: string, withWeekday = false): string => {
 export const dayUnit = (count: number, unit?: PaymentPolicy["graceUnit"]) =>
 	`${unit === "businessDays" ? "business " : ""}${Math.abs(count) === 1 ? "day" : "days"}`;
 
+function paymentTerms(payment?: PaymentPolicy | null): string {
+	const terms = [];
+	if (payment?.grace)
+		terms.push(
+			`due ${payment.grace} ${dayUnit(payment.grace, payment.graceUnit)} later`,
+		);
+	if (payment?.roll && payment.roll !== "none")
+		terms.push(
+			`${ROLLS.find((r) => r.value === payment.roll)?.label.toLowerCase()} if not a business day`,
+		);
+	return terms.join("; ");
+}
+
+export function describePayment(payment?: PaymentPolicy | null): string {
+	const terms = paymentTerms(payment);
+	return terms
+		? terms.charAt(0).toUpperCase() + terms.slice(1)
+		: "Due on the payment date";
+}
+
 /**
  * A schedule in words: the rule as the library's `describeRule` says it, then where it starts
  * and ends and how its due date is found. "Monthly on the last business day, from 03 Oct 2025,
@@ -227,23 +263,44 @@ export function describe(
 	rule: Rule | null | undefined,
 	payment?: PaymentPolicy | null,
 ): string {
-	if (!rule) return `Once, on ${formatDate(start)}`;
-	// The end is said after the start, in the playground's own date format.
-	const { count, until, ...repeats } = rule;
-	let text: string;
-	try {
-		text = describeRule(repeats, { start });
-	} catch {
-		// A form that is still being filled in; its problems are listed next to this.
-		return "Not a schedule yet";
+	let text = `Once, on ${formatDate(start)}`;
+	if (rule && !isOneOffRule(rule)) {
+		// The end is said after the start, in the playground's own date format.
+		const { count, until, ...repeats } = rule;
+		try {
+			text = describeRule(repeats, { start });
+		} catch {
+			// A form that is still being filled in; its problems are listed next to this.
+			return "Not a schedule yet";
+		}
+		text += `, from ${formatDate(start)}`;
+		if (count) text += count === 1 ? ", once" : `, ${count} times`;
+		else if (until) text += `, until ${formatDate(until)}`;
 	}
-	text += `, from ${formatDate(start)}`;
-	if (count) text += count === 1 ? ", once" : `, ${count} times`;
-	else if (until) text += `, until ${formatDate(until)}`;
-	if (payment?.grace)
-		text += `; due ${payment.grace} ${dayUnit(payment.grace, payment.graceUnit)} later`;
-	if (payment?.roll && payment.roll !== "none") {
-		text += `; ${ROLLS.find((r) => r.value === payment.roll)?.label.toLowerCase()} if not a business day`;
-	}
-	return text;
+	const terms = paymentTerms(payment);
+	return terms ? `${text}; ${terms}` : text;
+}
+
+export function describeEnd(rule: Rule) {
+	if (rule.count != null)
+		return `${rule.count} payment${rule.count === 1 ? "" : "s"}`;
+	return rule.until ? `Until ${formatDate(rule.until)}` : "No end date";
+}
+
+// Replaying a recurrence edit can inherit a different end after an earlier step is removed.
+export function describeScheduleEdit({
+	start,
+	rule,
+	change,
+	payment,
+}: Extract<Op, { type: "setSchedule" | "scheduleFrom" }>) {
+	if (change === "end" && rule)
+		return [describeEnd(rule), paymentTerms(payment)]
+			.filter(Boolean)
+			.join(", ");
+	return describe(
+		start,
+		change === "repeat" && rule ? withEnd(rule) : rule,
+		payment,
+	);
 }

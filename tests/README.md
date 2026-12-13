@@ -2,6 +2,8 @@
 
 Run `pnpm test:all` from the workspace root with the project's Node and Bun versions and Java 17 on the path. It runs library coverage, both app suites, Tear, exhaustive monthly merges, targeted mutations, saved JSON histories, the formal model, the Gregorian cycle and a sample of generated mutations. The nightly workflow runs a larger workload. Use `pnpm test` for library tests and `pnpm test:regressions` for saved cases across all three packages.
 
+Run `pnpm docs:build` followed by `pnpm test:browser` to test the built Playground and Mini Wageso in a locally installed Chrome. The Docs workflow runs these checks before deployment. Each test uses a temporary browser profile. The tests exercise story navigation, undo and reloads, date and amount inputs, schedule previews, postponements and changes from a second tab.
+
 ## Independent expectations
 
 `reference-engine.ts` and `reference-rule.ts` import only types from PayRule. They use Temporal to enumerate civil dates, consume a count across changes, apply exceptions and payment policies, then filter and sort a finite ledger. Supply a final **original** day far enough to include payments moved back into the query. The reference uses the calendar supplied by the test. It has no indexes or shared date cache. The release corpus and generated plans use this same calculation.
@@ -28,7 +30,7 @@ Run `pnpm test:all` from the workspace root with the project's Node and Bun vers
 | `tests/sync.tear.ts`          | Two devices change a schedule offline and then keep editing their merged payments. Both argument orders and preferences are exercised. |
 | `tests/exceptions.tear.ts`    | Leap-day edits, cancellations, moves, payment flags, overrides, deferrals, orphan collisions and compaction                            |
 | `demo/tests/wageso.tear.ts`   | Monthly income and expenses after a raise, an earlier first business day, individual edits, undo and reload                            |
-| `docs/src/playground.tear.ts` | A shift followed by a new rule, paid and amount edits, shared links, replay, undo, redo and branching                                  |
+| `docs/src/playground.tear.ts` | A shift followed by a new rule or grace period, paid and amount edits, shared links, replay, undo, redo and branching                  |
 
 ## Nightly histories and failures
 

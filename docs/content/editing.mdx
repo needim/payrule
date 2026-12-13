@@ -348,9 +348,13 @@ For changes, conflict paths distinguish `changes[2026-01-15].schedule.payment` f
 
 If one device pushes the 15 January schedule into February while the other changes its grace period, the schedule stays in February. The edit at the old date is reported in `conflicts` so the app can offer to reapply it. If both devices reschedule June's payment, one to the 5th and the other to the 25th, the preferred version supplies the date. PayRule uses the original payment date saved as the anchor to recognise these moves. When several schedules share an anchor in a version, it keeps matching those rows by `from`.
 
-Three things come back to look at before saving, besides the conflicts:
+When one device moves the second schedule earlier, it can cut off the last installment of the first schedule on the other device. PayRule moves the second schedule past that installment and makes room for its payments in turn. The terms attached to each schedule travel with it. Independent dated prices stay on their dates.
 
-- **An end both sides lengthened the same way**, listed in `conflicts` too. When each device deferred a different payment, both wrote `count: 13`: the merge keeps 13 with two payments cancelled, one short, and only the person knows whether they meant one deferral or two.
+A new schedule can also hide an extension. Suppose a loan has four monthly installments starting on 15 January. One device changes the payment day to the 5th from March on. The other defers February. PayRule can reapply the single deferral on the combined schedule, leaving four payments on 15 January, 5 March, 5 April and 5 May.
+
+Check these results before saving.
+
+- **Extensions in `conflicts`** need review. If each device defers a different payment on a twelve-month plan, both can write `count: 13`. That leaves two cancellations and only one extra payment. A conflict can also point to a later schedule when its end would hide a deferral and PayRule cannot safely reapply it, for example when the replacement date already has an edit.
 - **`orphans`**: edits one side made to occurrences the other side's new schedule doesn't have (one marked June paid, the other moved the schedule to the 5th). Carry them over as in [the section below](#when-the-schedule-changes-under-existing-edits).
 - **`issues`**: two valid versions can merge into one that doesn't compile (one moved the start past a change the other added). Empty when it compiles.
 

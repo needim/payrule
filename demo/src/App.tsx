@@ -32,6 +32,8 @@ import { type Entry, makeEngine, type Row } from "./model.ts";
 import { EntrySheet, OccurrenceSheet, SettingsSheet } from "./sheets.tsx";
 import {
 	type Action,
+	ledgerChanged,
+	ledgerOf,
 	load,
 	reduce,
 	save,
@@ -110,6 +112,7 @@ export function App({
 	const source = useRef(state.source ?? null);
 	const message = useRef<string | undefined>(undefined);
 	const [issue, setIssue] = useState<SaveIssue | null>(null);
+	const [outdated, setOutdated] = useState(false);
 	const [attempt, retry] = useReducer((n: number) => n + 1, 0);
 	const dispatch = useCallback((action: Action, text?: string) => {
 		message.current = text;
@@ -129,6 +132,24 @@ export function App({
 	}, [state.calendarConflict, f.t.calendarRestored]);
 
 	const [tab, setTab] = useState<Tab>(tabFromHash);
+	useEffect(() => {
+		const select = () => setTab(tabFromHash());
+		window.addEventListener("hashchange", select);
+		return () => window.removeEventListener("hashchange", select);
+	}, []);
+	useEffect(() => {
+		if (fixed || state.unreadable) return;
+		const check = () => setOutdated(ledgerChanged(source.current));
+		window.addEventListener("storage", check);
+		window.addEventListener("focus", check);
+		document.addEventListener("visibilitychange", check);
+		check();
+		return () => {
+			window.removeEventListener("storage", check);
+			window.removeEventListener("focus", check);
+			document.removeEventListener("visibilitychange", check);
+		};
+	}, [fixed, state.unreadable]);
 	const [month, setMonth] = useState(() => monthOf(today));
 	const [selection, setSelectedDay] = useState(today);
 	const selectedDay = inMonth(selection, month);
@@ -177,7 +198,10 @@ export function App({
 				() => {
 					if (!active) return;
 					const result = save(state, source.current);
-					if (result.status === "saved") source.current = result.source;
+					if (result.status === "saved") {
+						source.current = result.source;
+						setOutdated(false);
+					}
 					finish(
 						result.status === "stale" || result.status === "failed"
 							? result.status
@@ -277,6 +301,23 @@ export function App({
 							<p className="mw-note" role="status">
 								{state.newer ? t.newer : t.unreadable} {t.temporary}
 							</p>
+						)}
+						{outdated && !issue && (
+							<div
+								className="mw-note mw-storage"
+								role="alert"
+								data-mark="overdue"
+							>
+								<span>{t.outdated}</span>
+								{JSON.stringify(ledgerOf(state)) === source.current && (
+									<Button
+										className="mw-pill"
+										onClick={() => window.location.reload()}
+									>
+										{t.reload}
+									</Button>
+								)}
+							</div>
 						)}
 						{issue && (
 							<div

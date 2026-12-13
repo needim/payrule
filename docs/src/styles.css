@@ -363,14 +363,9 @@ button,
 	outline: none;
 }
 
-/* Inside a field group the input keeps its resting hairline; the ring on the group is enough. */
-[data-slot="number-input-control"]:focus-visible {
-	border-color: var(--input);
-}
-
 :is([data-slot="input"], textarea[data-slot]):focus-visible,
 :is(
-	[data-slot="number-input-group"],
+	.integer-controls,
 	[data-slot="input-group"],
 	[data-slot="date-input"],
 	[data-slot="time-input"],
@@ -772,16 +767,8 @@ code {
 }
 
 .grid2 [data-slot="input"],
-.grid2 [data-slot="number-input"],
-.grid2 [data-slot="number-input-group"],
 .grid2 [data-slot="date-picker"] {
 	width: 100%;
-}
-
-.grid2 .money [data-slot="number-input-control"] {
-	flex: 1;
-	width: auto;
-	min-width: 0;
 }
 
 .stack {
@@ -829,7 +816,7 @@ code {
 :is(
 	[data-slot="input"],
 	[data-slot="select-trigger"],
-	[data-slot="number-input-group"],
+	.integer-controls,
 	[data-slot="date-picker-input"]
 ) {
 	height: 32px;
@@ -843,7 +830,7 @@ code {
 :is(
 		[data-slot="input"],
 		[data-slot="select-trigger"],
-		[data-slot="number-input-group"],
+		.integer-controls,
 		[data-slot="date-picker-input"]
 	):hover:not([data-disabled]) {
 	border-color: var(--dash);
@@ -882,7 +869,7 @@ html.playground-page :is(input, textarea, select) {
 	min-width: 0;
 }
 
-:is([data-slot="number-input-control"], [data-slot="date-picker-input"]) {
+:is(.integer-controls input, [data-slot="date-picker-input"], .money input) {
 	font-family: var(--font-mono);
 	font-size: 13px;
 	letter-spacing: -0.014em;
@@ -891,23 +878,82 @@ html.playground-page :is(input, textarea, select) {
 
 @media (any-pointer: coarse) {
 	html.playground-page
-		input:is(
-			[data-slot="input"],
-			[data-slot="number-input-control"],
-			[data-slot="date-picker-input"]
-		) {
+		input:is([data-slot="input"], [data-slot="date-picker-input"]) {
 		/* iOS zooms when a smaller editable field takes focus. */
 		font-size: 16px;
 	}
 }
 
-[data-slot="number-input-control"] {
-	width: 3.5rem;
+.integer-controls {
+	display: flex;
+	width: fit-content;
+	overflow: hidden;
+	border: 1px solid var(--input);
+}
+
+.integer-controls button[data-slot="button"],
+.integer-controls input[data-slot="input"] {
+	height: 100%;
+	padding: 0;
+	border: 0;
+	border-radius: 0;
+	background: transparent;
+}
+
+.integer-controls input[data-slot="input"] {
+	width: 3.75rem;
+	border-inline: 1px solid var(--input);
+	text-align: center;
+	outline: none;
+}
+
+.integer-controls button[data-slot="button"] {
+	width: 31px;
+}
+
+.integer-error {
+	display: block;
+	max-width: 15em;
+	margin-top: 6px;
+	color: var(--red);
+	font-size: 13px;
+	line-height: 1.35;
+	text-wrap: balance;
+}
+
+.money {
+	width: min(100%, 11.5rem);
+	min-width: 0;
+}
+
+.money-controls {
+	display: flex;
+	align-items: center;
+	gap: 3px;
+}
+
+.money-controls input {
+	flex: 1;
+	min-width: 0;
+	padding-inline: 3px;
 	text-align: center;
 }
 
-.money [data-slot="number-input-control"] {
-	width: 7.5rem;
+.money-controls button[data-slot="button"] {
+	flex: none;
+	width: 32px;
+	padding: 0;
+}
+
+.money .hint {
+	display: block;
+	margin-top: 6px;
+	color: var(--tone);
+}
+
+.grid2 .money,
+.composer .money {
+	width: 100%;
 }
 
 /* Buttons: a hairline outline on the ground; hover lifts the outline and the text, nothing else
@@ -2465,6 +2511,15 @@ tr.divider .from {
 	padding-bottom: 16px;
 }
 
+.sheet > .hint[data-mark] {
+	color: var(--tone);
+}
+
+.schedule:has([data-slot="date-picker-input"]:invalid)
+	:is(.summary, .preview, .hint, .foot-state) {
+	display: none;
+}
+
 .sheet-foot {
 	position: sticky;
 	bottom: -16px; /* sticky insets count from inside the panel's padding: reach its edge */
@@ -2582,25 +2637,9 @@ tr.divider .from {
 
 /* Text fields and the composer's choices fill their column; schedule choices stay as wide as their words. */
 .row-control > [data-slot="input"],
-.composer
-	.row-control
-	> :is([data-slot="select-trigger"], [data-slot="number-input"]) {
+.composer .row-control > [data-slot="select-trigger"] {
 	flex: 1;
 	min-width: 0;
-}
-
-/* The composer's amount: its stepper group stretches with the field, the number in the middle. */
-.composer [data-slot="number-input"] {
-	display: flex;
-}
-
-.composer [data-slot="number-input-group"] {
-	flex: 1;
-}
-
-.composer [data-slot="number-input-control"] {
-	flex: 1;
-	width: auto;
 }
 
 /* A switch's label and its note: one column beside the switch, the note under the label's text. */
@@ -2989,7 +3028,7 @@ tr.today-line td::before {
 
 .day {
 	position: relative;
-	height: 64px;
+	min-height: 64px;
 	border-right: 1px solid var(--border);
 	border-bottom: 1px solid var(--border);
 }
@@ -3033,6 +3072,73 @@ button.day-body {
 button.day-body:focus-visible {
 	outline-offset: -2px;
 	border-radius: 0;
+}
+
+.day.multiple {
+	display: flex;
+	flex-direction: column;
+	container-type: inline-size;
+	padding-bottom: 4px;
+}
+
+.day.multiple .day-body {
+	flex: 1;
+	min-height: 26px;
+	height: auto;
+	padding: 6px 6px 2px;
+}
+
+.day-count {
+	overflow: hidden;
+	font-size: 10px;
+	color: var(--muted-foreground);
+	text-overflow: ellipsis;
+}
+
+.day .day-payment {
+	position: relative;
+	z-index: 1;
+	justify-content: space-between;
+	flex: none;
+	width: 100%;
+	height: 24px;
+	min-width: 0;
+	gap: 4px;
+	padding: 0 6px;
+	border: 0;
+	border-radius: 0;
+	font-family: var(--font-mono);
+	font-variant-numeric: tabular-nums;
+}
+
+.day-payment:focus-visible {
+	outline-offset: -2px;
+}
+
+.day-payment:hover {
+	text-decoration: underline;
+	text-underline-offset: 2px;
+}
+
+@container (max-width: 86px) {
+	.day-payment .cal-tag {
+		display: none;
+	}
+}
+
+@container (max-width: 58px) {
+	.day.multiple .day-top {
+		gap: 0;
+	}
+	.day.multiple .day-body {
+		padding-inline: 4px;
+	}
+	.day-payment .wide-only {
+		display: none;
+	}
+	.day-payment .narrow-only {
+		display: inline;
+	}
 }
 
 .day-top,

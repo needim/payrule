@@ -2,7 +2,12 @@ import { createEngine, isoDateAdapter, type Engine } from "../../src";
 import type { Patch } from "./model";
 import type { Op, Step } from "./story";
 
-/** Everything a link carries: the story, the calendar settings and the simulated today. */
+export type LedgerView = "list" | "month" | "flow";
+
+export const INITIAL_ROWS = 18;
+// A URL must not be able to request an unbounded render of a recurring series.
+const MAX_LINK_ROWS = 1_002;
+
 export interface Shared {
 	steps: Step[];
 	selected: number;
@@ -10,6 +15,10 @@ export interface Shared {
 	useHolidays: boolean;
 	/** The simulated today, when it isn't the real one. */
 	today?: string;
+	view?: LedgerView;
+	limit?: number;
+	/** Missing on old links. An empty list compares against no other entries. */
+	flowKeys?: string[];
 }
 
 /** Deflated JSON. `#s=` (plain JSON, from before compression) still opens. */
@@ -113,10 +122,28 @@ function validOp(op: Op, engine: Engine<string>): boolean {
 			);
 		case "editAll":
 			return validPatch(op.patch) && typeof op.overwrite === "boolean";
+		case "setPayment":
+			return (
+				(op.date === undefined || isDate(op.date)) &&
+				op.payment !== undefined &&
+				engine.issues({ start: op.date ?? "2000-01-01", payment: op.payment })
+					.length === 0
+			);
 		case "scheduleFrom":
 		case "setSchedule":
 			return (
-				(op.type === "setSchedule" || isDate(op.date)) &&
+				(op.change === undefined ||
+					op.change === "both" ||
+					((op.change === "repeat" || op.change === "end") &&
+						op.rule != null)) &&
+				(op.type === "setSchedule" ||
+					(isDate(op.date) &&
+						(op.end === undefined ||
+							(op.end === "once" && op.rule === null) ||
+							(op.end === "never" &&
+								op.rule != null &&
+								op.rule.count == null &&
+								op.rule.until == null)))) &&
 				isDate(op.start) &&
 				op.rule !== undefined &&
 				engine.issues({ start: op.start, rule: op.rule, payment: op.payment })
@@ -132,7 +159,7 @@ function validOp(op: Op, engine: Engine<string>): boolean {
 	}
 }
 
-/** Reads a link's hash. Anything malformed gives null, so a broken link opens the default story. */
+/** Read the story without overwriting a link that cannot be opened. */
 export async function decodeShared(hash: string): Promise<Shared | null> {
 	if (!isSharedLink(hash)) return null;
 	try {
@@ -162,8 +189,18 @@ export async function decodeShared(hash: string): Promise<Shared | null> {
 			value.selected < value.steps.length &&
 			Array.isArray(value.weekendDays) &&
 			typeof value.useHolidays === "boolean" &&
+			(value.limit === undefined ||
+				(Number.isSafeInteger(value.limit) && value.limit >= INITIAL_ROWS)) &&
+			(value.view === undefined ||
+				["list", "month", "flow"].includes(value.view)) &&
+			(value.flowKeys === undefined ||
+				(Array.isArray(value.flowKeys) &&
+					value.flowKeys.every((key) => typeof key === "string"))) &&
 			(value.today === undefined || isDate(value.today));
-		return ok ? value : null;
+		if (!ok) return null;
+		if (value.limit !== undefined)
+			value.limit = Math.min(value.limit, MAX_LINK_ROWS);
+		return value;
 	} catch {
 		return null;
 	}

@@ -298,7 +298,105 @@ function changeSchedule(
 	);
 }
 
+// Compare two dated increases and an optional deferral against the prices of
+// the original debts, in both directions across the rate boundaries.
+function repriceLoan(
+	weekly: boolean,
+	which: number,
+	second: number,
+	third: number,
+	special: number,
+	postponed: number | null,
+) {
+	const dates = (isWeekly: boolean) =>
+		Array.from({ length: postponed === null ? 3 : 4 }, (_, i) =>
+			isWeekly ? addDays(start, i * 7) : monthlyDate(start, i),
+		);
+	const before = dates(weekly);
+	const after = dates(!weekly);
+	const selected = before[which];
+	const replacement = after[which];
+	const [, two, three] = before;
+	if (!selected || !replacement || !two || !three)
+		throw new Error("Missing price boundary");
+	const state = loan(weekly ? "weekly" : "monthly");
+	let entry = changeAmount(engine, current(state), two, second, "following");
+	entry = changeAmount(engine, entry, three, third, "following");
+	const source = postponed === null ? undefined : before[postponed];
+	if (source) entry = deferPayment(engine, entry, source, today);
+	const agreed = [amount, second, third];
+	const expected = (personal: boolean, paid: boolean) =>
+		after.map((date, i) => {
+			const index = i === 3 && postponed !== null ? postponed : i;
+			return {
+				...initial(date),
+				debt: after[index] ?? date,
+				cancelled: i === postponed,
+				amount: personal && i === which ? special : (agreed[index] ?? amount),
+				paid: paid && i === which,
+			};
+		});
+	const reschedule = (value: Entry) =>
+		reload(
+			reduce(state, {
+				type: "put",
+				entry: updateEntry(
+					engine,
+					value,
+					{
+						...draftOf(engine, value, today),
+						plan: { ...value.plan, repeat: weekly ? "monthly" : "weekly" },
+					},
+					today,
+				),
+			}),
+		);
+	const plain = reschedule(entry);
+	check(plain, expected(false, false), "dated prices");
+	const discounted = changeAmount(engine, entry, selected, special, "one");
+	const marked = markPaid(engine, discounted, selected, true);
+	const resetFirst = reschedule(resetOccurrence(engine, marked, selected));
+	check(resetFirst, expected(false, false), "reset before rescheduling");
+	const paid = reschedule(marked);
+	check(paid, expected(true, true), "personal price, paid");
+	const unpaid = reduce(paid, {
+		type: "put",
+		entry: markPaid(engine, current(paid), replacement, false),
+	});
+	check(unpaid, expected(true, false), "personal price, unpaid");
+	const reset = reduce(unpaid, {
+		type: "put",
+		entry: resetOccurrence(engine, current(unpaid), replacement),
+	});
+	check(reload(reset), expected(false, false), "agreed prices after reset");
+	check(reduce(reset, { type: "undo" }), expected(true, false), "undo reset");
+}
+
 describe("the occurrence sheet's actions on a loan", () => {
+	test("price changes stay on the agreed installments through schedule changes and reset", () => {
+		fc.assert(
+			fc.property(
+				fc.boolean(),
+				fc.integer({ min: 1, max: 2 }),
+				fc.integer({ min: 1100, max: 1300 }),
+				fc.integer({ min: 1400, max: 1600 }),
+				fc.integer({ min: 500, max: 1000 }),
+				fc.constantFrom(null, 0),
+				repriceLoan,
+			),
+			{ numRuns: 80, seed: 20261213 },
+		);
+	});
+
+	test("a raise and an individual discount can fall on any live installment, including a replacement", () => {
+		for (const secondPrice of [amount, 1200])
+			for (const postponed of [null, 0, 1, 2])
+				for (let which = 0; which < (postponed === null ? 3 : 4); which++) {
+					if (which !== postponed)
+						repriceLoan(false, which, secondPrice, 1200, 950, postponed);
+				}
+	});
+
 	test("one debt stays on at most one live date through edits, undo and reload", () => {
 		const tap = fc.tuple(
 			fc.nat(127),

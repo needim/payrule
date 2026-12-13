@@ -14,11 +14,16 @@ import {
 	removeEntry,
 	restore,
 	resumeSeries,
+	sameRule,
+	type ScheduleChange,
 	scheduleFrom,
 	setPaid,
+	setPayment,
 	setSchedule,
 	undoOccurrence,
+	withEnd,
 } from "./model";
+import type { ScheduleValue } from "./schedule";
 
 /**
  * One user action. Occurrences are addressed by their original date, the key
@@ -53,20 +58,29 @@ export type Op =
 	| { type: "removeEntry" }
 	| { type: "restoreEntry" }
 	| { type: "resume" }
+	| { type: "setPayment"; date?: string; payment: PaymentPolicy | null }
 	| {
 			type: "setSchedule";
+			change?: ScheduleChange;
 			start: string;
 			rule: Rule | null;
-			payment?: PaymentPolicy;
+			payment?: PaymentPolicy | null;
 	  }
 	| {
 			type: "scheduleFrom";
+			change?: ScheduleChange;
 			date: string;
 			start: string;
 			rule: Rule | null;
-			payment?: PaymentPolicy;
+			payment?: PaymentPolicy | null;
+			end?: "never" | "once";
 	  }
 	| { type: "removeOrphans" };
+
+type ScheduleOp = Extract<
+	Op,
+	{ type: "setPayment" | "scheduleFrom" | "setSchedule" }
+>;
 
 export type Tone = "create" | "edit" | "delete" | "paid" | "schedule";
 
@@ -134,22 +148,65 @@ export function followingEdit(
 	};
 }
 
-/** The form's "Once" gives one payment. A stored null rule would pause the series. */
 export function followingSchedule(
 	date: string,
-	{
-		start,
-		rule,
-		payment,
-	}: { start: string; rule: Rule | null; payment?: PaymentPolicy },
+	{ start, rule, payment, end }: ScheduleValue,
 ): Extract<Op, { type: "scheduleFrom" }> {
+	const choice = rule === null ? "once" : end;
 	return {
 		type: "scheduleFrom",
 		date,
 		start: start < date ? date : start,
-		rule: rule ?? { freq: "daily", count: 1 },
-		payment,
+		rule,
+		...(choice && { end: choice }),
+		...(payment && { payment }),
 	};
+}
+
+// An unchanged count or last day may include a postponement that is later
+// removed. Remember which fields the user chose instead of reapplying it.
+export function scheduleEdit(
+	value: ScheduleValue,
+	initial: ScheduleValue,
+	date?: string,
+): ScheduleOp {
+	const { start, rule, payment } = value;
+	if (
+		start === initial.start &&
+		value.end === initial.end &&
+		sameRule(rule, initial.rule)
+	)
+		return {
+			type: "setPayment",
+			...(date !== undefined && { date }),
+			payment: payment ?? null,
+		};
+	let change: ScheduleChange = "both";
+	if (rule && initial.rule) {
+		if (
+			start === initial.start &&
+			sameRule(withEnd(rule), withEnd(initial.rule))
+		)
+			change = "end";
+		else if (
+			rule.count === initial.rule.count &&
+			rule.until === initial.rule.until
+		)
+			change = "repeat";
+	}
+	const terms =
+		payment?.grace === initial.payment?.grace &&
+		payment?.graceUnit === initial.payment?.graceUnit &&
+		payment?.roll === initial.payment?.roll
+			? {}
+			: { payment: payment ?? null };
+	return date === undefined
+		? { type: "setSchedule", start, rule, change, ...terms }
+		: {
+				...followingSchedule(date, { start, rule, end: value.end }),
+				change,
+				...terms,
+			};
 }
 
 /** Applies one step. Throws with a readable reason when the step no longer fits. */
@@ -158,9 +215,12 @@ export function applyOp(
 	op: Op,
 	engine: Engine<string>,
 ): PlaygroundState {
+	if (state.removed && op.type !== "create" && op.type !== "restoreEntry")
+		throw new Error("the entry is deleted");
 	const target = targetOf(op);
-	if (target !== undefined && op.type !== "scheduleFrom") {
-		if (state.removed) throw new Error("the entry is deleted");
+	// An authored phase may restart a paused series on an arbitrary date.
+	// A form opened from a payment must still find that payment.
+	if (target !== undefined && (op.type !== "scheduleFrom" || op.change)) {
 		if (!engine.compile(state.series).isOriginal(target)) {
 			throw new Error(
 				`the schedule no longer has an occurrence on ${formatDay(target)}`,
@@ -221,17 +281,31 @@ export function applyOp(
 			return { ...state, removed: undefined };
 		case "resume":
 			return keepPostponements(engine, resumeSeries(state));
+		case "setPayment":
+			return keepPostponements(
+				engine,
+				setPayment(engine, state, op.payment, op.date),
+			);
 		case "setSchedule":
 			return keepPostponements(
 				engine,
-				setSchedule(state, op.start, op.rule, op.payment),
+				setSchedule(state, op.start, op.rule, op.payment, op.change),
 			);
 		case "scheduleFrom":
 			if (op.date < state.series.start)
 				throw new Error("it starts before the series");
 			return keepPostponements(
 				engine,
-				scheduleFrom(state, op.date, op.start, op.rule, op.payment, engine),
+				scheduleFrom(
+					state,
+					op.date,
+					op.start,
+					op.rule,
+					op.payment,
+					engine,
+					op.end,
+					op.change,
+				),
 			);
 		case "removeOrphans": {
 			const compiled = engine.compile(state.series);
@@ -242,31 +316,70 @@ export function applyOp(
 	}
 }
 
+export interface DateComparison {
+	before: number;
+	after: number;
+	same: number;
+	limit: number;
+}
+
 // The replacement can begin earlier in the selected period. Start just after the
 // preceding original, which keeps earlier payments out even when they were moved.
 export function previewSchedule(
 	state: PlaygroundState,
-	op: Extract<Op, { type: "scheduleFrom" | "setSchedule" }>,
+	op: ScheduleOp,
 	engine: Engine<string>,
-) {
-	const dates: { original: string; date: string; due: string }[] = [];
+	compareLimit?: number,
+): {
+	dates: { original: string; date: string; due: string }[];
+	comparison?: DateComparison;
+	error?: string;
+} {
 	try {
+		const target = targetOf(op);
 		const previous =
-			op.type === "scheduleFrom"
-				? engine.compile(state.series).previousOriginal(op.date)
+			target !== undefined
+				? engine.compile(state.series).previousOriginal(target)
 				: null;
-		const saved = engine.compile(applyOp(state, op, engine).series);
-		for (const original of saved.originals(previous ?? undefined)) {
-			if (original === previous) continue;
-			const payment = saved.occurrence(original);
-			if (!payment || payment.cancelled) continue;
-			dates.push({ original, date: payment.date, due: payment.dueDate });
-			if (dates.length === 3) break;
-		}
-	} catch {
-		return [];
+		const payments = (entry: PlaygroundState) => {
+			const dates = [];
+			const plan = engine.compile(entry.series);
+			for (const original of plan.originals(previous ?? undefined)) {
+				if (original === previous) continue;
+				const payment = plan.occurrence(original);
+				if (!payment || payment.cancelled) continue;
+				dates.push({ original, date: payment.date, due: payment.dueDate });
+				if (dates.length === (compareLimit ? compareLimit + 1 : 3)) break;
+			}
+			return dates;
+		};
+		const after = payments(applyOp(state, op, engine));
+		if (!compareLimit) return { dates: after };
+		const before = payments(state);
+		const prior = new Map(
+			before.slice(0, compareLimit).map((p) => [p.original, p]),
+		);
+		const same = after
+			.slice(0, compareLimit)
+			.filter(({ original, date, due }) => {
+				const was = prior.get(original);
+				return was?.date === date && was.due === due;
+			}).length;
+		return {
+			dates: after.slice(0, 3),
+			comparison: {
+				before: before.length,
+				after: after.length,
+				same,
+				limit: compareLimit,
+			},
+		};
+	} catch (error) {
+		return {
+			dates: [],
+			error: error instanceof Error ? error.message : String(error),
+		};
 	}
-	return dates;
 }
 
 /** Runs every step from the initial state. A step that no longer fits is skipped and explained. */

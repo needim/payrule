@@ -14,6 +14,7 @@ import {
 } from "./model";
 import { formatDate, MONTHS, WEEKDAYS } from "./schedule";
 import { type Op, replay, type Step } from "./story";
+import { Button, Modal } from "./ui";
 import {
 	formatIndex,
 	formatMoney,
@@ -211,6 +212,35 @@ function dayRole({ date, dueDate }: Row["occurrence"], day: string) {
 	return day < date ? "until date" : "until due";
 }
 
+function dayMarker(row: Row, date: string, today: string, width: number) {
+	const status = statusOf(row, today);
+	const index = formatIndex(row.n, width);
+	if (row.occurrence.date === date) {
+		return {
+			row,
+			tag: <span className={`cal-tag ${status}`}>{index}</span>,
+			amount: (
+				<span className={`cal-amount ${status}`}>
+					<span className="wide-only">{formatMoney(row.data.amount)}</span>
+					<span className="narrow-only">{compactMoney(row.data.amount)}</span>
+				</span>
+			),
+		};
+	}
+	const offset = dayDiff(row.occurrence.date, date);
+	return {
+		row,
+		tag: <span className={`cal-tag ${status} is-due`}>due</span>,
+		amount: (
+			<span className="cal-after">
+				<span className="wide-only">{index} </span>
+				{offset > 0 ? "+" : "−"}
+				{Math.abs(offset)}d
+			</span>
+		),
+	};
+}
+
 export function MonthView({
 	rows,
 	today,
@@ -230,6 +260,7 @@ export function MonthView({
 	const months = useMemo(() => monthsOf(rows), [rows]);
 	// Hovering any day of a range lights up the whole range.
 	const [hot, setHot] = useState<readonly string[]>([]);
+	const [choosing, setChoosing] = useState<string | null>(null);
 
 	return (
 		<div className="month-list">
@@ -288,56 +319,29 @@ export function MonthView({
 									(b) => b.first <= date && date <= b.last,
 								);
 								const covered = here.map((b) => b.row);
-								const starts = covered.filter(
-									(r) => r.occurrence.date === date,
-								);
-								const dues = covered.filter(
-									(r) =>
-										r.occurrence.dueDate === date && r.occurrence.date !== date,
-								);
+								const multiple = covered.length > 1;
+								// Two shortcuts fit on the tile. The date opens every overlapping payment.
+								const markers = covered
+									.filter(
+										(r) =>
+											r.occurrence.date === date ||
+											r.occurrence.dueDate === date,
+									)
+									.slice(0, 2)
+									.map((row) => dayMarker(row, date, today, width));
 								const body = (
 									<>
 										<span className="day-top">
 											<span className="day-n">{day}</span>
-											{[...starts, ...dues].map((row) => (
-												<span
-													key={row.original}
-													className={`cal-tag ${statusOf(row, today)}${starts.includes(row) ? "" : " is-due"}`}
-												>
-													{starts.includes(row)
-														? formatIndex(row.n, width)
-														: "due"}
-												</span>
-											))}
+											{multiple ? (
+												<span className="day-count">×{covered.length}</span>
+											) : (
+												markers[0]?.tag
+											)}
 										</span>
-										<span className="day-foot">
-											{starts.map((row) => (
-												<span
-													key={row.original}
-													className={`cal-amount ${statusOf(row, today)}`}
-												>
-													<span className="wide-only">
-														{formatMoney(row.data.amount)}
-													</span>
-													{/* A phone's day is about 50px wide: the amount in thousands. */}
-													<span className="narrow-only">
-														{compactMoney(row.data.amount)}
-													</span>
-												</span>
-											))}
-											{dues.map((row) => {
-												const offset = dayDiff(row.occurrence.date, date);
-												return (
-													<span key={row.original} className="cal-after">
-														<span className="wide-only">
-															{formatIndex(row.n, width)}{" "}
-														</span>
-														{offset > 0 ? "+" : "−"}
-														{Math.abs(offset)}d
-													</span>
-												);
-											})}
-										</span>
+										{!multiple && (
+											<span className="day-foot">{markers[0]?.amount}</span>
+										)}
 									</>
 								);
 								return (
@@ -346,6 +350,7 @@ export function MonthView({
 										role="gridcell"
 										className={[
 											"day",
+											multiple ? "multiple" : "",
 											closed ? "closed" : "",
 											holiday ? "holiday" : "",
 											date === today ? "today" : "",
@@ -389,6 +394,11 @@ export function MonthView({
 														type="button"
 														className="day-body"
 														aria-label={formatDate(date)}
+														aria-description={
+															multiple
+																? `Choose from ${covered.length} occurrences`
+																: undefined
+														}
 														disabled={here.length === 0 && date !== today}
 														onPointerEnter={() =>
 															setHot(covered.map((r) => r.original))
@@ -399,8 +409,8 @@ export function MonthView({
 														}
 														onBlur={() => setHot([])}
 														onClick={() => {
-															const first = starts[0] ?? dues[0] ?? covered[0];
-															if (first) onOpen(first);
+															if (multiple) setChoosing(date);
+															else if (covered[0]) onOpen(covered[0]);
 															else focusToday();
 														}}
 													>
@@ -408,6 +418,51 @@ export function MonthView({
 													</button>
 												}
 											/>
+										)}
+										{multiple &&
+											markers.map(({ row, tag, amount }) => (
+												<Button
+													key={row.original}
+													className="day-payment"
+													aria-label={`Open ${formatIndex(row.n, width)} · ${formatMoney(row.data.amount)} · ${dayRole(row.occurrence, date)} ${formatDate(date)}`}
+													onClick={() => onOpen(row)}
+													onPointerEnter={() => setHot([row.original])}
+													onPointerLeave={() => setHot([])}
+													onFocus={() => setHot([row.original])}
+													onBlur={() => setHot([])}
+												>
+													{tag}
+													{amount}
+												</Button>
+											))}
+										{choosing === date && (
+											<Modal
+												title="Choose an occurrence"
+												subtitle={formatDate(date, true)}
+												onClose={() => setChoosing(null)}
+											>
+												<div className="choices">
+													{covered.map((row) => (
+														<Button
+															key={row.original}
+															onClick={() => {
+																setChoosing(null);
+																onOpen(row);
+															}}
+														>
+															<strong>
+																{formatIndex(row.n, width)} ·{" "}
+																{formatMoney(row.data.amount)} ·{" "}
+																{STATUS_LABEL[statusOf(row, today)]}
+															</strong>
+															<span>
+																Original {formatDate(row.original)} · Due{" "}
+																{formatDate(row.occurrence.dueDate)}
+															</span>
+														</Button>
+													))}
+												</div>
+											</Modal>
 										)}
 									</div>
 								);

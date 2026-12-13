@@ -2,6 +2,7 @@ import { expect, it, vi } from "vite-plus/test";
 import {
 	DEFAULT_REMINDER,
 	initialState,
+	ledgerChanged,
 	load,
 	reduce,
 	save,
@@ -48,6 +49,42 @@ it.each([
 	[bill, bill],
 	[{ ...bill, plan: undefined }],
 	[{ ...bill, kind: "other" }],
+	[
+		{
+			...bill,
+			series: {
+				...bill.series,
+				changes: [{ from: today, patch: { paid: true } }],
+			},
+		},
+	],
+	[
+		{
+			...bill,
+			series: {
+				...bill.series,
+				exceptions: [{ date: today, patch: { paidAmount: "12" } }],
+			},
+		},
+	],
+	[
+		{
+			...bill,
+			series: {
+				...bill.series,
+				exceptions: [{ date: today, patch: { carriedWithOverride: "false" } }],
+			},
+		},
+	],
+	[
+		{
+			...bill,
+			series: {
+				...bill.series,
+				exceptions: [{ date: today, patch: { carriedWhilePaid: "false" } }],
+			},
+		},
+	],
 	[
 		{
 			...bill,
@@ -105,6 +142,7 @@ it("does not write a sample over storage when reading it failed", () => {
 	});
 	try {
 		const state = load(today);
+		expect(ledgerChanged(null)).toBe(false);
 		save(state);
 		save(reduce(state, { type: "put", entry: bill }));
 		expect(setItem).not.toHaveBeenCalled();
@@ -123,10 +161,13 @@ it("refuses a stale tab's settings even if it opened a valid ledger", () => {
 	try {
 		const a = load(today);
 		const b = load(today);
+		expect(ledgerChanged(b.source ?? null)).toBe(false);
 		const paid = markPaid(makeEngine(true), bill, today, true);
 		const changed = reduce(a, { type: "put", entry: paid });
 		const result = save(changed);
 		if (result.status !== "saved") throw new Error(result.status);
+		expect(ledgerChanged(b.source ?? null)).toBe(true);
+		expect(ledgerChanged(result.source)).toBe(false);
 		expect(save(reduce(b, { type: "lang", lang: "tr" })).status).toBe("stale");
 		expect(load(today).entries).toEqual([paid]);
 		expect(setItem).toHaveBeenCalledTimes(1);
@@ -140,6 +181,7 @@ it("refuses a stale tab's settings even if it opened a valid ledger", () => {
 			JSON.stringify({ entries: [{ series: { version: 2 } }] }),
 		]) {
 			stored = other;
+			expect(ledgerChanged(result.source)).toBe(true);
 			expect(save(reduce(b, { type: "reminder", reminder: null })).status).toBe(
 				"stale",
 			);

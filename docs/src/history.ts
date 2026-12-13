@@ -4,6 +4,7 @@ import type { Step } from "./story";
 export interface Story {
 	steps: Step[];
 	selected: number;
+	limit?: number;
 }
 
 /** Undo/redo over the story. Each entry keeps the story before (or after) a change and its name. */
@@ -18,9 +19,17 @@ const HISTORY_LIMIT = 200;
 /** Editing an earlier step starts a new branch of the story. */
 export function appendStep(now: Story, step: Step): Story {
 	return {
+		...now,
 		steps: [...now.steps.slice(0, now.selected + 1), step],
 		selected: now.selected + 1,
 	};
+}
+
+// Navigating within the same story keeps any rows expanded since the edit.
+function restore(current: Story, target: Story): Story {
+	if (current.steps[0] !== target.steps[0] || current.limit === undefined)
+		return target;
+	return { ...target, limit: current.limit };
 }
 
 export function recordStory(h: History, label: string, story: Story): History {
@@ -36,7 +45,7 @@ export function undoStory(h: History): History {
 	const last = h.past.at(-1);
 	if (!last) return h;
 	return {
-		now: last.story,
+		now: restore(h.now, last.story),
 		past: h.past.slice(0, -1),
 		future: [{ story: h.now, label: last.label }, ...h.future],
 	};
@@ -46,7 +55,7 @@ export function redoStory(h: History): History {
 	const [next, ...rest] = h.future;
 	if (!next) return h;
 	return {
-		now: next.story,
+		now: restore(h.now, next.story),
 		past: [...h.past, { story: h.now, label: next.label }],
 		future: rest,
 	};
