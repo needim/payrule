@@ -21,7 +21,14 @@ import {
 } from "lucide-react";
 import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import { useApp } from "./App.tsx";
-import { addDays, addMonths, monthEnd, monthOf, monthStart } from "./dates.ts";
+import {
+	addDays,
+	addMonths,
+	dayDiff,
+	monthEnd,
+	monthOf,
+	monthStart,
+} from "./dates.ts";
 import { holidayOn } from "./holidays.ts";
 import { STATUS_LABELS } from "./i18n.ts";
 import {
@@ -300,11 +307,15 @@ function useWindow(
 export function RowList({
 	rows,
 	title,
+	reminders,
+	showTotal = true,
 	mark,
 	more,
 }: {
 	rows: readonly Row[];
 	title?: string;
+	reminders?: ReadonlyMap<string, string>;
+	showTotal?: boolean;
 	/** The title's colour, as a mark. */
 	mark?: string;
 	/** Rows left out above these (the title's sum counts them), and the way to them. */
@@ -325,10 +336,12 @@ export function RowList({
 			{title && (
 				<h3 className="mw-group-title" data-mark={mark}>
 					{title}
-					<span>
-						{sum < 0 ? "−" : "+"}
-						{f.money(Math.abs(sum))}
-					</span>
+					{showTotal && (
+						<span>
+							{sum < 0 ? "−" : "+"}
+							{f.money(Math.abs(sum))}
+						</span>
+					)}
 				</h3>
 			)}
 			<ul ref={list} className="mw-group-body mw-rows">
@@ -343,6 +356,7 @@ export function RowList({
 				{first > 0 && <li aria-hidden="true" style={{ height: first * ROW }} />}
 				{rows.slice(first, last).map((row) => {
 					const { entry, occurrence } = row;
+					const reminder = reminders?.get(row.id);
 					const paid = row.status === "paid";
 					const signed = `${entry.kind === "income" ? "+" : "−"}${f.money(row.amount)}`;
 					return (
@@ -386,11 +400,16 @@ export function RowList({
 												occurrence.dueDate,
 												occurrence.dueDate.slice(0, 4) !== today.slice(0, 4),
 											)}
-											<span className="mw-weekday">
-												{" "}
-												· {f.weekday(occurrence.dueDate)}
-											</span>
+											{!reminder && (
+												<span className="mw-weekday">
+													{" "}
+													· {f.weekday(occurrence.dueDate)}
+												</span>
+											)}
 										</span>
+										{reminder && (
+											<span className="mw-reminder">· {reminder}</span>
+										)}
 									</span>
 								</span>
 								<span className="mw-row-end">
@@ -422,7 +441,7 @@ export function Count({ entry, date }: { entry: Entry; date: string }) {
 	const count = installment(engine, entry, date);
 	if (!count) return null;
 	return (
-		<span className="mw-count mw-mono">
+		<span className="mw-installment mw-mono">
 			{count.number}/
 			{count.total ?? (
 				// The font's ∞ is too small to read at this size.
@@ -484,23 +503,27 @@ export function MonthView() {
 				: [],
 		[engine, entries, month, today],
 	);
-	// This month only, like the late ones: what a reminder has brought up and isn't paid yet,
-	// or, when nothing has, the next payment due.
-	const thisMonth = month === monthOf(today);
-	const reminded = useMemo(
-		() =>
-			thisMonth && state.reminder
-				? remindersDue(engine, entries, today, state.reminder)
-				: [],
-		[engine, entries, today, thisMonth, state.reminder],
-	);
-	const next = useMemo(
-		() =>
-			thisMonth && state.reminder && reminded.length === 0
-				? nextDue(engine, entries, today)
-				: null,
-		[engine, entries, today, thisMonth, state.reminder, reminded],
-	);
+	// Label payments already in the month. Only later due dates need their own rows.
+	const { reminders, later, laterTitle } = useMemo(() => {
+		const reminders = new Map<string, string>();
+		const later: Row[] = [];
+		if (month === monthOf(today) && state.reminder) {
+			const due = remindersDue(engine, entries, today, state.reminder);
+			for (const row of due) {
+				const date = row.occurrence.dueDate;
+				reminders.set(row.id, f.relativeDay(dayDiff(today, date)));
+				if (monthOf(date) !== month) later.push(row);
+			}
+			if (!due.length) {
+				const next = nextDue(engine, entries, today);
+				if (next && monthOf(next.occurrence.dueDate) === month)
+					reminders.set(next.id, f.t.next);
+				else if (next) later.push(next);
+				return { reminders, later, laterTitle: f.t.nextPayment };
+			}
+		}
+		return { reminders, later, laterTitle: f.t.nextMonth };
+	}, [engine, entries, today, month, state.reminder, f]);
 	const card = useRef<HTMLElement>(null);
 	const away = useScrolledPast(card);
 	const net = useMemo(() => totals(rows).net, [rows]);
@@ -539,13 +562,21 @@ export function MonthView() {
 					})}
 				/>
 			)}
-			{reminded.length > 0 && <RowList rows={reminded} title={f.t.comingUp} />}
-			{next && <RowList rows={[next]} title={f.t.nextPayment} />}
-			{rows.length > 0 && <RowList rows={rows} title={f.t.payments} />}
+			{rows.length > 0 && (
+				<RowList rows={rows} title={f.t.payments} reminders={reminders} />
+			)}
 			{rows.length === 0 && (
 				<p className="mw-empty">
 					{state.entries.length ? f.t.nothingThisMonth : f.t.noEntries}
 				</p>
+			)}
+			{later.length > 0 && (
+				<RowList
+					rows={later}
+					title={laterTitle}
+					reminders={reminders}
+					showTotal={false}
+				/>
 			)}
 		</div>
 	);

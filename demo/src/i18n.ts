@@ -175,7 +175,7 @@ const en = {
 	wholeAmount: "Enter 1 to 999,999,999 whole liras without kuruş.",
 	reminders: "Reminders",
 	remindersHint:
-		"Coming up shows unpaid payments from the reminder date through the due date. Business days skip weekends and, when enabled, public holidays.",
+		"From the reminder date, each unpaid payment shows how many days are left. Business days skip weekends and, when enabled, public holidays.",
 	remindMe: "Remind me",
 	remindOff: "Off",
 	remindOnDay: "On the due date",
@@ -186,7 +186,7 @@ const en = {
 	countIn: "Count in",
 	unitDays: "Days",
 	unitBusinessDays: "Business days",
-	comingUp: "Coming up",
+	next: "next",
 	nextPayment: "Next payment",
 	dueIn: "Due in",
 	day: "day",
@@ -381,7 +381,7 @@ const tr: Strings = {
 	wholeAmount: "Kuruş kullanmadan 1 ile 999.999.999 arasında tam lira gir.",
 	reminders: "Hatırlatmalar",
 	remindersHint:
-		"Ödeme, hatırlatma gününden vade gününün sonuna kadar Yaklaşanlar’da görünür. Ödediğinde listeden çıkar. Hafta sonları ve ayar açıksa resmî tatiller iş günü sayılmaz.",
+		"Hatırlatma günü geldiğinde ödenmemiş kayıtların yanında vadeye kaç gün kaldığını görürsün. Hafta sonları ve ayar açıksa resmî tatiller iş günü sayılmaz.",
 	remindMe: "Hatırlat",
 	remindOff: "Kapalı",
 	remindOnDay: "Vade günü",
@@ -392,7 +392,7 @@ const tr: Strings = {
 	countIn: "Sayım",
 	unitDays: "Gün",
 	unitBusinessDays: "İş günü",
-	comingUp: "Yaklaşanlar",
+	next: "sıradaki",
 	nextPayment: "Sıradaki ödeme",
 	dueIn: "Vadeye kalan",
 	day: "gün",
@@ -506,6 +506,7 @@ export interface Formatters {
 	fullDay: (date: string) => string;
 	/** "Fri" */
 	weekday: (date: string) => string;
+	relativeDay: (days: number) => string;
 	/** "Dec" */
 	monthName: (date: string) => string;
 	/** "December 2026" */
@@ -530,6 +531,9 @@ export function formatters(lang: Lang, temporary = false): Formatters {
 		currency: "TRY",
 		currencyDisplay: "narrowSymbol",
 		maximumFractionDigits: 0,
+	});
+	const relative = new Intl.RelativeTimeFormat(locale(lang), {
+		numeric: "auto",
 	});
 	const compact = new Intl.NumberFormat(locale(lang), {
 		style: "currency",
@@ -560,6 +564,7 @@ export function formatters(lang: Lang, temporary = false): Formatters {
 			}).format(forIntl(date)),
 		weekday: (date) =>
 			dateFormat(lang, { weekday: "short" }).format(forIntl(date)),
+		relativeDay: (days) => relative.format(days, "day"),
 		monthName: (date) =>
 			dateFormat(lang, { month: "short" }).format(forIntl(date)),
 		month: (month) =>

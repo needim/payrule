@@ -20,7 +20,12 @@ after(async () => {
 	await server?.close();
 });
 
-async function visit(t: TestContext, path: string, loan?: object) {
+async function visit(
+	t: TestContext,
+	path: string,
+	loan?: object | "sample",
+	today = "2026-01-01",
+) {
 	const address = server.httpServer.address();
 	assert(address && typeof address === "object");
 	const demo = path.startsWith("/demo/");
@@ -40,8 +45,8 @@ async function visit(t: TestContext, path: string, loan?: object) {
 		assert.deepEqual(errors, []);
 	});
 	context.setDefaultTimeout(10_000);
-	await context.clock.setFixedTime(new Date("2026-01-01T10:00:00Z"));
-	if (demo) {
+	await context.clock.setFixedTime(new Date(`${today}T10:00:00Z`));
+	if (demo && loan !== "sample") {
 		await context.addInitScript((fixture) => {
 			if (location.pathname !== "/demo/") return;
 			const key = "mini-wageso:v1";
@@ -166,6 +171,84 @@ void test("deleting a weekly step keeps the 15th and the receipt after reload", 
 	await first.getByText("Paid", { exact: true }).waitFor();
 	assert.match(await first.innerText(), /15 Nov 2025/);
 	assert.equal(await page.locator(".step-skipped").count(), 0);
+});
+
+void test("reminders label each payment once and infinity fits beside its number", async (t) => {
+	const page = await visit(t, "/demo/", "sample", "2026-12-12");
+	const cleaning = page.getByRole("button", { name: /House cleaning.*15 Dec/ });
+	await cleaning.getByText(/in 3 days/).waitFor();
+	assert.equal(await cleaning.count(), 1);
+	assert.equal(
+		await page.getByRole("heading", { name: /Coming up/ }).count(),
+		0,
+	);
+	const payments = page.getByRole("heading", { name: /^Payments/ });
+	assert.match(await payments.innerText(), /109,610/);
+	await page.evaluate(() => document.fonts.ready);
+	for (const width of [390, 320]) {
+		await page.setViewportSize({ width, height: 844 });
+		const count = cleaning.locator(".mw-row-count");
+		assert.equal(await count.textContent(), "4/");
+		const line = await count.boundingBox();
+		const icon = await count.locator('svg[aria-label="∞"]').boundingBox();
+		assert(line && icon);
+		assert(
+			icon.x > line.x &&
+				icon.y >= line.y &&
+				icon.y + icon.height <= line.y + line.height,
+		);
+	}
+	await page.getByRole("checkbox", { name: /House cleaning, 15 Dec/ }).click();
+	await cleaning.getByText(/in 3 days/).waitFor({ state: "detached" });
+	assert.equal(await cleaning.count(), 1);
+	assert.match(await payments.innerText(), /109,610/);
+
+	await page.getByRole("button", { name: "Settings" }).click();
+	await page.getByText("Türkçe", { exact: true }).click();
+	await page.getByRole("button", { name: "Kapat", exact: true }).click();
+	const freelance = page.getByRole("button", { name: /Freelance/ });
+	const line = await freelance.locator(".mw-row-sub").boundingBox();
+	const reminder = await freelance.getByText(/3 gün sonra/).boundingBox();
+	assert(line && reminder);
+	assert(reminder.y + reminder.height <= line.y + line.height);
+});
+
+void test("a reminder across the month boundary stays outside this month's payments", async (t) => {
+	const page = await visit(t, "/demo/", "sample", "2026-01-31");
+	const next = page.locator(".mw-group").filter({
+		has: page.getByRole("heading", { name: "Next month", exact: true }),
+	});
+	await next
+		.getByRole("button", { name: /Rent.*2 Feb/ })
+		.getByText(/in 2 days/)
+		.waitFor();
+	assert.equal(
+		await page.getByRole("button", { name: /Rent.*2 Feb/ }).count(),
+		1,
+	);
+	await page.getByRole("button", { name: "Next month" }).click();
+	await page.getByRole("heading", { name: /^Payments/ }).waitFor();
+	assert.equal(await next.count(), 0);
+	assert.equal(
+		await page.getByRole("button", { name: /Rent.*2 Feb/ }).count(),
+		1,
+	);
+});
+
+void test("the next unpaid installment is marked in the month list when no reminder is due", async (t) => {
+	const page = await visit(t, "/demo/");
+	await page.evaluate(() => {
+		const key = "mini-wageso:v1";
+		const state = JSON.parse(localStorage.getItem(key) ?? "{}");
+		localStorage.setItem(
+			key,
+			JSON.stringify({ ...state, reminder: { before: 1, unit: "days" } }),
+		);
+	});
+	await page.reload();
+	const loan = page.getByRole("button", { name: /Loan.*5 Jan/ });
+	await loan.getByText(/· next/).waitFor();
+	assert.equal(await loan.count(), 1);
 });
 
 void test("the restored original receives a raise after cancelling its replacement", async (t) => {
