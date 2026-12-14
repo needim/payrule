@@ -199,16 +199,19 @@ export function planEdits<D>(context: EditContext<D>): Edits<D> {
 
 		endBefore(series, originalDate) {
 			const day = toDay(originalDate, "originalDate");
-			// Against the series without its end, so ending an ended series again still works.
-			const open = compile({ ...series, until: null });
-			requireOriginal(open, originalDate);
-			const before = open.previousOriginal(originalDate);
+			// A repeated edit may have to look past an earlier end. Extend that
+			// bound only to the selected day, even if the rule has count left.
+			const current = series.until;
+			const end = current == null ? Infinity : toDay(current, "until");
+			const plan = compile(
+				end < day ? { ...series, until: originalDate } : series,
+			);
+			requireOriginal(plan, originalDate);
+			const before = plan.previousOriginal(originalDate);
 			// Nothing before it: the series ends before it starts.
 			const until =
 				before ?? dateOf(context.skipped(day - 1) ? day - 2 : day - 1);
-			const current = series.until;
-			if (current != null && toDay(current, "until") < toDay(until, "until"))
-				return { ...series };
+			if (end < toDay(until, "until")) return { ...series };
 			return { ...series, until };
 		},
 

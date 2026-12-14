@@ -119,6 +119,7 @@ export function indexRanges<P>({
 		byDue: boolean,
 		lo: EpochDay,
 		hi: EpochDay,
+		windows?: Map<Segment<P>, ReturnType<typeof dueWindow>>,
 	) => {
 		if (p.hit !== undefined) return p.hit;
 		if (!p.applyPolicy && (p.day < lo || p.day > hi)) return null;
@@ -131,6 +132,16 @@ export function indexRanges<P>({
 		if (p.applyPolicy) {
 			const window = dueWindow(lo, hi, segment.policy);
 			if (day < window.first || day > window.last) return null;
+			// A move outside the query can be years inside the maximum
+			// grace window. Check the actual calendar once per segment.
+			if (windows && (day < lo || day > hi)) {
+				let narrowed = windows.get(segment);
+				if (!narrowed) {
+					narrowed = dueWindow(lo, hi, segment.policy, calendar);
+					windows.set(segment, narrowed);
+				}
+				if (day < narrowed.first || day > narrowed.last) return null;
+			}
 			day = dueDay(day, segment.policy, calendar);
 		}
 		p.hit = {
@@ -212,9 +223,13 @@ export function indexRanges<P>({
 				byDue,
 				includeCancelled,
 			);
-			// A long business-day grace can reach much farther than it usually does. Tighten
-			// the bound only if there is an ordinary payment whose policy actually applies.
-			if (window.last - window.first > hi - lo && segment.single === null) {
+			// Only consult the calendar at the query edges when a payment
+			// outside the requested dates might be due inside them.
+			if (
+				window.last - window.first > hi - lo &&
+				(segment.from + segment.shift < lo ||
+					(segment.single ?? segment.to) + segment.shift > hi)
+			) {
 				if (originals.next().done) continue;
 				const narrowed = dueWindow(lo, hi, segment.policy, calendar);
 				originals = ordinary(
@@ -244,6 +259,7 @@ export function indexRanges<P>({
 		// in the inverse window before sorting and limiting the merged rows.
 		if (placing.length) {
 			const index = placedIndex(byDue);
+			const windows = new Map<Segment<P>, ReturnType<typeof dueWindow>>();
 			const low = byDue ? lo + earliestMove : lo;
 			const high = byDue ? hi + latestMove : hi;
 			let k = boundary(index, (p) => p.day < low);
@@ -252,7 +268,7 @@ export function indexRanges<P>({
 				const p = index[k] as Placement<P>;
 				if (p.day > high) break;
 				if (p.cancelled && !includeCancelled) continue;
-				const hit = resolvePlacement(p, byDue, lo, hi);
+				const hit = resolvePlacement(p, byDue, lo, hi, windows);
 				if (!hit || hit.day < lo || hit.day > hi) continue;
 				found.push(hit);
 				if (!byDue && --remaining === 0) break;

@@ -1180,6 +1180,11 @@ exports[`corpus > Business days, 3 business days grace 1`] = `
 2029-12-31 → 2029-12-31 due 2030-01-03"
 `;
 
+exports[`corpus > Business-day grace brings a New Year move into a due-date tie without an older move 1`] = `
+"2027-01-01 → 2028-12-31 due 2029-02-12 moved
+2029-01-01 → 2029-01-01 due 2029-02-12"
+`;
+
 exports[`corpus > Calendar coverage ends before the roll, except for an exact due date 1`] = `
 "2026-12-30 → 2026-12-30 due 2026-12-30
 2026-12-31 → 2026-12-31 due 2027-01-01 provisional

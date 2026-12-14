@@ -271,6 +271,38 @@ describe("editFollowing", () => {
 });
 
 describe("endBefore", () => {
+	it("checks a counted rule only through the stored end or the selected day", () => {
+		const years: number[] = [];
+		const limited = createEngine({
+			calendars: {
+				default: {
+					weekendDays: [],
+					holidays(year) {
+						years.push(year);
+						return year > 2027 ? [`${year}-01-01`] : [];
+					},
+				},
+			},
+		});
+		const series: Series = {
+			start: "2026-01-01",
+			rule: {
+				freq: "yearly",
+				byMonth: [1],
+				byMonthDay: [1],
+				byDayType: "businessDay",
+				count: 3,
+			},
+			until: "2027-01-01",
+		};
+		const ended = limited.endBefore(series, "2027-01-01");
+		expect(ended.until).toBe(series.start);
+		expect([...limited.compile(ended).originals()]).toEqual([series.start]);
+		expect(limited.endBefore(ended, "2027-01-01")).toEqual(ended);
+		// The holiday provider also supplies the year following 2027.
+		expect(Math.max(...years)).toBe(2028);
+	});
+
 	it("ends the series on the original date before", () => {
 		const ended = engine.endBefore(rent, "2026-04-15");
 		expect(ended.until).toBe("2026-03-15");

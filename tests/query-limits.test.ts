@@ -312,6 +312,79 @@ describe("materializing only the payments selected", () => {
 	const closed = Array.from({ length: 397 }, (_, i) =>
 		new Date(Date.UTC(2025, 0, 1 + i)).toISOString().slice(0, 10),
 	);
+	it.each(["single", "moved"] as const)(
+		"keeps an unrelated %s payment in a long closure out of later business-day queries",
+		(kind) => {
+			const e = createEngine({ calendars: { default: { holidays: closed } } });
+			const date = "2025-01-01";
+			const later = "2029-01-01";
+			const due = "2029-02-12"; // Six full work weeks after Monday 1 January.
+			const policy = { grace: 30, graceUnit: "businessDays" } as const;
+			const plan = e.compile({
+				start: date,
+				payment: policy,
+				...(kind === "moved" && {
+					rule: { freq: "yearly", interval: 4, count: 2 },
+					exceptions: [{ date, moveTo: "2025-01-02" }],
+				}),
+			});
+			const options = { by: "dueDate", inclusive: true } as const;
+			const expected = kind === "moved" ? [plan.occurrence(later)] : [];
+			if (kind === "moved") expect(expected[0]?.dueDate).toBe(due);
+			for (let attempt = 0; attempt < 2; attempt++) {
+				expect(plan.between(due, due, options)).toEqual(expected);
+				expect(plan.next(due, options)).toEqual(expected[0] ?? null);
+				expect(
+					plan
+						.reminders({ before: [1] })
+						.between("2029-02-11", "2029-02-11")
+						.map((r) => r.dueDate),
+				).toEqual(kind === "moved" ? [due] : []);
+				// Asking for the actual payment still reports its unusable calendar.
+				expect(() => plan.occurrence(date)).toThrow(
+					/No business day within 366 days/,
+				);
+			}
+		},
+	);
+	it("does not ask a holiday provider for remote query edges around a finite plan", () => {
+		const asked: number[] = [];
+		const e = createEngine({
+			calendars: {
+				default: {
+					holidays(year) {
+						asked.push(year);
+						return [];
+					},
+				},
+			},
+		});
+		const payment = { grace: 5, graceUnit: "businessDays" } as const;
+		const date = "2026-01-02";
+		const rows = e.between(
+			[
+				{ key: "single", series: { start: date, payment } },
+				{
+					key: "plan",
+					series: {
+						start: date,
+						payment,
+						rule: { freq: "monthly", count: 2 },
+						exceptions: [{ date, moveTo: "2026-01-05" }],
+					},
+				},
+			],
+			"2020-01-01",
+			"2060-01-01",
+			{ by: "dueDate" },
+		);
+		expect(rows.map((r) => r.dueDate)).toEqual([
+			"2026-01-09",
+			"2026-01-12",
+			"2026-02-09",
+		]);
+		expect(asked).toEqual([2025, 2026, 2027]);
+	});
 	it("stops consulting distant calendars once the final due date is known", () => {
 		const years: number[] = [];
 		const s = createEngine({

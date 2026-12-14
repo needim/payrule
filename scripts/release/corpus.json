@@ -1789,6 +1789,24 @@
 			}
 		},
 		{
+			"name": "Business-day grace brings a New Year move into a due-date tie without an older move",
+			"calendar": { "holidays": ["2029-01-01"] },
+			"series": {
+				"start": "2025-01-01",
+				"rule": { "freq": "yearly", "interval": 2, "count": 3 },
+				"payment": { "grace": 30, "graceUnit": "businessDays" },
+				"exceptions": [
+					{ "date": "2025-01-01", "moveTo": "2025-01-02" },
+					{ "date": "2027-01-01", "moveTo": "2028-12-31" }
+				]
+			},
+			"query": {
+				"from": "2029-02-12",
+				"to": "2029-02-12",
+				"by": "dueDate"
+			}
+		},
+		{
 			"name": "Adopting an empty exception first preserves the next cancellation and its note",
 			"series": {
 				"start": "2026-01-01",
