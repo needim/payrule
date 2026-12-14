@@ -8,7 +8,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { TIMINGS, writtenTime } from "../src/site/timings.ts";
-import { seriesLiteral } from "./live-example.ts";
+import { runnable, seriesExample, seriesLiteral } from "./live-example.ts";
 import { readApi } from "./api-model.ts";
 import { searchFiles } from "./search-index.ts";
 
@@ -106,6 +106,15 @@ for (const path of server.routes())
 	);
 await write("/404", "404.html");
 
+// A renamed heading can silently break a link from a different article.
+for (const [source, html] of articles) {
+	for (const [, path, id] of html.matchAll(/href="(\/[^"#?]*)#([^"]+)"/g)) {
+		if (!path || path === server.PLAYGROUND_PATH) continue;
+		if (!articles.get(path)?.includes(`id="${id}"`))
+			throw new Error(`Broken heading link on ${source}: ${path}#${id}`);
+	}
+}
+
 // --- robots.txt and sitemap.xml: every route (the playground too), absolute with SITE_URL. ---
 
 writeFileSync(
@@ -148,20 +157,6 @@ const COMPONENT_TEXT: Record<string, string> = {
 	ReleaseVersion: "[Current version](https://www.npmjs.com/package/payrule)",
 };
 
-/** A twoslash block as a reader can run it: its imports, then what the page shows. */
-function runnable(code: string): string {
-	const [hidden, shown] = code.includes("// ---cut---\n")
-		? (code.split("// ---cut---\n") as [string, string])
-		: ["", code];
-	const visible = (shown.split("// ---cut-after---")[0] ?? shown).trimEnd();
-	const imports = hidden
-		.split("\n")
-		.filter((line) => /^import .* from "payrule";$/.test(line))
-		// What the page shows may import again: one line per import is enough.
-		.filter((line) => !visible.includes(line));
-	return [...imports, ...(imports.length ? [""] : []), visible].join("\n");
-}
-
 /** MDX to Markdown: code with its imports, and every component as the text it stands for. */
 function toMarkdown(mdx: string): string {
 	const blocks: string[] = [];
@@ -182,9 +177,9 @@ function toMarkdown(mdx: string): string {
 			const series = seriesLiteral(tag);
 			if (!series)
 				throw new Error("TryIt needs a series literal in the Markdown export");
-			return `\`\`\`ts\n${series}\n\`\`\`\n\n(On the site, switches for its fields rerun this example live.)`;
+			return `\`\`\`ts\n${seriesExample(series)}\n\`\`\`\n\n(On the site, switches for its fields rerun this example live.)`;
 		})
-		.replace(/<Output\s[\s\S]*?\n\/>\n?/g, "")
+		.replace(/<Output\s[\s\S]*?\/>\n?/g, "")
 		.replace(
 			/<(?:Example|Household)\s[\s\S]*?\n\/>/g,
 			"(On the site, a table of this example's occurrences, computed live.)",

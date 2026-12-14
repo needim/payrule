@@ -12,7 +12,11 @@ import {
 import { join, relative, sep } from "node:path";
 import ts from "typescript";
 import { afterAll, describe, expect, it } from "vite-plus/test";
-import { seriesLiteral } from "../docs/scripts/live-example";
+import {
+	runnable,
+	seriesExample,
+	seriesLiteral,
+} from "../docs/scripts/live-example";
 import { createEngine, type Series } from "../src";
 
 const content = join(import.meta.dirname, "../docs/content");
@@ -109,13 +113,34 @@ describe("the docs' live examples compile", () => {
 });
 
 describe("the docs' examples run", () => {
-	it.each(blocks)("$name", async ({ name, code }) => {
+	it("exports the example without the ambient types in a separate Twoslash file", () => {
+		const sample = runnable(`// @filename: shim.d.ts
+declare module "example" {}
+// @filename: example.ts
+import { run } from "example";
+// ---cut---
+run();
+// ---cut-after---
+export {};`);
+		expect(sample).toBe('import { run } from "example";\nrun();\nexport {};');
+	});
+
+	it.each([
+		...blocks,
+		...live
+			.filter(({ name }) => name.includes("<TryIt>"))
+			.map(({ name, literal }) => ({
+				name,
+				code: seriesExample(literal),
+			})),
+	])("$name", async ({ name, code }) => {
 		const file = join(scratch, `${name.replace(/\W+/g, "-")}.ts`);
 		writeFileSync(
 			file,
-			withAssertions(code)
-				.replace(/^\/\/ ---cut(-after)?---\n/gm, "")
-				.replace(/from "payrule"/g, `from "${libraryPath}"`),
+			withAssertions(runnable(code)).replace(
+				/from "payrule"/g,
+				`from "${libraryPath}"`,
+			),
 		);
 		await import(/* @vite-ignore */ file);
 	});

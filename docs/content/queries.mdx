@@ -200,7 +200,7 @@ series.bounds(); // the first and last day any date or due date can fall on
 
 <Output series={bill} calls={[["bounds()", (s) => s.bounds()]]} />
 
-No date or due date of the series falls outside `bounds()`; `to` is `null` for a series without an end. Kept in two columns, they let a database [select the entries that can have a payment in a month](/design#showing-one-month-of-a-user-s-entries) before you expand them.
+No date or due date of the series falls outside `bounds()`. The upper bound `to` is `null` for a series without an end. Kept in two columns, they let a database [select the entries that can have a payment in a month](/design#showing-one-month-of-a-users-entries) before you expand them.
 
 ## Installments
 
@@ -234,6 +234,8 @@ engine.upcoming(
 	3,
 ); // gym on 10 March, rent on 1 April, gym on 10 April
 ```
+
+A compiled PayRule series keeps its own business calendar. When you pass it to another engine, `between`, `upcoming` and `remindersBetween` use the querying engine's adapter for both the query limits and the dates they return. For example, a payment on 2 January at UTC midnight comes back as 2 January at local midnight when you query it with `localDateAdapter`.
 
 ## Calendar files
 
