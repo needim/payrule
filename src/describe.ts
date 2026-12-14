@@ -79,12 +79,12 @@ export type RuleDays =
  * what happens to a day some months don't have. A `RuleLocale` turns it into a sentence.
  */
 export interface RuleParts {
-	/** The positions exclude the only candidate supplied by the start. */
+	/** No month is reachable or no requested position can exist. */
 	empty?: true;
 	freq: Frequency;
 	/** Every `interval` periods; 1 when the rule doesn't say. */
 	interval: number;
-	/** The months the rule names (1–12), or takes from its start; empty for all. */
+	/** The months the rule can reach among those named (1–12), or takes from its start. */
 	months: readonly number[];
 	/** The days within the period, or `null` when nothing names them. */
 	days: RuleDays | null;
@@ -174,11 +174,44 @@ export function describeRule(
 	const picksDays = Boolean(dayType || weekdays.length || monthDays.length);
 	// The months a rule names. A yearly rule that picks its own days runs through the whole
 	// year; one that doesn't takes its month, like its day, from the start.
-	const months = rule.byMonth?.length
-		? [...new Set(rule.byMonth)]
+	// Twelve steps cover every reachable month, even for intervals sharing
+	// a factor with twelve. The month filter applies to the source period.
+	const reachable =
+		freq === "monthly" && startMonth !== null
+			? new Set(
+					Array.from(
+						{ length: 12 },
+						(_, k) => ((startMonth - 1 + k * interval) % 12) + 1,
+					),
+				)
+			: null;
+	const named = [...new Set(rule.byMonth)];
+	const months = named.length
+		? named.filter((m) => !reachable || reachable.has(m))
 		: yearly && !picksDays && startMonth !== null
 			? [startMonth]
 			: [];
+	// Positions count distinct dates. Filters can remove candidates but
+	// cannot create more than the days or weekday positions selected.
+	const groups =
+		yearly && rule.setPosScope !== "month"
+			? months.length || (picksDays ? 12 : 1)
+			: 1;
+	let capacity = groups;
+	if (picksDays) {
+		if (freq === "weekly") capacity = weekdays.length || 7;
+		else {
+			capacity = (monthDays.length || 31) * groups;
+			if (weekdays.length && weekdays.every((w) => w.nth))
+				capacity = Math.min(
+					capacity,
+					weekdays.length * (months.length ? groups : 1),
+				);
+		}
+	}
+	const empty =
+		(named.length > 0 && !months.length) ||
+		(positions.length > 0 && positions.every((n) => Math.abs(n) > capacity));
 	// What "the last" counts within, when one phrase can say it: a month ("the last Friday"),
 	// a week, or a year with no months named. Positions over several named months of a year
 	// are spelled out instead.
@@ -299,14 +332,7 @@ export function describeRule(
 	// A day some of the rule's months don't have, and what happens then. The months the day is
 	// looked for in: the named ones, those a monthly rule reaches from its start (every 12
 	// months from January is always January), or any; February is the shortest.
-	const reached = months.length
-		? months
-		: freq === "monthly" && startMonth !== null
-			? Array.from(
-					{ length: 12 },
-					(_, k) => ((startMonth - 1 + k * interval) % 12) + 1,
-				)
-			: [2];
+	const reached = months.length ? months : reachable ? [...reachable] : [2];
 	const shortest = Math.min(
 		...reached.map((month) =>
 			month === 2 ? 28 : [4, 6, 9, 11].includes(month) ? 30 : 31,
@@ -332,10 +358,7 @@ export function describeRule(
 		freq,
 		interval,
 		months,
-		...(!picksDays &&
-			(!yearly || months.length < 2 || rule.setPosScope === "month") &&
-			positions.length > 0 &&
-			!positions.some((p) => Math.abs(p) === 1) && { empty: true as const }),
+		...(empty && { empty: true as const }),
 		days,
 		missing: [...missing],
 		// Positions no phrase above could say: which of the days listed, in each period.

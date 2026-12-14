@@ -167,6 +167,57 @@ describe("compact", () => {
 		}
 	});
 
+	it.each([false, true])(
+		"adopts two orphans onto one priced payment with or without compaction (first has a receipt: %s)",
+		(receipt) => {
+			const start = "2026-01-01";
+			const target = "2026-02-01";
+			const rescheduled = engine.rescheduleFrom<Bill>(
+				{
+					start,
+					rule: { freq: "monthly", byMonthDay: [1, 15, 20], count: 4 },
+					exceptions: [
+						{
+							date: "2026-01-15",
+							cancelled: false,
+							...(receipt && { patch: { paid: true } }),
+						},
+						{
+							date: "2026-01-20",
+							cancelled: true,
+							patch: { note: "returned" },
+						},
+						{ date: target, patch: { amount: 100 } },
+					],
+				},
+				start,
+				{ freq: "monthly" },
+			);
+			for (let plan of [rescheduled, engine.compact(rescheduled)]) {
+				for (const { date, after } of engine.compile(plan).orphans()) {
+					expect(after).toBe(target);
+					plan = engine.moveException(plan, date, target, {
+						onCollision: "merge",
+					});
+				}
+				expect(plan.exceptions).toEqual([
+					{
+						date: target,
+						cancelled: !receipt,
+						patch: {
+							note: "returned",
+							amount: 100,
+							...(receipt && { paid: true }),
+						},
+					},
+				]);
+				expect(engine.compile(plan).between(target, target)).toHaveLength(
+					receipt ? 1 : 0,
+				);
+			}
+		},
+	);
+
 	it("folds records for one date and drops what says nothing", () => {
 		const series: Series<string, Bill> = {
 			start: "2026-01-01",

@@ -3,7 +3,12 @@ import {
 	MAX_SEARCH_DAYS,
 	upcoming as upcomingRows,
 } from "./search";
-import { type DateAdapter, readDay } from "./adapters";
+import {
+	adapterRange,
+	type DateAdapter,
+	readDay,
+	skippedLocalDay,
+} from "./adapters";
 import {
 	type BusinessCalendar,
 	dueDay,
@@ -351,10 +356,25 @@ export function compileSeries<D, P>(
 		},
 
 		bounds() {
-			const { from, to } = bounds();
+			let { from, to } = bounds();
+			const { min, max } = adapterRange(adapter);
+			// The conservative edges can include an unused shift or a gap
+			// after the last payment. Never trim a real date or due date.
+			const occupied = (lo: EpochDay, hi: EpochDay) =>
+				collect(lo, hi, false, true, 1).length > 0 ||
+				collect(lo, hi, true, true, 1).length > 0;
+			if (from < min && !occupied(from, min - 1)) from = min;
+			if (Number.isFinite(to) && to > max && !occupied(max + 1, to)) to = max;
+			if (skippedLocalDay(adapter, from) && !occupied(from, from)) from--;
+			if (
+				Number.isFinite(to) &&
+				skippedLocalDay(adapter, to) &&
+				!occupied(to, to)
+			)
+				to++;
 			return {
 				from: write(from),
-				to: Number.isFinite(to) ? write(to) : null,
+				to: Number.isFinite(to) ? write(Math.max(from, to)) : null,
 			};
 		},
 

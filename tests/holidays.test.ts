@@ -247,6 +247,88 @@ describe("holiday rules", () => {
 				.between("2026-01-01", "2026-01-02"),
 		).toThrow(PayruleError);
 	});
+
+	it("rejects a missing holiday rule by index during engine creation", () => {
+		const holidayRules: HolidayRule[] = [{ month: 1, day: 1 }];
+		holidayRules.length = 2;
+		expect(() => createEngine({ calendars: { tr: { holidayRules } } })).toThrow(
+			"Invalid holidayRules[1] in tr: must be an object",
+		);
+	});
+
+	it.for([
+		null,
+		[],
+		{ weekendDays: 17 },
+		{ weekendDays: [{ toString: null }] },
+		{ holidayRules: {} },
+		{ holidays: {} },
+	])("reports an invalid calendar %j as a PayruleError", (spec) => {
+		expect(() => createEngine({ calendars: { tr: spec as never } })).toThrow(
+			PayruleError,
+		);
+	});
+
+	it.each([null, {}])(
+		"does not cache a malformed holiday list %j as a year without holidays",
+		(invalid) => {
+			let retry = false;
+			const cal = createEngine({
+				calendars: {
+					tr: {
+						holidays: (year) => {
+							if (year !== 2026) return [];
+							if (!retry) return invalid as never;
+							return new Set(["2026-10-29"]);
+						},
+					},
+				},
+			}).calendar("tr");
+			expect(() => cal.isHoliday("2026-10-29")).toThrow(PayruleError);
+			retry = true;
+			expect(cal.isHoliday("2026-10-29")).toBe(true);
+		},
+	);
+
+	it("refuses years that cannot safely bound a search for business days", () => {
+		for (const years of [{ fromYear: -1e50 }, { toYear: 1e50 }]) {
+			expect(() =>
+				createEngine({
+					calendars: { default: rules([{ month: 1, day: 1, ...years }]) },
+				}),
+			).toThrow(PayruleError);
+		}
+		const calendar = createEngine({
+			calendars: {
+				default: rules([
+					{ month: 1, day: 1, fromYear: -999_999, toYear: 999_999 },
+				]),
+			},
+		}).calendar();
+		expect(calendar.isHoliday("-999999-01-01")).toBe(true);
+		expect(calendar.isHoliday("+999999-01-01")).toBe(true);
+	});
+
+	it("reports invalid calendar names, policy fields and holiday rules even when JSON cannot encode them", () => {
+		const cycle: unknown[] = [];
+		cycle.push(cycle);
+		const engine = createEngine();
+		expect(() => engine.calendar(cycle as never)).toThrow(PayruleError);
+		expect(
+			engine.issues({
+				start: "2026-01-01",
+				payment: { roll: cycle as never, graceUnit: 1n as never },
+			}),
+		).toMatchObject([
+			{ path: "payment", code: "payment" },
+			{ path: "payment", code: "payment" },
+		]);
+		expect(() =>
+			createEngine({
+				calendars: { tr: rules([{ easter: 1n as never }]) },
+			}),
+		).toThrow(PayruleError);
+	});
 });
 
 describe("covers and provisional", () => {

@@ -17,6 +17,18 @@ describe("describeRule", () => {
 	const cases: [Rule, string | undefined, string, string][] = [
 		[{ freq: "monthly" }, undefined, "Monthly", "Her ay"],
 		[
+			{ freq: "daily", until: "+002026-12-31T23:30-03:00" },
+			undefined,
+			"Daily, until December 31, 2026",
+			"Her gün, 31 Aralık 2026 tarihine kadar",
+		],
+		[
+			{ freq: "daily", until: "2026-02-30" },
+			undefined,
+			"Daily, until 2026-02-30",
+			"Her gün, 2026-02-30 tarihine kadar",
+		],
+		[
 			{ freq: "monthly" },
 			"2026-01-31",
 			"Monthly on the 31st (or the month's last day)",
@@ -655,6 +667,33 @@ describe("describeRule", () => {
 			"Her ayın 31. günü (yoksa ayın son günü), iş gününe denk gelirse",
 		],
 	];
+	it("recognizes months outside the interval and positions outside the candidate list", () => {
+		const start = "2026-01-31";
+		const annual: Rule = { freq: "monthly", interval: 12, byMonthDay: [31] };
+		for (const rule of [
+			{ ...annual, byMonth: [2] },
+			{ freq: "monthly", byMonthDay: [1, 1], bySetPos: [2] },
+			{ freq: "weekly", byWeekday: ["MO"], bySetPos: [-2] },
+			{ freq: "monthly", byWeekday: ["1MO"], bySetPos: [2] },
+			{ freq: "yearly", byMonth: [3, 9], byMonthDay: [15], bySetPos: [3] },
+			{ freq: "yearly", byMonthDay: [1], bySetPos: [2], setPosScope: "month" },
+		] satisfies Rule[]) {
+			const series = engine.compile({ start, rule, until: "2030-12-31" });
+			expect([...series.originals()]).toEqual([]);
+			expect(describeRule(rule, { start })).toBe("No occurrences");
+			expect(describeRule(rule, { start, locale: trLocale })).toBe(
+				"Ödeme oluşmaz",
+			);
+		}
+		const reachable = { ...annual, byMonth: [1, 2] };
+		expect(describeRule(reachable, { start })).toBe(
+			"Every 12 months on the 31st in January",
+		);
+		expect(describeRule(reachable, { start, locale: trLocale })).toBe(
+			"12 ayda bir ocak ayının 31. günü",
+		);
+	});
+
 	it("says a week that doesn't start on Monday", () => {
 		const rule: Rule = {
 			freq: "weekly",

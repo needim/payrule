@@ -1,6 +1,6 @@
 import { isoDateAdapter } from "./adapters";
 import { dayOfWeek, type EpochDay, fromEpochDay, toEpochDay } from "./calendar";
-import { invalidValue, PayruleError } from "./errors";
+import { invalidValue, PayruleError, quotedValue } from "./errors";
 import {
 	type HolidayRule,
 	MAX_SUBSTITUTE,
@@ -119,7 +119,7 @@ export function createBusinessCalendar(
 	for (const day of weekendDays) {
 		if (!(Number.isInteger(day) && day >= 1 && day <= 7)) {
 			throw new PayruleError(
-				`weekendDays must contain ISO weekdays from 1 (Monday) to 7 (Sunday), got ${String(day)}`,
+				`weekendDays must contain ISO weekdays from 1 (Monday) to 7 (Sunday), got ${invalidValue(day)}`,
 			);
 		}
 		weekend[day] = true;
@@ -284,12 +284,12 @@ export function validatePolicy(policy: PaymentPolicy): string[] {
 		graceUnit !== "businessDays"
 	) {
 		issues.push(
-			`graceUnit must be days or businessDays, got ${JSON.stringify(graceUnit)}`,
+			`graceUnit must be days or businessDays, got ${quotedValue(graceUnit)}`,
 		);
 	}
 	if (roll != null && !ROLLS.includes(roll)) {
 		issues.push(
-			`roll must be one of ${ROLLS.join(", ")}, got ${JSON.stringify(roll)}`,
+			`roll must be one of ${ROLLS.join(", ")}, got ${quotedValue(roll)}`,
 		);
 	}
 	return issues;

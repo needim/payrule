@@ -53,6 +53,28 @@ describe.each(ZONES)("in %s", (zone) => {
 		process.env.TZ = zone;
 	});
 
+	it("can write midnight on the last local day of a Date", () => {
+		const last = new Date(8_640_000_000_000_000);
+		const midnight = new Date(
+			last.getFullYear(),
+			last.getMonth(),
+			last.getDate(),
+		);
+		expect(localDateAdapter.fromParts(localDateAdapter.toParts(last))).toEqual(
+			midnight,
+		);
+		const engine = createEngine({ adapter: localDateAdapter });
+		const plan = engine.compile({ start: midnight });
+		expect(plan.bounds()).toEqual({ from: midnight, to: midnight });
+		expect(() => engine.calendar().addBusinessDays(midnight, 1)).toThrow(
+			/Local date out of range/,
+		);
+		const series = { between: plan.between.bind(plan) };
+		expect(
+			engine.upcoming([{ key: 1, series }], midnight, 2).map((o) => o.date),
+		).toEqual([midnight]);
+	});
+
 	it("localDateAdapter gives back every day it is given", () => {
 		const wrong: string[] = [];
 		for (let year = 2000; year <= 2040; year++) {
@@ -118,6 +140,49 @@ describe("the skipped day in Pacific/Apia", () => {
 		const next = local.upcoming([{ key: "a", series: { start } }], start, 1);
 		expect(next.map((o) => o.date.getTime())).toEqual([start.getTime()]);
 	});
+
+	it.each([27, 28])(
+		"keeps both sides of a skipped search boundary from October %s",
+		(day) => {
+			const e = createEngine({ adapter: localDateAdapter });
+			const start = new Date(2011, 9, day);
+			// The first 64-day window either ends on the skipped day or just before it.
+			const plan = e.compile({
+				start,
+				rule: { freq: "monthly", byMonthDay: [29, 31], count: 8 },
+			});
+			const series = { between: plan.between.bind(plan) };
+			expect(
+				e.upcoming([{ key: 1, series }], start, 8).map((o) => o.date),
+			).toEqual([
+				new Date(2011, 9, 29),
+				new Date(2011, 9, 31),
+				new Date(2011, 10, 29),
+				new Date(2011, 10, 30),
+				new Date(2011, 11, 29),
+				new Date(2011, 11, 31),
+				new Date(2012, 0, 29),
+				new Date(2012, 0, 31),
+			]);
+		},
+	);
+
+	it.each([1, -1])(
+		"keeps a skipped day out of empty bounds after a shift of %s",
+		(shift) => {
+			const e = createEngine({ adapter: localDateAdapter });
+			const start = new Date(2011, 11, 30 - shift);
+			const plan = { start, changes: [{ from: start, shift }] };
+			const moved = e.compile({
+				...plan,
+				exceptions: [{ date: start, moveTo: start }],
+			});
+			const { from, to } = moved.bounds();
+			expect(from.getTime()).toBeLessThanOrEqual(start.getTime());
+			expect(to?.getTime()).toBeGreaterThanOrEqual(start.getTime());
+			expect(() => e.compile(plan).bounds()).toThrow(/2011-12-30/);
+		},
+	);
 
 	it("keeps Apia's missing civil day out of intermediate search bounds and candidates", () => {
 		const e = createEngine({ adapter: localDateAdapter });

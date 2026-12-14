@@ -3,7 +3,13 @@ import { describe, expect, it } from "vite-plus/test";
 import fc from "fast-check";
 import { isoDate } from "./date-fixtures";
 
-import { createEngine, type Series, isoDateAdapter } from "../src";
+import {
+	createEngine,
+	type Series,
+	isoDateAdapter,
+	PayruleError,
+	utcDateAdapter,
+} from "../src";
 
 const engine = createEngine({
 	calendars: { default: { holidays: ["2026-01-01", "2026-05-01"] } },
@@ -15,6 +21,45 @@ const rent: Series<string, Bill> = {
 };
 
 describe("upcoming", () => {
+	it("reports an invalid count even when a JSON value shadows toString", () => {
+		const count = { toString: null } as never;
+		for (const read of [
+			() => engine.compile(rent).upcoming(rent.start, count),
+			() => engine.upcoming([], rent.start, count),
+		]) {
+			expect(read).toThrow(PayruleError);
+			expect(read).toThrow("count must be a non-negative integer");
+		}
+	});
+
+	it("asks external range queries only for representable dates at the ISO limit", () => {
+		const edge = "+999999-12-31";
+		const plan = engine.compile({ start: edge });
+		const seen: string[] = [];
+		const series = {
+			between(from: string, to: string) {
+				seen.push(to);
+				return plan.between(from, to);
+			},
+		};
+		expect(engine.upcoming([{ key: 1, series }], edge, 2)).toEqual([
+			{ ...plan.occurrence(edge), key: 1 },
+		]);
+		expect(seen).toEqual([edge]);
+	});
+
+	it("lets a wrapped UTC plan find a payment on the last day of Date", () => {
+		const utc = createEngine({ adapter: utcDateAdapter });
+		const edge = new Date(8_640_000_000_000_000);
+		const plan = utc.compile({ start: edge });
+		const series = {
+			between: (from: Date, to: Date) => plan.between(from, to),
+		};
+		expect(utc.upcoming([{ key: 1, series }], edge, 1)).toEqual([
+			{ ...plan.occurrence(edge), key: 1 },
+		]);
+	});
+
 	const series = engine.compile<Bill>({
 		...rent,
 		payment: { roll: "following" },
@@ -60,6 +105,33 @@ describe("upcoming", () => {
 });
 
 describe("bounds", () => {
+	it.each([
+		["-999999-01-01", -1],
+		["+999999-12-31", 1],
+	] as const)("does not write an unused shift beyond %s", (start, shift) => {
+		const base = { start, changes: [{ from: start, shift }] };
+		const moved = engine.compile({
+			...base,
+			exceptions: [{ date: start, moveTo: start }],
+		});
+		expect(moved.between(start, start)).toEqual([moved.occurrence(start)]);
+		expect(moved.bounds()).toEqual({ from: start, to: start });
+		// A shift that actually applies must still fail, even on a cancelled row.
+		const invalid = engine.compile({
+			...base,
+			exceptions: [{ date: start, cancelled: true }],
+		});
+		expect(() => invalid.bounds()).toThrow(PayruleError);
+	});
+
+	it("refuses bounds hiding a due date beyond the adapter's limit", () => {
+		const plan = engine.compile({
+			start: "+999999-12-31",
+			payment: { grace: 1 },
+		});
+		expect(() => plan.bounds()).toThrow(PayruleError);
+	});
+
 	it("keeps the bounds of a paused plan after the caller edits a returned range", () => {
 		const s = createEngine().compile({
 			start: "2026-01-01",

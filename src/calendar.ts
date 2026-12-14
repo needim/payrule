@@ -17,6 +17,12 @@ export interface CivilDate {
 /** Days since 1970-01-01. */
 export type EpochDay = number;
 
+// Even the distance between opposite endpoints must be exact. Counting
+// 366 days for every year leaves room for shifts and search windows.
+export const MAX_CIVIL_YEAR: number = Math.floor(
+	Number.MAX_SAFE_INTEGER / (2 * 366),
+);
+
 export function isLeapYear(year: number): boolean {
 	return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
 }
@@ -35,6 +41,7 @@ export function isValidCivil(
 ): boolean {
 	return (
 		Number.isInteger(year) &&
+		Math.abs(year) <= MAX_CIVIL_YEAR &&
 		Number.isInteger(month) &&
 		Number.isInteger(day) &&
 		month >= 1 &&

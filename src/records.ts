@@ -1,5 +1,6 @@
 import type { PaymentPolicy } from "./business";
 import { toEpochDay } from "./calendar";
+import { quotedValue } from "./errors";
 import type { Rule } from "./rule";
 
 /**
@@ -70,7 +71,7 @@ export const SERIES_VERSION = 1 as const;
 export function versionIssue(version: unknown): string | null {
 	return version == null || version === SERIES_VERSION
 		? null
-		: `unsupported version ${JSON.stringify(version)}: this PayRule reads version ${String(SERIES_VERSION)}`;
+		: `unsupported version ${quotedValue(version)}: this PayRule reads version ${String(SERIES_VERSION)}`;
 }
 
 /** A recurring series: a rule, the changes made to it over time, and per-occurrence exceptions. */

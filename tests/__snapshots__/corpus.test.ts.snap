@@ -148,6 +148,13 @@ exports[`corpus > A pushed leap-day rule retains the odd-year anchor it passed 1
 2028-02-01 → 2028-02-01 due 2028-02-01"
 `;
 
+exports[`corpus > Adopting an empty exception first preserves the next cancellation and its note 1`] = `
+"2026-01-01 → 2026-01-01 due 2026-01-01
+2026-02-01 → 2026-02-01 due 2026-02-01 cancelled {"note":"returned","amount":100}
+2026-03-01 → 2026-03-01 due 2026-03-01
+2026-04-01 → 2026-04-01 due 2026-04-01"
+`;
+
 exports[`corpus > Billing day shifted 1`] = `
 "2026-01-10 → 2026-01-10 due 2026-01-10 {"paid":true}
 2026-02-10 → 2026-02-10 due 2026-02-10 {"paid":true}

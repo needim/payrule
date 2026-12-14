@@ -245,6 +245,41 @@ describe("validateRule", () => {
 		]);
 	});
 
+	it("never suggests fields inherited from Object.prototype", () => {
+		expect(validateRule(bad({ freq: "daily", constructor: 1 }))).toEqual([
+			'unknown field "constructor"',
+		]);
+	});
+
+	it("reports malformed rule, calendar and version values even if JSON cannot encode them", () => {
+		const cycle: Record<string, unknown> = {};
+		cycle.self = cycle;
+		const start = "2026-01-01";
+		for (const value of [cycle, 1n]) {
+			for (const [path, stored] of [
+				["version", { version: value }],
+				["calendar", { calendar: value }],
+				["rule", { rule: { freq: value } }],
+				["rule", { rule: { freq: "weekly", weekStart: value } }],
+				["rule", { rule: { freq: "monthly", skip: value } }],
+				["rule", { rule: { freq: "yearly", byDayType: value } }],
+				["rule", { rule: { freq: "yearly", setPosScope: value } }],
+			] as const) {
+				const plan = bad({ start, ...stored });
+				expect(engine.issues(plan)).toMatchObject([{ path }]);
+				expect(engine.validate(plan)).toHaveLength(1);
+				expect(() => engine.compile(plan)).toThrow(PayruleError);
+			}
+		}
+	});
+
+	it("reports invalid dates even when their toString is unusable", () => {
+		const date = bad({ toString: null });
+		expect(() => engine.calendar().isBusinessDay(date)).toThrow(PayruleError);
+		expect(() => engine.between([], date, date)).toThrow(PayruleError);
+		expect(() => engine.between([], date, date)).toThrow("Invalid from");
+	});
+
 	it.each(["changes", "exceptions"])("names missing rows in %s", (field) => {
 		const series = { start: "2026-01-01", [field]: sparse };
 		expect(engine.issues(series)).toMatchObject([

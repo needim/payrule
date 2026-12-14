@@ -8,8 +8,9 @@ import {
 	prepareReminders,
 } from "./business";
 import type { EpochDay } from "./calendar";
-import { PayruleError } from "./errors";
+import { PayruleError, quotedValue } from "./errors";
 import { validateHolidayRule } from "./holidays";
+import { isRecord } from "./records";
 import { MAX_SEARCH_DAYS } from "./search";
 
 export function bindCalendars<D>(
@@ -23,22 +24,33 @@ export function bindCalendars<D>(
 	const calendars = new Map<string, BusinessCalendar>();
 	const specs = { default: {}, ...specifications };
 	for (const [name, spec] of Object.entries<CalendarSpec<D>>(specs)) {
+		if (!isRecord(spec))
+			throw new PayruleError(`Calendar ${name} must be an object`);
+		if (spec.weekendDays != null && !Array.isArray(spec.weekendDays))
+			throw new PayruleError(`weekendDays in ${name} must be an array`);
+		if (spec.holidayRules != null && !Array.isArray(spec.holidayRules))
+			throw new PayruleError(`holidayRules in ${name} must be an array`);
 		const field = `holiday in ${name}`;
-		const holidays: EpochDay[] = [];
+		const dates = (values: Iterable<D>) => {
+			// Array.from alone accepts plain objects as empty, array-like lists.
+			if (typeof values?.[Symbol.iterator] !== "function")
+				throw new PayruleError(
+					`holidays in ${name} must give an iterable of dates`,
+				);
+			return Array.from(values, (holiday) => toDay(holiday, field));
+		};
 		const given = spec.holidays ?? [];
 		const byYear =
-			typeof given === "function"
-				? (year: number) =>
-						Array.from(given(year), (holiday) => toDay(holiday, field))
-				: null;
-		if (typeof given !== "function")
-			for (const holiday of given) holidays.push(toDay(holiday, field));
-		(spec.holidayRules ?? []).forEach((rule, k) => {
+			typeof given === "function" ? (year: number) => dates(given(year)) : null;
+		const holidays = typeof given === "function" ? [] : dates(given);
+		// Copy every row, including empty slots, before keeping it in the calendar.
+		const rules = Array.from(spec.holidayRules ?? [], (rule, k) => {
 			const issues = validateHolidayRule(rule);
 			if (issues.length)
 				throw new PayruleError(
 					`Invalid holidayRules[${k}] in ${name}: ${issues.join("; ")}`,
 				);
+			return { ...rule };
 		});
 		let covers: { from: EpochDay; to: EpochDay } | null = null;
 		if (spec.covers != null) {
@@ -52,8 +64,7 @@ export function bindCalendars<D>(
 		calendars.set(
 			name,
 			createBusinessCalendar(spec.weekendDays ?? [6, 7], holidays, {
-				// Copies: editing a rule after the engine is made changes nothing.
-				rules: (spec.holidayRules ?? []).map((rule) => ({ ...rule })),
+				rules,
 				byYear,
 				covers,
 			}),
@@ -65,7 +76,7 @@ export function bindCalendars<D>(
 		calendar(name = "default") {
 			const calendar = calendars.get(name);
 			if (!calendar)
-				throw new PayruleError(`Unknown calendar ${JSON.stringify(name)}`);
+				throw new PayruleError(`Unknown calendar ${quotedValue(name)}`);
 
 			return {
 				isWeekend: (date) => calendar.isWeekend(toDay(date, "date")),

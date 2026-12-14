@@ -1787,6 +1787,41 @@
 				"to": "2026-02-01",
 				"includeCancelled": true
 			}
+		},
+		{
+			"name": "Adopting an empty exception first preserves the next cancellation and its note",
+			"series": {
+				"start": "2026-01-01",
+				"rule": {
+					"freq": "monthly",
+					"byMonthDay": [1, 15, 20],
+					"count": 4
+				},
+				"changes": [
+					{
+						"from": "2026-01-01",
+						"rule": {
+							"freq": "monthly",
+							"count": 4
+						}
+					}
+				],
+				"exceptions": [
+					{
+						"date": "2026-02-01",
+						"cancelled": true,
+						"patch": {
+							"note": "returned",
+							"amount": 100
+						}
+					}
+				]
+			},
+			"query": {
+				"from": "2026-01-01",
+				"to": "2026-04-01",
+				"includeCancelled": true
+			}
 		}
 	]
 }

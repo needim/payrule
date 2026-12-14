@@ -347,6 +347,8 @@ engine.compact({
 
 An exception with only `cancelled: false` drops out. Adding a price later leaves that empty flag out, whether or not you ran `compact` first. If the stored exception already has an amount, a move or another edit alongside `cancelled: false`, `compact` keeps the explicit `false`. When you merge a cancelled payment into that date with `moveException`, the payment there stays active.
 
+`moveException` applies this rule separately to the source and destination. Moving an empty exception onto a priced payment leaves the price intact. A later cancellation can still apply to it.
+
 For each `from`, `compact` keeps up to two records. It folds schedules together and dated changes together, each in stored order. The two kinds stay separate through later edits.
 
 With `dropOrphansBefore`, `compact` also drops the exceptions before that date that a schedule change left without a date (below). That is the one part that can change what a later edit does, so it is asked for.

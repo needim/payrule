@@ -43,7 +43,7 @@ The ISO adapter accepts four-digit years and signed six-digit years. For example
 
 After a date, the ISO adapter accepts `T` followed by `HH:mm` or `HHmm`, optionally with seconds and fractional seconds. You can append `Z` or an offset such as `+03`, `+0300` or `+03:00`. PayRule checks the time and offset and keeps the calendar day as written. A malformed suffix such as `Tgarbage` makes the whole date invalid, including when it is the key of an exception.
 
-Any other type needs `toParts` and `fromParts` (see `DateAdapter` in the [API reference](/api#DateAdapter)); set `immutable: true` for value types so the engine can reuse the dates it builds.
+Any other type needs `toParts` and `fromParts` (see `DateAdapter` in the [API reference](/api#DateAdapter)). Set `immutable: true` for value types so the engine can reuse the dates it builds. For custom types PayRule limits the absolute year to 12,304,917,014,673 so that even the distance between two dates fits in a safe integer. Your date type may have a narrower range.
 
 ## Time zones
 

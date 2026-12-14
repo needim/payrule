@@ -1,4 +1,9 @@
-import type { ReadDay } from "./adapters";
+import {
+	adapterRange,
+	type DateAdapter,
+	type ReadDay,
+	skippedLocalDay,
+} from "./adapters";
 import type { Engine, KeyedReminderSeries, KeyedSeries } from "./api";
 import type { ReminderOptions } from "./business";
 import type { EpochDay } from "./calendar";
@@ -27,6 +32,7 @@ export function queries<D>(
 	compile: Engine<D>["compile"],
 	toDay: ReadDay<D>,
 	dateOf: (day: EpochDay) => D,
+	adapter: DateAdapter<D>,
 ): Pick<Engine<D>, "between" | "remindersBetween" | "upcoming"> {
 	const prepare = <K, P>(items: Iterable<KeyedSeries<K, D, P>>) =>
 		Array.from(items, ({ key, series }) => ({
@@ -108,12 +114,20 @@ export function queries<D>(
 				))
 					result.push({ day: hit.day, build: () => days.build(hit), key });
 			} else {
-				for (const o of series.between(dateOf(lo), dateOf(hi), options))
-					result.push({
-						day: byDue ? toDay(o.dueDate, "dueDate") : toDay(o.date, "date"),
-						build: () => o,
-						key,
-					});
+				// Upcoming searches use synthetic windows. A foreign implementation
+				// needs dates it can read even at the adapter's upper limit.
+				const { max } = adapterRange(adapter);
+				if (lo > max) continue;
+				// Widen a skipped local edge so a real payment on that day is
+				// still checked. Discard any overlap with the adjacent window.
+				const first = skippedLocalDay(adapter, lo) ? lo - 1 : lo;
+				const last = skippedLocalDay(adapter, hi) ? hi + 1 : Math.min(hi, max);
+				for (const o of series.between(dateOf(first), dateOf(last), options)) {
+					const day = byDue
+						? toDay(o.dueDate, "dueDate")
+						: toDay(o.date, "date");
+					if (day >= lo && day <= hi) result.push({ day, build: () => o, key });
+				}
 			}
 		}
 		result.sort((a, b) => a.day - b.day);

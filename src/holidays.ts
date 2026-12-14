@@ -4,7 +4,13 @@
  * asked about days.
  */
 
-import { type EpochDay, daysInMonth, toEpochDay } from "./calendar";
+import {
+	type EpochDay,
+	daysInMonth,
+	MAX_CIVIL_YEAR,
+	toEpochDay,
+} from "./calendar";
+import { quotedValue } from "./errors";
 import {
 	parseWeekday,
 	nthWeekday,
@@ -85,32 +91,33 @@ export function validateHolidayRule(rule: HolidayRule): string[] {
 	if (value.easter != null) {
 		if (!isInt(value.easter) || Math.abs(value.easter) > 366)
 			issues.push(
-				`easter must be a whole number of days, at most 366 either way, got ${JSON.stringify(value.easter)}`,
+				`easter must be a whole number of days, at most 366 either way, got ${quotedValue(value.easter)}`,
 			);
 		if (value.month != null) issues.push("an easter holiday has no month");
 	} else if (!(isInt(value.month) && value.month >= 1 && value.month <= 12)) {
-		issues.push(`month must be 1–12, got ${JSON.stringify(value.month)}`);
+		issues.push(`month must be 1–12, got ${quotedValue(value.month)}`);
 	}
 	if (
 		value.day != null &&
 		!(isInt(value.day) && value.day >= 1 && value.day <= 31)
 	)
-		issues.push(`day must be 1–31, got ${JSON.stringify(value.day)}`);
+		issues.push(`day must be 1–31, got ${quotedValue(value.day)}`);
 	if (value.weekday != null) {
 		const parsed =
 			typeof value.weekday === "string" ? parseWeekday(value.weekday) : null;
 		if (!parsed || parsed.n === 0 || Math.abs(parsed.n) > 5)
 			issues.push(
-				`weekday must be a weekday with its place in the month, like "1MO" or "-1FR", got ${JSON.stringify(value.weekday)}`,
+				`weekday must be a weekday with its place in the month, like "1MO" or "-1FR", got ${quotedValue(value.weekday)}`,
 			);
 	}
 	if (value.observed != null && !OBSERVED.includes(value.observed as string))
 		issues.push(
-			`observed must be none, nearest or next, got ${JSON.stringify(value.observed)}`,
+			`observed must be none, nearest or next, got ${quotedValue(value.observed)}`,
 		);
 	for (const key of ["fromYear", "toYear"]) {
-		if (value[key] != null && !isInt(value[key]))
-			issues.push(`${key} must be a year, got ${JSON.stringify(value[key])}`);
+		const year = value[key];
+		if (year != null && (!isInt(year) || Math.abs(year) > MAX_CIVIL_YEAR))
+			issues.push(`${key} must be a year, got ${quotedValue(year)}`);
 	}
 	return issues;
 }

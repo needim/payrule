@@ -5,7 +5,7 @@ import {
 	validatePolicy,
 } from "./business";
 import { type EpochDay, fromEpochDay } from "./calendar";
-import { PayruleError } from "./errors";
+import { PayruleError, quotedValue } from "./errors";
 import { compiledPatch } from "./patch";
 import {
 	type Series,
@@ -102,7 +102,7 @@ export function compileTimeline<D, P>(
 	const calendarName = series.calendar ?? "default";
 	const calendar =
 		calendars.get(calendarName) ??
-		fail(`Unknown calendar ${JSON.stringify(calendarName)}`);
+		fail(`Unknown calendar ${quotedValue(calendarName)}`);
 
 	const checkRule = (rule: Rule<D> | null | undefined, field: string) => {
 		if (rule == null) return;

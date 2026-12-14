@@ -1,10 +1,12 @@
 import {
 	type CivilDate,
 	type EpochDay,
+	MAX_CIVIL_YEAR,
+	fromEpochDay,
 	toEpochDay,
 	isValidCivil,
 } from "./calendar";
-import { PayruleError } from "./errors";
+import { invalidValue, PayruleError, quotedValue } from "./errors";
 
 /**
  * Connects a date type to PayRule. PayRule only ever needs a date's
@@ -52,6 +54,16 @@ function pad(value: number, length: number): string {
 	return String(value).padStart(length, "0");
 }
 
+export function isoYear(year: number): string {
+	if (!(year >= -999_999 && year <= 999_999))
+		throw new PayruleError(`ISO year out of range: ${year}`);
+	return year >= 1000 && year <= 9999
+		? String(year)
+		: year >= 0 && year <= 9999
+			? pad(year, 4)
+			: `${year < 0 ? "-" : "+"}${pad(Math.abs(year), 6)}`;
+}
+
 /**
  * ISO 8601 calendar date strings: `"2024-01-31"`. This is the default adapter.
  *
@@ -67,19 +79,11 @@ export const isoDateAdapter: DateAdapter<string> = {
 		const parts = isoParts(date);
 		if (parts) return parts;
 		throw new PayruleError(
-			`Invalid ISO date: ${JSON.stringify(date)}. Expected "YYYY-MM-DD".`,
+			`Invalid ISO date: ${quotedValue(date)}. Expected "YYYY-MM-DD".`,
 		);
 	},
 	fromParts({ year, month, day }) {
-		if (!(year >= -999_999 && year <= 999_999))
-			throw new PayruleError(`ISO year out of range: ${year}`);
-		const yearText =
-			year >= 1000 && year <= 9999
-				? String(year)
-				: year >= 0 && year <= 9999
-					? pad(year, 4)
-					: `${year < 0 ? "-" : "+"}${pad(Math.abs(year), 6)}`;
-		return `${yearText}-${month < 10 ? "0" : ""}${month}-${day < 10 ? "0" : ""}${day}`;
+		return `${isoYear(year)}-${month < 10 ? "0" : ""}${month}-${day < 10 ? "0" : ""}${day}`;
 	},
 	immutable: true,
 };
@@ -91,9 +95,12 @@ export interface PlainDateLike {
 	readonly day: number;
 }
 
+const TEMPORAL = Symbol("payrule.temporal");
+
 /**
  * Adapter for `Temporal.PlainDate`, native or from any polyfill. Pass the class
  * so PayRule does not depend on a particular Temporal implementation.
+ * Dates outside the range of PlainDate throw a `PayruleError`.
  *
  * @example
  * ```ts
@@ -104,7 +111,8 @@ export interface PlainDateLike {
 export function temporalAdapter<D extends PlainDateLike>(PlainDate: {
 	new (year: number, month: number, day: number): D;
 }): DateAdapter<D> {
-	return {
+	const adapter: DateAdapter<D> & { [TEMPORAL]: true } = {
+		[TEMPORAL]: true,
 		toParts(date) {
 			// A date in another calendar (Buddhist, Hebrew, …) is read as the same day in the
 			// ISO calendar, which is the one PayRule counts in and writes back.
@@ -121,19 +129,28 @@ export function temporalAdapter<D extends PlainDateLike>(PlainDate: {
 			const { year, month, day } = iso ?? ({} as PlainDateLike);
 			if (isValidCivil(year, month, day)) return { year, month, day };
 			throw new PayruleError(
-				// oxlint-disable-next-line typescript/no-base-to-string -- the input can be any runtime value
-				`Invalid date: expected a Temporal.PlainDate, got ${String(date)}.`,
+				`Invalid date: expected a Temporal.PlainDate, got ${invalidValue(date)}.`,
 			);
 		},
-		fromParts: ({ year, month, day }) => new PlainDate(year, month, day),
+		fromParts({ year, month, day }) {
+			try {
+				return new PlainDate(year, month, day);
+			} catch (error) {
+				if (!(error instanceof RangeError)) throw error;
+				throw new PayruleError(
+					`PlainDate out of range: ${year}-${month}-${day}`,
+				);
+			}
+		},
 		immutable: true,
 	};
+	return adapter;
 }
 
 function assertValidDate(date: Date): void {
-	if (!(date instanceof Date) || Number.isNaN(date.getTime())) {
-		throw new PayruleError(`Invalid Date: ${String(date)}.`);
-	}
+	if (!(date instanceof Date))
+		throw new PayruleError(`Invalid Date: ${invalidValue(date)}.`);
+	if (Number.isNaN(date.getTime())) throw new PayruleError("Invalid Date");
 }
 
 /**
@@ -158,6 +175,26 @@ export const utcDateAdapter: DateAdapter<Date> = {
 	},
 };
 
+function localMidnight({ year, month, day }: CivilDate): Date {
+	// Set all fields together from a known midnight. Noon on the last
+	// representable day can already be outside the range of Date.
+	const date = new Date(2000, 0, 1);
+	date.setFullYear(year, month - 1, day);
+	date.setHours(0, 0, 0, 0);
+	return date;
+}
+
+/** A change of time zone can remove an entire civil day, even inside the Date range. */
+export function skippedLocalDay<D>(
+	adapter: DateAdapter<D>,
+	day: EpochDay,
+): boolean {
+	if (adapter !== localDateAdapter) return false;
+	const parts = fromEpochDay(day);
+	const date = localMidnight(parts);
+	return Number.isFinite(date.getTime()) && date.getDate() !== parts.day;
+}
+
 /**
  * Adapter for JavaScript `Date`s that represent a calendar day at local
  * midnight, such as `new Date(2024, 0, 31)` (the convention date-fns uses).
@@ -174,12 +211,13 @@ export const localDateAdapter: DateAdapter<Date> = {
 			day: date.getDate(),
 		};
 	},
-	fromParts({ year, month, day }) {
-		// Built at noon and then set to midnight: midnight itself can be missing on a day the
-		// clocks go forward, in 2000 or in `year`.
-		const date = new Date(2000, month - 1, day, 12);
-		date.setFullYear(year);
-		date.setHours(0, 0, 0, 0);
+	fromParts(parts) {
+		const { year, month, day } = parts;
+		const date = localMidnight(parts);
+		if (!Number.isFinite(date.getTime()))
+			throw new PayruleError(
+				`Local date out of range: ${year}-${month}-${day}`,
+			);
 		// A day the time zone skipped (Samoa went from 29 to 31 December 2011) has no local
 		// midnight: the Date lands on another day, which would be a wrong date in silence.
 		if (date.getDate() !== day || date.getMonth() !== month - 1)
@@ -189,6 +227,39 @@ export const localDateAdapter: DateAdapter<Date> = {
 		return date;
 	},
 };
+
+/** Endpoints for synthetic query windows. Custom adapters may have narrower limits. */
+export function adapterRange<D>(adapter: DateAdapter<D>): {
+	min: EpochDay;
+	max: EpochDay;
+} {
+	if (adapter === isoDateAdapter)
+		return {
+			min: toEpochDay(-999_999, 1, 1),
+			max: toEpochDay(999_999, 12, 31),
+		};
+	if (adapter === utcDateAdapter)
+		return { min: -100_000_000, max: 100_000_000 };
+	if (TEMPORAL in adapter) return { min: -100_000_001, max: 100_000_000 };
+	if (adapter === localDateAdapter) {
+		const local = (ms: number) => {
+			const { year, month, day } = localDateAdapter.toParts(new Date(ms));
+			return toEpochDay(year, month, day);
+		};
+		const first = local(-8_640_000_000_000_000);
+		return {
+			// The first local midnight can precede the first representable instant.
+			min: Number.isFinite(localMidnight(fromEpochDay(first)).getTime())
+				? first
+				: first + 1,
+			max: local(8_640_000_000_000_000),
+		};
+	}
+	return {
+		min: toEpochDay(-MAX_CIVIL_YEAR, 1, 1),
+		max: toEpochDay(MAX_CIVIL_YEAR, 12, 31),
+	};
+}
 
 // Stored dates need the adapter's diagnostic. Standalone arguments name the offending value.
 export function readDay<D>(
@@ -201,9 +272,9 @@ export function readDay<D>(
 			const { year, month, day } = parts;
 			if (isValidCivil(year, month, day)) return toEpochDay(year, month, day);
 		}
-		return String(JSON.stringify(parts));
+		return quotedValue(parts);
 	} catch (error) {
-		return error instanceof Error ? error.message : String(error);
+		return error instanceof Error ? error.message : invalidValue(error);
 	}
 }
 
@@ -213,7 +284,7 @@ export function dayReader<D>(adapter: DateAdapter<D>): ReadDay<D> {
 	return (date, field) => {
 		const day = readDay(adapter, date);
 		if (typeof day === "string")
-			throw new PayruleError(`Invalid ${field}: ${String(date)}`);
+			throw new PayruleError(`Invalid ${field}: ${invalidValue(date)}`);
 		return day;
 	};
 }

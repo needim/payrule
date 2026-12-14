@@ -1,6 +1,7 @@
 import { type DateAdapter, dayReader, isoDateAdapter } from "./adapters";
 import type { Engine, EngineOptions } from "./api";
-import { type EpochDay, fromEpochDay } from "./calendar";
+import { type EpochDay, fromEpochDay, MAX_CIVIL_YEAR } from "./calendar";
+import { PayruleError } from "./errors";
 import { bindCalendars } from "./calendars";
 import { compareSeries } from "./diff";
 import { planEdits } from "./plan-edits";
@@ -28,7 +29,12 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 		options.adapter ?? (isoDateAdapter as unknown as DateAdapter<D>);
 
 	const toDay = dayReader(adapter);
-	const dateOf = (day: EpochDay) => adapter.fromParts(fromEpochDay(day));
+	const dateOf = (day: EpochDay) => {
+		const parts = fromEpochDay(day);
+		if (Math.abs(parts.year) > MAX_CIVIL_YEAR)
+			throw new PayruleError(`Civil year out of range: ${parts.year}`);
+		return adapter.fromParts(parts);
+	};
 	// Strings and Temporal dates are values, so one instance per day can be shared.
 	const cache = new Map<EpochDay, D>();
 	const writeDate = adapter.immutable
@@ -49,7 +55,7 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 		writeDate ?? dateOf,
 	);
 	const compile = <P>(series: Series<D, P>) =>
-		compileSeries(series, adapter, calendars, writeDate);
+		compileSeries(series, adapter, calendars, writeDate ?? dateOf);
 	const inspect = <P>(series: Series<D, P>) =>
 		inspectSeries(series, adapter, calendars, () => compile(series));
 	return {
@@ -58,7 +64,7 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 		compile,
 		issues: (series) => inspect(series).issues,
 		validate: (series) => inspect(series).messages,
-		...queries(compile, toDay, dateOf),
+		...queries(compile, toDay, dateOf, adapter),
 		diff: compareSeries(compile, toDay),
 		...planEdits({
 			compile,

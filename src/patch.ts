@@ -5,16 +5,24 @@ import { PayruleError } from "./errors";
  * series keeps, so changing the input afterwards, or a patch it returned, changes nothing.
  * Other values (a `Date`, a `Map`, a class instance) are kept as they are.
  */
-function frozenCopy<T>(value: T): T {
-	if (Array.isArray(value)) return Object.freeze(value.map(frozenCopy)) as T;
+function frozenCopy<T>(value: T, ancestors?: Set<object>): T {
 	if (value === null || typeof value !== "object") return value;
-	const prototype: unknown = Object.getPrototypeOf(value);
-	if (prototype !== Object.prototype && prototype !== null) return value;
-	return Object.freeze(
-		Object.fromEntries(
-			Object.entries(value).map(([key, inner]) => [key, frozenCopy(inner)]),
-		),
-	) as T;
+	if (!Array.isArray(value)) {
+		const prototype: unknown = Object.getPrototypeOf(value);
+		if (prototype !== Object.prototype && prototype !== null) return value;
+	}
+	const path = ancestors ?? new Set<object>();
+	if (path.has(value))
+		throw new PayruleError("Cannot copy a cyclic patch value");
+	path.add(value);
+	const child = (inner: unknown) => frozenCopy(inner, path);
+	const copy = Array.isArray(value)
+		? value.map(child)
+		: Object.fromEntries(
+				Object.entries(value).map(([key, inner]) => [key, child(inner)]),
+			);
+	path.delete(value);
+	return Object.freeze(copy) as T;
 }
 
 const fieldsOf = (patch: unknown) =>

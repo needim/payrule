@@ -1,12 +1,12 @@
 import type { EpochDay } from "./calendar";
-import { PayruleError } from "./errors";
+import { invalidValue, PayruleError } from "./errors";
 
 export const MAX_SEARCH_DAYS: number = 366 * 1000;
 
 export function checkCount(count: number): void {
 	if (!Number.isInteger(count) || count < 0)
 		throw new PayruleError(
-			`count must be a non-negative integer, got ${String(count)}`,
+			`count must be a non-negative integer, got ${invalidValue(count)}`,
 		);
 }
 

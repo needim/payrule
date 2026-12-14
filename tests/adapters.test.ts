@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vite-plus/test";
 import { Temporal } from "temporal-polyfill";
 import {
+	type CivilDate,
 	createEngine,
 	isoDateAdapter,
 	localDateAdapter,
@@ -8,6 +9,7 @@ import {
 	temporalAdapter,
 	utcDateAdapter,
 } from "../src";
+import { MAX_CIVIL_YEAR } from "../src/calendar";
 
 describe("isoDateAdapter", () => {
 	it("formats a shared original, payment and due date only once", () => {
@@ -114,6 +116,47 @@ describe("isoDateAdapter", () => {
 describe("temporalAdapter", () => {
 	const adapter = temporalAdapter(Temporal.PlainDate);
 
+	it("can query a wrapped series up to the last PlainDate", () => {
+		const engine = createEngine({ adapter });
+		const start = Temporal.PlainDate.from("+275760-09-13");
+		const plan = engine.compile({ start });
+		const series = { between: plan.between.bind(plan) };
+		expect(
+			engine
+				.upcoming([{ key: 1, series }], start, 2)
+				.map((o) => o.date.toString()),
+		).toEqual([start.toString()]);
+	});
+
+	it("reports a PlainDate overflow as a PayRule date error", () => {
+		const calendar = createEngine({ adapter }).calendar();
+		for (const [edge, direction] of [
+			["-271821-04-19", -1],
+			["+275760-09-13", 1],
+		] as const) {
+			const day = Temporal.PlainDate.from(edge);
+			expect(calendar.addBusinessDays(day, 0).toString()).toEqual(edge);
+			expect(() => calendar.addBusinessDays(day, direction)).toThrow(
+				PayruleError,
+			);
+		}
+	});
+
+	it("preserves unrelated failures from a PlainDate implementation", () => {
+		const failure = new Error("Failed to load calendar");
+		class BrokenDate {
+			year = 2026;
+			month = 1;
+			day = 1;
+			constructor() {
+				throw failure;
+			}
+		}
+		expect(() =>
+			temporalAdapter(BrokenDate).fromParts({ year: 2026, month: 1, day: 1 }),
+		).toThrow(failure);
+	});
+
 	it("reads a date in another calendar as the same day", () => {
 		// What a PlainDate in the Buddhist calendar looks like: its own year, and the way back
 		// to ISO. (The polyfill only has other calendars in its full build.)
@@ -217,6 +260,9 @@ describe("Date adapters", () => {
 	});
 
 	it("rejects invalid dates", () => {
+		expect(() => utcDateAdapter.toParts({ toString: null } as never)).toThrow(
+			PayruleError,
+		);
 		expect(() => utcDateAdapter.toParts(new Date("nope"))).toThrow(
 			PayruleError,
 		);
@@ -240,6 +286,43 @@ describe("Date adapters", () => {
 });
 
 describe("custom adapters", () => {
+	const civil = createEngine({
+		adapter: {
+			toParts: (d: CivilDate) => d,
+			fromParts: (d) => d,
+		},
+	});
+
+	it.each([1e16, -1e16, 1e308])(
+		"rejects an inexact epoch day in year %s",
+		(year) => {
+			const start = { year, month: 1, day: 1 };
+			expect(civil.issues({ start })).toMatchObject([
+				{ code: "date", path: "start" },
+			]);
+			expect(() => civil.calendar().addBusinessDays(start, 0)).toThrow(
+				PayruleError,
+			);
+		},
+	);
+
+	it("reads and writes the limits of a civil date without losing a day", () => {
+		for (const direction of [-1, 1]) {
+			const start =
+				direction < 0
+					? { year: -MAX_CIVIL_YEAR, month: 1, day: 1 }
+					: { year: MAX_CIVIL_YEAR, month: 12, day: 31 };
+			expect(civil.calendar().addBusinessDays(start, 0)).toEqual(start);
+			expect(civil.compile({ start }).bounds()).toEqual({
+				from: start,
+				to: start,
+			});
+			expect(() => civil.calendar().addBusinessDays(start, direction)).toThrow(
+				PayruleError,
+			);
+		}
+	});
+
 	it("rejects impossible dates returned by an adapter", () => {
 		const engine = createEngine({
 			adapter: {

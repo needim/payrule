@@ -189,6 +189,9 @@ describe("RRULE", () => {
 
 it("rejects trailing garbage in an RRULE end date", () => {
 	expect(() =>
+		formatRRule({ freq: "daily", until: { toString: null } as never }),
+	).toThrow(/Invalid until/);
+	expect(() =>
 		formatRRule({ freq: "daily", until: "2026-01-01oops" }),
 	).toThrow();
 	expect(() =>

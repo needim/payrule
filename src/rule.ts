@@ -4,7 +4,7 @@
  */
 
 import type { BusinessCalendar } from "./business";
-import { invalidValue } from "./errors";
+import { invalidValue, quotedValue } from "./errors";
 import {
 	addMonthsToYearMonth,
 	type CivilDate,
@@ -99,7 +99,10 @@ export function validateRule(rule: Rule<unknown>): string[] {
 	const issues: string[] = [];
 	for (const key of Object.keys(rule)) {
 		if (RULE_FIELDS.has(key)) continue;
-		const meant = RRULE_NAMES[key.toLowerCase()];
+		const lower = key.toLowerCase();
+		const meant = Object.hasOwn(RRULE_NAMES, lower)
+			? RRULE_NAMES[lower]
+			: undefined;
 		issues.push(
 			`unknown field ${JSON.stringify(key)}${meant ? ` (did you mean ${meant}?)` : ""}`,
 		);
@@ -107,7 +110,7 @@ export function validateRule(rule: Rule<unknown>): string[] {
 	const { freq } = rule;
 	if (!["daily", "weekly", "monthly", "yearly"].includes(freq)) {
 		return [
-			`freq must be daily, weekly, monthly or yearly, got ${JSON.stringify(freq)}`,
+			`freq must be daily, weekly, monthly or yearly, got ${quotedValue(freq)}`,
 		];
 	}
 	const list = (name: string, value: unknown, ok: (v: unknown) => boolean) => {
@@ -152,7 +155,7 @@ export function validateRule(rule: Rule<unknown>): string[] {
 		!["weekday", "weekend", "businessDay"].includes(rule.byDayType)
 	) {
 		issues.push(
-			`byDayType must be weekday, weekend or businessDay, got ${JSON.stringify(rule.byDayType)}`,
+			`byDayType must be weekday, weekend or businessDay, got ${quotedValue(rule.byDayType)}`,
 		);
 	}
 	if (
@@ -160,7 +163,7 @@ export function validateRule(rule: Rule<unknown>): string[] {
 		!["omit", "backward", "forward"].includes(rule.skip)
 	) {
 		issues.push(
-			`skip must be omit, backward or forward, got ${JSON.stringify(rule.skip)}`,
+			`skip must be omit, backward or forward, got ${quotedValue(rule.skip)}`,
 		);
 	}
 	if (
@@ -168,7 +171,7 @@ export function validateRule(rule: Rule<unknown>): string[] {
 		!["period", "month"].includes(rule.setPosScope)
 	) {
 		issues.push(
-			`setPosScope must be period or month, got ${JSON.stringify(rule.setPosScope)}`,
+			`setPosScope must be period or month, got ${quotedValue(rule.setPosScope)}`,
 		);
 	}
 	if (rule.setPosScope === "month" && freq !== "yearly") {
@@ -180,7 +183,7 @@ export function validateRule(rule: Rule<unknown>): string[] {
 			!Object.hasOwn(WEEKDAY_CODES, rule.weekStart))
 	) {
 		issues.push(
-			`weekStart must be a weekday code (MO … SU), got ${JSON.stringify(rule.weekStart)}`,
+			`weekStart must be a weekday code (MO … SU), got ${quotedValue(rule.weekStart)}`,
 		);
 	}
 	if (rule.count != null && !isInt(rule.count, 1, 1_000_000)) {

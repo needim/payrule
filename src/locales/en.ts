@@ -1,3 +1,4 @@
+import { isoParts, isoYear } from "../adapters";
 import type { RuleDays, RuleLocale, RuleParts } from "../describe";
 import type { WeekdayCode } from "../weekdays";
 
@@ -171,9 +172,10 @@ function on(
 
 /** "December 31, 2026" for an ISO date; anything else as written. */
 const day = (iso: string) => {
-	const [, year, month, date] = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso) ?? [];
-	const name = MONTHS[Number(month) - 1];
-	return name ? `${name} ${Number(date)}, ${year}` : iso;
+	const parts = isoParts(iso);
+	if (!parts) return iso;
+	const name = MONTHS[parts.month - 1] as string;
+	return `${name} ${parts.day}, ${isoYear(parts.year)}`;
 };
 
 /**

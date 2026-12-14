@@ -18,6 +18,11 @@ export class PayruleError extends Error {
 export function invalidValue(value: unknown): string {
 	if (typeof value === "string" || typeof value === "number")
 		return String(value);
+	return quotedValue(value);
+}
+
+/** Invalid inputs can include a cycle or BigInt that JSON cannot encode. */
+export function quotedValue(value: unknown): string {
 	try {
 		return JSON.stringify(value) ?? typeof value;
 	} catch {

@@ -219,18 +219,19 @@ export function planEdits<D>(context: EditContext<D>): Edits<D> {
 			if (same.length === 0)
 				throw new PayruleError(`No exception is stored for ${iso(date)}`);
 			const { same: there, others: rest } = split(others, (e) => e.date, to);
-			// A row that compact would drop cannot occupy a target or override a field.
-			const target = mergeException(toOriginalDate, there, {});
+			// Fold each date separately, just as compact does. An empty active
+			// flag on the source must not attach to the target's other fields.
+			const destination = copy(toOriginalDate);
+			const target = mergeException(destination, there, {});
 			if (target && moveOptions?.onCollision !== "merge")
 				throw new PayruleError(
 					`${iso(toOriginalDate)} already has an exception; pass onCollision: "merge" to merge them`,
 				);
-			// The carried records first, so the occurrence's own fields win.
-			const next = mergeException(
-				copy(toOriginalDate),
-				target ? [...same, target] : same,
-				{},
-			);
+			const carried = mergeException(destination, same, {});
+			const next =
+				carried && target
+					? mergeException(destination, [carried, target], {})
+					: (carried ?? target);
 			if (next) rest.push(next);
 			return { ...series, exceptions: byDay(rest, (e) => e.date) };
 		},

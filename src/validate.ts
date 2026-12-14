@@ -5,6 +5,7 @@ import {
 	validatePolicy,
 } from "./business";
 import type { EpochDay } from "./calendar";
+import { quotedValue } from "./errors";
 import { type Rule, validateRule } from "./rule";
 import {
 	type Series,
@@ -134,7 +135,7 @@ export function inspectSeries<D, P>(
 		add(
 			"calendar",
 			"unknown-calendar",
-			`unknown calendar ${JSON.stringify(calendar)}`,
+			`unknown calendar ${quotedValue(calendar)}`,
 		);
 
 	const date = (value: D, field: string): EpochDay | null => {

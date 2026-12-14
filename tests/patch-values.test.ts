@@ -1,12 +1,37 @@
 import { Temporal } from "temporal-polyfill";
 import { describe, expect, it } from "vite-plus/test";
-import { createEngine, type Series } from "../src";
+import { createEngine, PayruleError, type Series } from "../src";
 
 const engine = createEngine();
 const start = "2026-01-01";
 const stored = (value: unknown): Series => ({
 	start,
 	exceptions: [{ date: start, patch: { value } }],
+});
+it("reports cycles in nested records and arrays without overflowing the stack", () => {
+	const record: Record<string, unknown> = {};
+	record.self = record;
+	const array: unknown[] = [];
+	array.push({ items: array });
+	for (const value of [record, array]) {
+		const plan = stored(value);
+		expect(() => engine.compile(plan)).toThrow(PayruleError);
+		expect(engine.issues(plan)).toMatchObject([
+			{ code: "compile", message: expect.stringMatching(/cyclic patch/) },
+		]);
+		expect(() => engine.diff(plan, stored({}), start, start)).toThrow(
+			PayruleError,
+		);
+	}
+});
+it("allows a shared record in two branches of a patch", () => {
+	const price = { amount: 100 };
+	const plan = engine.compile(stored({ upfront: price, later: [price] }));
+	price.amount = 200;
+	expect(plan.occurrence(start)?.patch?.value).toEqual({
+		upfront: { amount: 100 },
+		later: [{ amount: 100 }],
+	});
 });
 it.each([
 	["Temporal.PlainDate", (n: number) => new Temporal.PlainDate(2026, 1, n)],

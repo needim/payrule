@@ -1,6 +1,6 @@
 import { isoDateAdapter } from "./adapters";
 import { isValidCivil } from "./calendar";
-import { PayruleError } from "./errors";
+import { invalidValue, PayruleError } from "./errors";
 import { type Frequency, type Rule, validateRule } from "./rule";
 import type { WeekdayCode, WeekdaySpec } from "./weekdays";
 
@@ -173,7 +173,7 @@ export function formatRRule(rule: Rule<string>): string {
 		try {
 			until = isoDateAdapter.fromParts(isoDateAdapter.toParts(rule.until));
 		} catch {
-			return fail(`Invalid until: ${rule.until}`);
+			return fail(`Invalid until: ${invalidValue(rule.until)}`);
 		}
 		if (until.length !== 10)
 			fail(`RRULE needs a four-digit year in until: ${rule.until}`);
