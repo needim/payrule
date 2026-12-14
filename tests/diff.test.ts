@@ -1,0 +1,557 @@
+import { describe, expect, it } from "vite-plus/test";
+
+import fc from "fast-check";
+
+import { createEngine, type Rule, type Series } from "../src";
+
+const engine = createEngine({
+	calendars: { default: { holidays: ["2026-01-01", "2026-05-01"] } },
+});
+type Bill = { amount?: number; paid?: boolean };
+const rent: Series<string, Bill> = {
+	start: "2026-01-15",
+	rule: { freq: "monthly" },
+};
+
+describe("diff", () => {
+	const year = (before: Series<string, Bill>, after: Series<string, Bill>) =>
+		engine.diff(before, after, "2026-01-01", "2026-12-31");
+	const moves = (
+		pairs: { before: { date: string }; after: { date: string } }[],
+	) => pairs.map((p) => `${p.before.date}>${p.after.date}`);
+
+	it("is empty for the same series", () => {
+		expect(year(rent, { ...rent })).toEqual({
+			added: [],
+			removed: [],
+			changed: [],
+			orphans: [],
+		});
+	});
+
+	it("skips the shared years of a schedule when looking for the first moved payment", () => {
+		const years = new Set<number>();
+		const local = createEngine({
+			calendars: {
+				default: {
+					holidays: (y) => {
+						years.add(y);
+						return [];
+					},
+				},
+			},
+		});
+		const old: Series = {
+			start: "1926-01-01",
+			rule: { freq: "daily", byDayType: "businessDay" },
+			changes: [
+				{ from: "1950-01-01", start: "1950-01-02" },
+				{ from: "2000-01-01", patch: { amount: 10 } },
+			],
+		};
+		const next = local.editFollowing(old, "2026-01-01", {
+			rule: { freq: "weekly" },
+		});
+		const diff = local.diff(old, next, "2026-01-01", "2026-01-31");
+		expect(diff.removed.map((o) => o.date)).toContain("2026-01-02");
+		expect(years.has(2026)).toBe(true);
+		expect(Math.min(...years)).toBeGreaterThanOrEqual(2023);
+	});
+
+	it("keeps the first difference when an end or an unsorted anchor precedes a later rule", () => {
+		const before: Series = { start: "2026-01-01", rule: { freq: "monthly" } };
+		const after: Series = {
+			...before,
+			changes: [
+				{ from: "2026-10-01", rule: { freq: "weekly" } },
+				{ from: "2026-02-01", start: "2026-02-21" },
+			],
+		};
+		const feb = (old: Series) =>
+			engine.diff(old, after, "2026-02-01", "2026-02-28");
+		expect(moves(feb(before).changed)).toEqual(["2026-02-01>2026-02-21"]);
+		expect(
+			feb({ ...before, until: "2026-01-31" }).added.map((o) => o.date),
+		).toEqual(["2026-02-21"]);
+	});
+
+	it("an edit to one occurrence is one change", () => {
+		const paid = engine.editOccurrence(rent, "2026-03-15", {
+			patch: { paid: true },
+		});
+		const cancelled = engine.editOccurrence(paid, "2026-04-15", {
+			cancelled: true,
+		});
+		const { changed, added, removed } = year(rent, cancelled);
+		expect(
+			changed.map((c) => [c.after.date, c.after.patch, c.after.cancelled]),
+		).toEqual([
+			["2026-03-15", { paid: true }, false],
+			["2026-04-15", undefined, true],
+		]);
+		expect([added, removed]).toEqual([[], []]);
+	});
+
+	it("a new schedule reads as moved occurrences, with the edits it orphans", () => {
+		const before = engine.editOccurrence(rent, "2026-08-15", {
+			patch: { amount: 1250 },
+		});
+		const after = engine.rescheduleFrom(before, "2026-06-15", {
+			freq: "monthly",
+			byMonthDay: [5],
+		});
+		const result = year(before, after);
+		expect(moves(result.changed)).toEqual([
+			"2026-06-15>2026-06-05",
+			"2026-07-15>2026-07-05",
+			"2026-08-15>2026-08-05",
+			"2026-09-15>2026-09-05",
+			"2026-10-15>2026-10-05",
+			"2026-11-15>2026-11-05",
+			"2026-12-15>2026-12-05",
+		]);
+		expect([result.added, result.removed]).toEqual([[], []]);
+		expect(result.orphans).toEqual([
+			{ date: "2026-08-15", before: "2026-08-05", after: "2026-09-05" },
+		]);
+		// The orphan was there already: carrying it over isn't a new one.
+		expect(
+			year(after, engine.moveException(after, "2026-08-15", "2026-08-05"))
+				.orphans,
+		).toEqual([]);
+	});
+
+	it("a patch written in another order isn't a change", () => {
+		const one = {
+			...rent,
+			exceptions: [{ date: "2026-01-15", patch: { amount: 1, paid: true } }],
+		};
+		const two = {
+			...rent,
+			exceptions: [{ date: "2026-01-15", patch: { paid: true, amount: 1 } }],
+		};
+		expect(year(one, two).changed).toEqual([]);
+		const nested = (tags: object) =>
+			({
+				...rent,
+				exceptions: [{ date: "2026-01-15", patch: { tags } as never }],
+			}) as Series<string, Bill>;
+		expect(
+			year(nested({ a: [1, 2], b: null }), nested({ b: null, a: [1, 2] }))
+				.changed,
+		).toEqual([]);
+		expect(
+			year(nested({ a: [1, 2] }), nested({ a: [2, 1] })).changed,
+		).toHaveLength(1);
+	});
+
+	it("ending and lengthening a series removes and adds", () => {
+		const ended = engine.endBefore(rent, "2026-11-15");
+		expect(year(rent, ended).removed.map((o) => o.date)).toEqual([
+			"2026-11-15",
+			"2026-12-15",
+		]);
+		const result = year(ended, rent);
+		expect(result.added.map((o) => o.date)).toEqual([
+			"2026-11-15",
+			"2026-12-15",
+		]);
+		expect(result.removed).toEqual([]);
+	});
+
+	it("an occurrence moved out of the range, or into it, is a change", () => {
+		const out = engine.editOccurrence(rent, "2026-12-15", {
+			moveTo: "2027-01-02",
+		});
+		expect(moves(year(rent, out).changed)).toEqual(["2026-12-15>2027-01-02"]);
+		const into = engine.editOccurrence(rent, "2027-01-15", {
+			moveTo: "2026-12-30",
+		});
+		expect(moves(year(rent, into).changed)).toEqual(["2027-01-15>2026-12-30"]);
+	});
+
+	it("lists changes by their new date, then by their old one", () => {
+		let together = engine.editOccurrence(rent, "2026-04-15", {
+			moveTo: "2026-04-01",
+		});
+		together = engine.editOccurrence(together, "2026-03-15", {
+			moveTo: "2026-04-01",
+		});
+		together = engine.editOccurrence(together, "2026-02-15", {
+			moveTo: "2026-05-01",
+		});
+		expect(moves(year(rent, together).changed)).toEqual([
+			"2026-03-15>2026-04-01",
+			"2026-04-15>2026-04-01",
+			"2026-02-15>2026-05-01",
+		]);
+	});
+
+	it("pairs across the edge of the range", () => {
+		const later = engine.rescheduleFrom(rent, "2026-06-15", {
+			freq: "monthly",
+			byMonthDay: [28],
+		});
+		// 15 June became 28 June, outside this range: changed, not removed.
+		const early = engine.diff(rent, later, "2026-06-01", "2026-06-20");
+		expect(moves(early.changed)).toEqual(["2026-06-15>2026-06-28"]);
+		expect([early.added, early.removed]).toEqual([[], []]);
+		// And 28 June came from 15 June, before this one: not added.
+		const late = engine.diff(rent, later, "2026-06-20", "2026-07-20");
+		expect(moves(late.changed)).toEqual([
+			"2026-06-15>2026-06-28",
+			"2026-07-15>2026-07-28",
+		]);
+		expect([late.added, late.removed]).toEqual([[], []]);
+	});
+
+	it("of two new dates as near, an old one takes the later", () => {
+		const end = engine.rescheduleFrom(rent, "2026-06-15", {
+			freq: "monthly",
+			byMonthDay: [30],
+		});
+		expect(moves(year(rent, end).changed).slice(0, 3)).toEqual([
+			"2026-06-15>2026-06-30",
+			"2026-07-15>2026-07-30",
+			"2026-08-15>2026-08-30",
+		]);
+	});
+
+	it("a day more than half a month later is still the same month's payment", () => {
+		// The 12th becomes the last day: 19 days later, though January's 12th is nearer
+		// to 31 December than December's is.
+		const internet: Series<string, Bill> = {
+			start: "2026-09-12",
+			rule: { freq: "monthly" },
+		};
+		const end = engine.rescheduleFrom(internet, "2026-12-12", {
+			freq: "monthly",
+			byMonthDay: [-1],
+		});
+		const result = engine.diff(internet, end, "2026-12-11", "2027-03-11");
+		expect(moves(result.changed)).toEqual([
+			"2026-12-12>2026-12-31",
+			"2027-01-12>2027-01-31",
+			"2027-02-12>2027-02-28",
+		]);
+		expect([result.added, result.removed]).toEqual([[], []]);
+		// A range in the middle of the year gives the same pairs for its days.
+		expect(
+			moves(engine.diff(internet, end, "2027-06-01", "2027-06-20").changed),
+		).toEqual(["2027-06-12>2027-06-30"]);
+	});
+
+	it("a day more than half a month earlier is still the same month's payment", () => {
+		const late: Series<string, Bill> = {
+			start: "2026-01-25",
+			rule: { freq: "monthly" },
+		};
+		const early = engine.rescheduleFrom(late, "2026-06-25", {
+			freq: "monthly",
+			byMonthDay: [5],
+		});
+		const result = engine.diff(late, early, "2026-06-01", "2026-08-31");
+		expect(moves(result.changed)).toEqual([
+			"2026-06-25>2026-06-05",
+			"2026-07-25>2026-07-05",
+			"2026-08-25>2026-08-05",
+		]);
+		expect([result.added, result.removed]).toEqual([[], []]);
+	});
+
+	it("a yearly payment moved to another month is the same payment", () => {
+		const insurance: Series<string, Bill> = {
+			start: "2026-03-15",
+			rule: { freq: "yearly" },
+		};
+		const autumn = engine.editFollowing(insurance, "2027-03-15", {
+			rule: { freq: "yearly", byMonth: [9] },
+		});
+		const result = engine.diff(insurance, autumn, "2027-01-01", "2028-12-31");
+		expect(moves(result.changed)).toEqual([
+			"2027-03-15>2027-09-15",
+			"2028-03-15>2028-09-15",
+		]);
+		expect([result.added, result.removed]).toEqual([[], []]);
+	});
+
+	it.each([
+		["2026-01-16", true],
+		["2026-01-30", true],
+		["2026-01-31", false],
+	] as const)(
+		"bounds the preview when the next rule never fires, moving to %s",
+		(start, paired) => {
+			const years: number[] = [];
+			const e = createEngine({
+				calendars: {
+					default: {
+						holidays: (year) => {
+							years.push(year);
+							return [year + "-01-01"];
+						},
+					},
+				},
+			});
+			const schedule = (date: string): Series => ({
+				start: date,
+				changes: [
+					{
+						from: "2026-02-01",
+						rule: {
+							freq: "yearly",
+							byMonth: [1],
+							byMonthDay: [1],
+							byDayType: "businessDay",
+						},
+					},
+				],
+			});
+			const from = "2026-01-15";
+			const result = e.diff(
+				schedule(from),
+				schedule(start),
+				"2026-01-01",
+				"2026-01-31",
+			);
+			expect(moves(result.changed)).toEqual(paired ? [from + ">" + start] : []);
+			expect(result.removed.map((o) => o.date)).toEqual(paired ? [] : [from]);
+			expect(result.added.map((o) => o.date)).toEqual(paired ? [] : [start]);
+			// The pairing window reaches January 2027. Each civil year needs its neighbours.
+			expect(years.length).toBeLessThanOrEqual(4);
+			expect(years.filter((y) => y > 2028)).toEqual([]);
+		},
+	);
+
+	it.each([false, true])(
+		"keeps a four-year interval when inferring a move (later patch %s)",
+		(patch) => {
+			const plan = (start: string): Series => ({
+				start,
+				rule: { freq: "yearly", interval: 4, count: 2 },
+				...(patch
+					? { changes: [{ from: "2026-07-01", patch: { amount: 200 } }] }
+					: {}),
+			});
+			const first = plan("2026-01-15");
+			const later = plan("2026-06-15");
+			const short = engine.diff(first, later, "2026-01-01", "2026-01-31");
+			expect(moves(short.changed)).toEqual(["2026-01-15>2026-06-15"]);
+			expect(
+				moves(engine.diff(first, later, "2026-01-01", "2030-12-31").changed),
+			).toEqual(["2026-01-15>2026-06-15", "2030-01-15>2030-06-15"]);
+		},
+	);
+
+	it.each([
+		["2027-01-16", true],
+		["2027-01-17", false],
+	] as const)(
+		"limits the inferred shift to 366 days for a long interval ending at %s",
+		(start, paired) => {
+			const rule: Rule = { freq: "yearly", interval: 4 };
+			const result = engine.diff(
+				{ start: "2026-01-15", rule },
+				{ start, rule },
+				"2026-01-15",
+				start,
+			);
+			expect(moves(result.changed)).toEqual(
+				paired ? ["2026-01-15>" + start] : [],
+			);
+			expect(result.removed.map((o) => o.date)).toEqual(
+				paired ? [] : ["2026-01-15"],
+			);
+			expect(result.added.map((o) => o.date)).toEqual(paired ? [] : [start]);
+		},
+	);
+
+	it("ignores later changes to a rule that already reached its count", () => {
+		const once = (start: string): Series => ({
+			start,
+			rule: { freq: "yearly", count: 1 },
+			changes: [{ from: "2029-01-01", patch: { amount: 200 } }],
+		});
+		const result = engine.diff(
+			once("2026-01-15"),
+			once("2026-06-15"),
+			"2026-01-01",
+			"2026-12-31",
+		);
+		expect(result.changed).toEqual([]);
+		expect(result.removed.map((o) => o.date)).toEqual(["2026-01-15"]);
+		expect(result.added.map((o) => o.date)).toEqual(["2026-06-15"]);
+	});
+
+	it("a one-off whose day moves far is removed and added", () => {
+		const once: Series<string, Bill> = { start: "2026-03-01" };
+		const near = engine.diff(
+			once,
+			{ start: "2026-03-10" },
+			"2026-01-01",
+			"2026-12-31",
+		);
+		expect(moves(near.changed)).toEqual(["2026-03-01>2026-03-10"]);
+		const far = engine.diff(
+			once,
+			{ start: "2026-06-01" },
+			"2026-01-01",
+			"2026-12-31",
+		);
+		expect(far.changed).toEqual([]);
+		expect(far.removed.map((o) => o.date)).toEqual(["2026-03-01"]);
+		expect(far.added.map((o) => o.date)).toEqual(["2026-06-01"]);
+	});
+
+	it("of several occurrences on a day, pairs the one with the earliest original date", () => {
+		// Two new ones on 5 June: July's was moved onto it.
+		const first: Series<string, Bill> = {
+			start: "2026-01-01",
+			rule: { freq: "monthly" },
+		};
+		const fifth = engine.editOccurrence(
+			engine.rescheduleFrom(first, "2026-06-01", {
+				freq: "monthly",
+				byMonthDay: [5],
+			}),
+			"2026-07-05",
+			{ moveTo: "2026-06-05" },
+		);
+		const twoNew = engine.diff(first, fifth, "2026-06-01", "2026-07-31");
+		expect(
+			twoNew.changed.map((c) => [c.before.date, c.after.originalDate]),
+		).toEqual([["2026-06-01", "2026-06-05"]]);
+		expect(twoNew.added.map((o) => o.originalDate)).toEqual(["2026-07-05"]);
+		expect(twoNew.removed.map((o) => o.date)).toEqual(["2026-07-01"]);
+
+		// Two old ones on 15 June: July's had been moved onto it.
+		const doubled = engine.editOccurrence(rent, "2026-07-15", {
+			moveTo: "2026-06-15",
+		});
+		const later = engine.rescheduleFrom(doubled, "2026-06-15", {
+			freq: "monthly",
+			byMonthDay: [25],
+		});
+		const twoOld = engine.diff(doubled, later, "2026-06-01", "2026-07-31");
+		expect(
+			twoOld.changed.map((c) => [c.before.originalDate, c.after.date]),
+		).toEqual([["2026-06-15", "2026-06-25"]]);
+		expect(twoOld.removed.map((o) => o.originalDate)).toEqual(["2026-07-15"]);
+		expect(twoOld.added.map((o) => o.date)).toEqual(["2026-07-25"]);
+
+		// The same when the new one isn't exactly where the shift puts the old ones.
+		const august = engine.editOccurrence(rent, "2026-09-15", {
+			moveTo: "2026-08-15",
+		});
+		const nudged = engine.editOccurrence(
+			engine.rescheduleFrom(august, "2026-06-15", {
+				freq: "monthly",
+				byMonthDay: [25],
+			}),
+			"2026-08-25",
+			{ moveTo: "2026-08-27" },
+		);
+		const apart = engine.diff(august, nudged, "2026-08-01", "2026-09-30");
+		expect(
+			apart.changed.map((c) => [c.before.originalDate, c.after.date]),
+		).toEqual([["2026-08-15", "2026-08-27"]]);
+		expect(apart.removed.map((o) => o.originalDate)).toEqual(["2026-09-15"]);
+		expect(apart.added.map((o) => o.date)).toEqual(["2026-09-25"]);
+	});
+
+	it("an occurrence moved far before its original date pairs the same in any range", () => {
+		// Two monthly schedules that start in 2028, each with its first payment moved to
+		// January 2026: the first originals are two years past a range over that month.
+		const moved = (start: string, to: string): Series<string, Bill> =>
+			engine.editOccurrence({ start, rule: { freq: "monthly" } }, start, {
+				moveTo: to,
+			});
+		const twelfth = moved("2028-01-12", "2026-01-12");
+		const last = moved("2028-01-31", "2026-01-31");
+		const narrow = engine.diff(twelfth, last, "2026-01-01", "2026-01-31");
+		const wide = engine.diff(twelfth, last, "2026-01-01", "2028-12-31");
+		const inJanuary = (list: typeof wide.changed) =>
+			moves(list.filter((c) => c.after.date < "2026-02-01"));
+		expect(moves(narrow.changed)).toEqual(["2026-01-12>2026-01-31"]);
+		expect(inJanuary(wide.changed)).toEqual(moves(narrow.changed));
+		expect([narrow.added, narrow.removed]).toEqual([[], []]);
+	});
+
+	it("a range gives what a wider one gives for its days", () => {
+		const rule = fc.constantFrom<Rule>(
+			{ freq: "monthly" },
+			{ freq: "monthly", byMonthDay: [1] },
+			{ freq: "monthly", byMonthDay: [30] },
+			{ freq: "monthly", byMonthDay: [-1], interval: 2 },
+			{ freq: "weekly" },
+			{ freq: "weekly", interval: 2, byWeekday: ["MO", "FR"] },
+			{ freq: "daily", interval: 10 },
+			{ freq: "yearly", byMonth: [3, 9] },
+		);
+		const day = fc.integer({ min: 0, max: 400 });
+		const iso = (n: number) =>
+			new Date(Date.UTC(2026, 0, 1) + n * 86_400_000)
+				.toISOString()
+				.slice(0, 10);
+		fc.assert(
+			fc.property(
+				rule,
+				rule,
+				day,
+				day,
+				day,
+				fc.option(day),
+				(one, two, changeAt, a, b, movedTo) => {
+					const before: Series = { start: "2026-01-15", rule: one };
+					let after: Series = {
+						...before,
+						changes: [{ from: iso(20 + changeAt), rule: two }],
+					};
+					const second = engine.compile(after).next(iso(a));
+					if (second && movedTo !== null)
+						after = engine.editOccurrence(after, second.originalDate, {
+							moveTo: iso(movedTo),
+						});
+					const [from, to] = [iso(Math.min(a, b)), iso(Math.max(a, b))];
+					const within = (o: { date: string }) =>
+						o.date >= from && o.date <= to;
+					const wide = engine.diff(before, after, "2025-06-01", "2028-06-01");
+					const narrow = engine.diff(before, after, from, to);
+					expect(narrow.added).toEqual(wide.added.filter(within));
+					expect(narrow.removed).toEqual(wide.removed.filter(within));
+					expect(narrow.changed).toEqual(
+						wide.changed.filter((c) => within(c.before) || within(c.after)),
+					);
+				},
+			),
+			{ numRuns: 200 },
+		);
+	});
+
+	it("keeps September and drops the other monthly payments", () => {
+		const yearly: Series<string, Bill> = {
+			...rent,
+			rule: { freq: "yearly", byMonth: [9] },
+		};
+		const result = year(rent, yearly);
+		expect(result.removed).toHaveLength(11);
+		expect(result.changed).toEqual([]);
+		expect(result.added).toEqual([]);
+	});
+	it("pairs the February installment with the nearest Thursday", () => {
+		const weekly: Series<string, Bill> = {
+			start: "2026-01-15",
+			rule: { freq: "weekly", until: "2026-02-28" },
+		};
+		const twice = year({ ...rent, until: "2026-02-28" }, weekly);
+		expect(twice.added.map((o) => o.date)).toEqual([
+			"2026-01-22",
+			"2026-01-29",
+			"2026-02-05",
+			"2026-02-19",
+			"2026-02-26",
+		]);
+		expect(moves(twice.changed)).toEqual(["2026-02-15>2026-02-12"]);
+		expect(twice.removed).toEqual([]);
+	});
+});

@@ -1,22 +1,15 @@
 import { dayOfWeek, isValidCivil, toEpochDay } from "./calendar";
 import { PayruleError } from "./errors";
 import { enLocale } from "./locales/en";
-import {
-	type Frequency,
-	type Rule,
-	validateRule,
-	type WeekdayCode,
-} from "./rule";
+import { type Frequency, type Rule, validateRule } from "./rule";
 
-const WEEKDAY_CODES: readonly WeekdayCode[] = [
-	"MO",
-	"TU",
-	"WE",
-	"TH",
-	"FR",
-	"SA",
-	"SU",
-];
+import {
+	type WeekdayCode,
+	type ParsedWeekday,
+	parseWeekday,
+	WEEKDAYS,
+} from "./weekdays";
+
 const UNITS = {
 	daily: "day",
 	weekly: "week",
@@ -178,8 +171,7 @@ export function describeRule(
 	// supply a second month, and 01MO and 1MO are the same Monday.
 	const byWeekday = new Map<string, { day: WeekdayCode; nth: number }>();
 	for (const spec of rule.byWeekday ?? []) {
-		const day = spec.slice(-2) as WeekdayCode;
-		const nth = Number(spec.slice(0, -2));
+		const { code: day, n: nth } = parseWeekday(spec) as ParsedWeekday;
 		byWeekday.set(`${nth}${day}`, { day, nth });
 	}
 	const weekdays = [...byWeekday.values()];
@@ -301,7 +293,7 @@ export function describeRule(
 			everyMonth: wholeYear,
 		};
 	} else if (start && freq === "weekly") {
-		const day = WEEKDAY_CODES[
+		const day = WEEKDAYS[
 			dayOfWeek(toEpochDay(start.year, start.month, start.day)) - 1
 		] as WeekdayCode;
 		days = {

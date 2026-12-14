@@ -1,12 +1,10 @@
 // Each seed is repeatable. Retain Tear's raw report, including the 64-bit
 // seed and replay token, plus action-only fixtures independent of the generator.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { resolveTearBinaryPath } from "@anomaly/tear";
-import { models } from "./models.ts";
+import { models, runModels } from "./models.ts";
 
 const { values } = parseArgs({
 	options: {
@@ -40,7 +38,7 @@ type Result = {
 function extract(results: Result[]) {
 	for (const item of results) {
 		assert.ok(models.has(item.testId), "Unknown Tear model");
-		assert.equal(models.get(item.testId), item.target);
+		assert.equal(models.get(item.testId)?.target, item.target);
 		for (const [index, failure] of item.failures.entries()) {
 			const actions = failure.steps.map((s) => s.step);
 			const file = resolve(
@@ -66,24 +64,16 @@ function extract(results: Result[]) {
 function run() {
 	if (values.extract) return 0;
 	rmSync(report, { force: true });
-	const result = spawnSync(
-		resolveTearBinaryPath(),
-		[
-			"test",
-			...models.values(),
-			"--runs",
-			String(runs),
-			"--max-steps",
-			String(steps),
-			"--seed",
-			String(seed),
-			"--out",
-			report,
-		],
-		{ stdio: "inherit" },
-	);
-	if (result.error) throw result.error;
-	return result.status;
+	return runModels([
+		"--runs",
+		String(runs),
+		"--max-steps",
+		String(steps),
+		"--seed",
+		String(seed),
+		"--out",
+		report,
+	]);
 }
 const status = run();
 const data = JSON.parse(readFileSync(report, "utf8")) as

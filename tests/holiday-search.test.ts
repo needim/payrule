@@ -1,97 +1,179 @@
-/// <reference types="node" />
 import { describe, expect, it } from "vite-plus/test";
 import {
-	type CalendarSpec,
 	createEngine,
-	describeRule,
+	type CalendarSpec,
 	type HolidayRule,
-	localDateAdapter,
 	PayruleError,
-	type Series,
-	trLocale,
+	type Rule,
 } from "../src";
+
 import { dayOfWeek } from "../src/calendar";
 import { easterSunday } from "../src/holidays";
 
-const engine = createEngine();
-type Bill = { amount?: number | bigint | object; flag?: unknown };
+const annual: Rule = {
+	freq: "yearly",
+	byMonth: [1],
+	byMonthDay: [1],
+	byDayType: "businessDay",
+};
+const make = (spec: CalendarSpec<string>) =>
+	createEngine({ calendars: { default: spec } });
+const following = (engine: ReturnType<typeof make>, start: string) =>
+	engine.compile({ start, payment: { roll: "following" } }).occurrence(start)
+		?.dueDate;
 
-describe("rescheduleFrom", () => {
-	it("moves the series' own end past the installments a later rule keeps", () => {
-		const before: Series = {
-			start: "2026-01-01",
-			rule: { freq: "weekly" },
-			until: "2026-01-15",
-			changes: [
-				{ from: "2026-01-08", rule: { freq: "weekly", until: "2026-01-15" } },
-			],
-		};
-		const after = engine.rescheduleFrom(before, "2026-01-01", {
-			freq: "monthly",
-			byMonthDay: [25],
-		});
-		expect(
-			engine
-				.compile(after)
-				.between("2026-01-01", "2026-12-31")
-				.map((o) => o.date),
-		).toEqual(["2026-01-25", "2026-01-29", "2026-02-05"]);
+describe("calendar queries after quiet centuries", () => {
+	const engine = make({
+		weekendDays: [],
+		holidayRules: [{ month: 1, day: 1, fromYear: 2027, toYear: 2500 }],
 	});
-
-	it("checks the new rule before using it", () => {
-		const started = performance.now();
-		expect(() =>
-			engine.rescheduleFrom({ start: "2026-01-01" }, "2026-01-01", {
-				freq: "daily",
-				count: 1e12,
-			}),
-		).toThrow("Invalid rule: count must be a positive integer");
-		expect(performance.now() - started).toBeLessThan(1000);
+	it("counts only the two payments on either side of the holiday horizon", () => {
+		const s = engine.compile({
+			start: "2026-01-01",
+			rule: { ...annual, count: 2 },
+		});
+		expect(s.size()).toBe(2);
+		expect([...s.originals()]).toEqual(["2026-01-01", "2501-01-01"]);
+	});
+	it("keeps walking past the horizon after the first match", () => {
+		const s = engine.compile({ start: "2026-01-01", rule: annual });
+		expect(s.nextOriginal("2026-01-01")).toBe("2501-01-01");
+		const walk = s.originals();
+		expect([walk.next().value, walk.next().value]).toEqual([
+			"2026-01-01",
+			"2501-01-01",
+		]);
+	});
+	it("finds May Day after more than a Gregorian cycle of Easter holidays", () => {
+		const e = make({
+			weekendDays: [],
+			holidayRules: Array.from({ length: 34 }, (_, i) => ({ easter: i + 6 })),
+		});
+		const rule = { ...annual, byMonth: [5] };
+		const series = { start: "1819-01-01", rule };
+		expect(e.compile(series).nextOriginal(series.start)).toBe("2285-05-01");
+		expect(e.compile({ ...series, rule: { ...rule, count: 1 } }).size()).toBe(
+			1,
+		);
 	});
 });
 
-describe("deferOccurrence carries the payment", () => {
-	const plan: Series<string, Bill> = {
+describe("observed holidays", () => {
+	it.each([null, "2019-01-01", "2021-01-01"])(
+		"assigns substitutes across overlapping Easter rule years after querying %s",
+		(warm) => {
+			const e = make({
+				holidayRules: [
+					{ easter: 356, fromYear: 2019, toYear: 2019, observed: "next" },
+					{ easter: -357, fromYear: 2021, toYear: 2021, observed: "next" },
+				],
+			});
+			if (warm) following(e, warm);
+			expect(following(e, "2020-04-13")).toBe("2020-04-15");
+		},
+	);
+	it("only asks the provider for the year and its neighbours without substitute rules", () => {
+		const asked: number[] = [];
+		const e = make({
+			holidays: (y) => {
+				asked.push(y);
+				return [];
+			},
+		});
+		expect(following(e, "2026-06-11")).toBe("2026-06-11");
+		expect(asked).toEqual([2025, 2026, 2027]);
+	});
+	it("marks a business-day selection provisional when a substitute can move into coverage", () => {
+		const e = make({
+			holidayRules: [{ month: 1, day: 3, observed: "next" }],
+			covers: { from: "2026-01-06", to: "2026-12-31" },
+		});
+		expect(
+			e
+				.compile({
+					start: "2026-01-06",
+					rule: { freq: "daily", byDayType: "businessDay" },
+				})
+				.provisional("2026-01-06"),
+		).toBe(true);
+	});
+	it("includes the next month's spilled day when a position picks a date in this month", () => {
+		const rule: Rule = {
+			freq: "monthly",
+			byMonthDay: [1, 31],
+			skip: "forward",
+			byDayType: "businessDay",
+			bySetPos: [-2],
+		};
+		const e = make({ covers: { from: "2025-01-01", to: "2026-04-30" } });
+		const s = e.compile({ start: "2026-04-01", rule });
+		expect(s.isOriginal("2026-04-01")).toBe(true);
+		expect(s.provisional("2026-04-01")).toBe(true);
+		expect(
+			make({ holidays: ["2026-05-01"] })
+				.compile({ start: "2026-04-01", rule })
+				.isOriginal("2026-04-01"),
+		).toBe(false);
+	});
+});
+
+it("requires a finite end when a provider cannot prove an endless empty search finished", () => {
+	const e = make({ weekendDays: [], holidays: (year) => [`${year}-01-01`] });
+	expect(() =>
+		e.compile({ start: "2026-01-01", rule: { ...annual, count: 1 } }),
+	).toThrow(/until/);
+	expect(
+		e
+			.compile({
+				start: "2026-01-01",
+				until: "3030-01-01",
+				rule: { ...annual, count: 1 },
+			})
+			.size(),
+	).toBe(0);
+});
+
+it("reports an unresolved backlog instead of making the allocation depend on the query year", () => {
+	const rules = Array.from({ length: 370 }, () => ({
+		month: 1,
+		day: 1,
+		observed: "next" as const,
+	}));
+	const e = make({ weekendDays: [2, 3, 4, 5, 6, 7], holidayRules: rules });
+	expect(() => following(e, "2025-06-02")).toThrow(/resolve substitute/);
+});
+
+it("reserves nearest weekdays before assigning a next-day substitute", () => {
+	const e = make({
+		holidayRules: [
+			{ month: 1, day: 3, observed: "next" },
+			{ month: 1, day: 4, observed: "nearest" },
+		],
+	});
+	expect(following(e, "2026-01-05")).toBe("2026-01-07");
+});
+
+it("includes earlier business-day selections in a counted payment's coverage", () => {
+	const e = make({
+		weekendDays: [],
+		covers: { from: "2026-01-02", to: "2026-12-31" },
+	});
+	const s = e.compile({
 		start: "2026-01-01",
-		rule: { freq: "monthly", count: 2 },
-		changes: [{ from: "2026-01-01", patch: { amount: 100 } }],
-		exceptions: [{ date: "2026-01-01", patch: { amount: 150, flag: "x" } }],
-	};
-	const amounts = (series: Series<string, Bill>) =>
-		engine
-			.compile(series)
-			.between("2026-01-01", "2026-12-31")
-			.map((o) => [o.date, o.patch?.amount, o.patch?.flag]);
-
-	it("gives the added payment the deferred one's data", () => {
-		expect(amounts(engine.deferOccurrence(plan, "2026-01-01"))).toEqual([
-			["2026-02-01", 100, undefined],
-			["2026-03-01", 150, "x"],
-		]);
+		rule: { freq: "daily", byDayType: "businessDay", count: 3 },
+		changes: [{ from: "2026-01-02", shift: 1 }],
 	});
+	expect(s.provisional("2026-01-03")).toBe(true);
+});
 
-	it("carries only the fields asked for", () => {
-		expect(
-			amounts(
-				engine.deferOccurrence(plan, "2026-01-01", { carry: ["amount"] }),
-			),
-		).toEqual([
-			["2026-02-01", 100, undefined],
-			["2026-03-01", 150, undefined],
-		]);
-		expect(
-			amounts(engine.deferOccurrence(plan, "2026-01-01", { carry: [] })),
-		).toEqual([
-			["2026-02-01", 100, undefined],
-			["2026-03-01", 100, undefined],
-		]);
-		// Nothing of its own: nothing to carry.
-		const plain = engine.deferOccurrence(
-			{ start: "2026-01-01", rule: { freq: "monthly", count: 2 } },
-			"2026-02-01",
-		);
-		expect(plain.exceptions).toEqual([{ date: "2026-02-01", cancelled: true }]);
+it("keeps early coverage provisional until outstanding substitutes clear the weekend and known closures", () => {
+	const e = make({
+		holidayRules: [{ month: 1, day: 3, observed: "next" }],
+		holidays: ["2026-01-12"],
+		covers: { from: "2026-01-10", to: "2026-02-01" },
 	});
+	const s = e.compile({ start: "2026-01-13", payment: { roll: "following" } });
+	expect(s.provisional("2026-01-13")).toBe(true);
 });
 
 describe("holidays", () => {
@@ -274,90 +356,5 @@ describe("provisional", () => {
 			},
 		}).compile({ start: "2026-01-02", payment: { roll: "following" } });
 		expect(edge.provisional("2026-01-02")).toBe(true);
-	});
-});
-
-describe("upcoming", () => {
-	it("takes one from thousands of series without spreading them", () => {
-		const items = Array.from({ length: 2200 }, (_, k) => ({
-			key: k,
-			series: { start: "2026-01-01", rule: { freq: "daily" as const } },
-		}));
-		expect(engine.upcoming(items, "2026-01-01", 1)).toHaveLength(1);
-		const daily = engine.compile({
-			start: "2026-01-01",
-			rule: { freq: "daily" },
-		});
-		expect(daily.upcoming("2026-01-01", 150_000)).toHaveLength(150_000);
-	});
-
-	it("never makes a date for a window's end", () => {
-		const previous = process.env.TZ;
-		try {
-			process.env.TZ = "Pacific/Apia";
-			const local = createEngine({ adapter: localDateAdapter });
-			const start = new Date(2011, 9, 28);
-			const next = local.upcoming([{ key: "a", series: { start } }], start, 1);
-			expect(next.map((o) => o.date.getTime())).toEqual([start.getTime()]);
-		} finally {
-			if (previous === undefined) delete process.env.TZ;
-			else process.env.TZ = previous;
-		}
-	});
-});
-
-describe("patch values compare by type", () => {
-	const changes = (a: unknown, b: unknown) => {
-		const before: Series<string, Bill> = {
-			start: "2026-01-01",
-			exceptions: [{ date: "2026-01-01", patch: { flag: a } }],
-		};
-		const after: Series<string, Bill> = {
-			start: "2026-01-01",
-			exceptions: [{ date: "2026-01-01", patch: { flag: b } }],
-		};
-		return engine.diff(before, after, "2026-01-01", "2026-01-01").changed
-			.length;
-	};
-
-	it("tells values of different types apart, and equal ones together", () => {
-		expect(changes(100n, { bigint: "100" })).toBe(1);
-		expect(changes(100n, 100)).toBe(1);
-		expect(changes(100, "100")).toBe(1);
-		expect(changes(0, -0)).toBe(1);
-		expect(changes(true, "true")).toBe(1);
-		expect(changes(new Date(0), new Date(1))).toBe(1);
-		expect(changes(new Date(5), new Date(5))).toBe(0);
-		expect(changes(Number.NaN, Number.NaN)).toBe(0);
-		expect(changes([1, { a: 1, b: undefined }], [1, { a: 1 }])).toBe(0);
-		expect(changes({ a: 1, b: 2 }, { b: 2, a: 1 })).toBe(0);
-		expect(changes(null, undefined)).toBe(1);
-	});
-});
-
-describe("describeRule", () => {
-	it("keeps a weekday's position among days of the month", () => {
-		const rule = {
-			freq: "monthly" as const,
-			byMonthDay: [1, 8, 15, 22, 29],
-			byWeekday: ["1MO" as const],
-		};
-		expect(describeRule(rule)).toBe(
-			"Monthly on the 1st, the 8th, the 15th, the 22nd and the 29th (or the month's last day) when it is the first Monday",
-		);
-		expect(describeRule(rule, { locale: trLocale })).toBe(
-			"Her ayın 1., 8., 15., 22. ve 29. günü (yoksa ayın son günü), ayın ilk pazartesi gününe denk gelirse",
-		);
-		const mixed = {
-			...rule,
-			byWeekday: ["1MO" as const, "FR" as const],
-			byDayType: "businessDay" as const,
-		};
-		expect(describeRule(mixed)).toBe(
-			"Monthly on the 1st, the 8th, the 15th, the 22nd and the 29th (or the month's last day) when it is the first Monday or a Friday and a business day",
-		);
-		expect(describeRule(mixed, { locale: trLocale })).toBe(
-			"Her ayın 1., 8., 15., 22. ve 29. günü (yoksa ayın son günü), ayın ilk pazartesi veya cuma gününe denk gelirse ve iş günüyse",
-		);
 	});
 });

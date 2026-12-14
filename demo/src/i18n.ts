@@ -2,9 +2,12 @@
 // (`describeRule` with `trLocale` or `enLocale`); the rest is this table.
 import { describeRule, enLocale, type Rule, trLocale } from "payrule";
 import { forIntl } from "./dates.ts";
-import type { Repeat, Roll, Status } from "./model.ts";
+import type { Status } from "./ledger.ts";
+import type { Kind, Repeat, Roll } from "./model.ts";
 
 export type Lang = "tr" | "en";
+
+export const sign = (kind: Kind) => (kind === "income" ? "+" : "−");
 
 const en = {
 	payments: "Payments",
@@ -422,7 +425,7 @@ const tr: Strings = {
 	sampleTitle: "Örnek veriler",
 };
 
-export const STRINGS: Record<Lang, Strings> = { en, tr };
+const STRINGS: Record<Lang, Strings> = { en, tr };
 
 export const REPEAT_LABELS: Record<Lang, Record<Repeat, string>> = {
 	en: {

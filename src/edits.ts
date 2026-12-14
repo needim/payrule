@@ -1,5 +1,11 @@
 import { PayruleError } from "./errors";
-import { type Change, type Exception, mergePatch } from "./series";
+import {
+	type Change,
+	type Exception,
+	CHANGE_FIELDS,
+	EXCEPTION_FIELDS,
+} from "./records";
+import { mergePatch, patchKeys } from "./patch";
 
 /**
  * An edit to one occurrence: an `Exception` without its date. A field left out stays as it
@@ -65,18 +71,9 @@ function fold<T extends { patch?: unknown }>(
 	return merge(current, Object.fromEntries(set), nullIsValue);
 }
 
-const EXCEPTION_FIELDS = ["moveTo", "dueDate", "patch"];
-const CHANGE_FIELDS = ["rule", "start", "shift", "payment", "patch"];
 /** Whether a record still says anything: columns of the app's own (an id) don't count. */
 const says = (record: object, fields: readonly string[]) =>
 	Object.keys(record).some((key) => fields.includes(key));
-
-/** The keys that mergePatch would actually write. */
-export function patchKeys(patch: unknown): string[] {
-	return Object.entries(patch ?? {})
-		.filter(([, value]) => value !== undefined)
-		.map(([key]) => key);
-}
 
 /** Takes the `unset` fields out of the patch, and the patch out when nothing is left in it. */
 function tidy<T extends { patch?: unknown }>(

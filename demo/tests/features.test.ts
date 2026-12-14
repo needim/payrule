@@ -1,29 +1,30 @@
-// The 0.9 features as the app uses them: series stored with their version, reminders, putting
-// a payment off to the end.
+import { addDays } from "../../tests/monthly.ts";
 import { SERIES_VERSION } from "payrule";
 import { describe, expect, test, vi } from "vite-plus/test";
+import { updateEntry, draftOf } from "../src/entry-form.ts";
+import {
+	daysUntil,
+	installment,
+	nextDue,
+	remindersDue,
+	rowOf,
+} from "../src/ledger.ts";
+import {
+	createEntry,
+	type Draft,
+	type Entry,
+	makeEngine,
+	scheduleOf,
+} from "../src/model.ts";
 import {
 	cancelOccurrence,
 	canDefer,
-	changeAmount,
-	createEntry,
-	daysUntil,
 	deferPayment,
 	deferredTo,
-	type Draft,
-	type Entry,
-	installment,
-	makeEngine,
-	markPaid,
-	nextDue,
 	previewDefer,
-	remindersDue,
-	rowOf,
-	updateEntry,
-	draftOf,
 	restoreOccurrence,
-	scheduleOf,
-} from "../src/model.ts";
+} from "../src/occurrences.ts";
+import { changeAmount, markPaid } from "../src/prices.ts";
 import {
 	DEFAULT_REMINDER,
 	initialState,
@@ -78,9 +79,12 @@ describe("stored version", () => {
 			const stored = JSON.stringify({ entries: [damaged], lang: "en" });
 			expect(readLedger(stored, "en"), String(version)).toBe("unreadable");
 		}
-		const two = { ...internet, series: { ...internet.series, version: 2 } };
+		const future = {
+			...internet,
+			series: { ...internet.series, version: SERIES_VERSION + 1 },
+		};
 		expect(
-			readLedger(JSON.stringify({ entries: [two], lang: "en" }), "en"),
+			readLedger(JSON.stringify({ entries: [future], lang: "en" }), "en"),
 		).toBe("newer");
 	});
 
@@ -121,7 +125,10 @@ describe("stored version", () => {
 	});
 
 	test("a newer stored shape opens the sample and is not written over", () => {
-		const newer = { ...internet, series: { ...internet.series, version: 99 } };
+		const newer = {
+			...internet,
+			series: { ...internet.series, version: SERIES_VERSION + 99 },
+		};
 		const stored = JSON.stringify({ entries: [newer], lang: "en" });
 		expect(readLedger(stored, "en")).toBe("newer");
 		const state = initialState(stored, today, "en");
@@ -242,14 +249,10 @@ describe("reminders", () => {
 				plan: { repeat: "weekly", roll: "none", count: null },
 			}),
 		);
-		const compiled = engine.compile(weekly.series);
-		let date: string | null = "2026-12-14";
-		for (let i = 0; i < 600 && date; i++) {
-			weekly = markPaid(engine, weekly, date, true);
-			date = compiled.nextOriginal(date);
-		}
+		for (let week = 0; week < 600; week++)
+			weekly = markPaid(engine, weekly, addDays("2026-12-14", 7 * week), true);
 		expect(nextDue(engine, [weekly], today)?.occurrence.originalDate).toBe(
-			date,
+			"2038-06-14",
 		);
 	});
 

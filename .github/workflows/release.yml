@@ -58,6 +58,11 @@ jobs:
           printf '%s\n' "$NOTES" > "$RUNNER_TEMP/notes.md"
           node scripts/release/facts.ts --out "$RUNNER_TEMP/facts.json"
           node scripts/release/check.ts --facts "$RUNNER_TEMP/facts.json" --version "$VERSION" --notes "$RUNNER_TEMP/notes.md"
+          # Ignore hyphens inside SemVer build metadata when choosing the channel.
+          case "${VERSION%%+*}" in
+            *-*) echo "NPM_TAG=next" >> "$GITHUB_ENV" ;;
+            *) echo "NPM_TAG=latest" >> "$GITHUB_ENV" ;;
+          esac
           {
             echo "## payrule $VERSION"
             echo
@@ -68,19 +73,12 @@ jobs:
         if: ${{ !inputs.dry-run }}
         run: |
           npm pkg set version="$VERSION"
-          # A prerelease goes to "next", so `npm i payrule` never picks it up.
-          case "${VERSION%%+*}" in
-            *-*) TAG=next ;;
-            *) TAG=latest ;;
-          esac
-          pnpm publish --provenance --no-git-checks --tag "$TAG"
+          pnpm publish --provenance --no-git-checks --tag "$NPM_TAG"
 
       - name: Tag and GitHub Release
         if: ${{ !inputs.dry-run }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          PRERELEASE=""
-          case "${VERSION%%+*}" in *-*) PRERELEASE="--prerelease" ;; esac
           gh release create "v$VERSION" --target "$GITHUB_SHA" --title "v$VERSION" \
-            --notes-file "$RUNNER_TEMP/notes.md" $PRERELEASE
+            --notes-file "$RUNNER_TEMP/notes.md" --prerelease=${{ env.NPM_TAG == 'next' }}

@@ -292,7 +292,7 @@ describe("positions from the end", () => {
 	});
 });
 
-describe("found in review", () => {
+describe("daily filters, positions and forward skips", () => {
 	it("daily rules push a missing month day forward, like monthly ones", () => {
 		const rule: Rule = { freq: "daily", byMonthDay: [31], skip: "forward" };
 		expect(dates("2024-04-01", rule, "2024-06-30")).toEqual(
@@ -399,7 +399,7 @@ describe("found in review", () => {
 	});
 });
 
-describe("found in a second review", () => {
+describe("the first period and invalid fields", () => {
 	const forward: Rule = { freq: "monthly", byMonthDay: [31], skip: "forward" };
 
 	it("a month before the series doesn't push its missing day into it", () => {

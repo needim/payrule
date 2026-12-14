@@ -1,0 +1,403 @@
+import type { Engine } from "./api";
+import type { EpochDay } from "./calendar";
+import {
+	type ChangeEdit,
+	mergeChange,
+	mergeException,
+	remainingDatedChange,
+} from "./edits";
+import { PayruleError } from "./errors";
+import { checkChanges, checkInstallments, requireCount } from "./invariants";
+import { patchKeys, sameValue } from "./patch";
+import {
+	type Change,
+	type Exception,
+	type Series,
+	changeOrder,
+} from "./records";
+import { placeSchedule, type ScheduleContext } from "./reschedule";
+import { type Rule, validateRule } from "./rule";
+import { DAYS, type CompiledSeries } from "./series";
+
+interface EditContext<D> extends ScheduleContext<D> {
+	iso: (date: D) => string;
+}
+
+type Edits<D> = Pick<
+	Engine<D>,
+	| "editOccurrence"
+	| "editFollowing"
+	| "deferOccurrence"
+	| "endBefore"
+	| "moveException"
+	| "compact"
+	| "rescheduleFrom"
+>;
+
+export function planEdits<D>(context: EditContext<D>): Edits<D> {
+	const { compile, toDay, dateOf, copy, iso } = context;
+	const edits: Edits<D> = {
+		deferOccurrence<P>(
+			series: Series<D, P>,
+			originalDate: D,
+			deferOptions?: {
+				defaults?: Partial<P>;
+				carry?: readonly (keyof P & string)[] | null;
+			},
+		) {
+			const compiled = compile(series);
+			requireOriginal(compiled, originalDate);
+			const deferred = compiled.occurrence(originalDate);
+			if (deferred?.cancelled)
+				throw new PayruleError(`${iso(originalDate)} is already cancelled`);
+			const tail = compiled[DAYS].tail();
+			if (tail?.last == null)
+				throw new PayruleError(
+					"The series has no end to defer to; cancel the occurrence instead",
+				);
+			const { size, last: lastDay } = tail;
+			const last = dateOf(lastDay);
+			// The rule in effect on the last date: set by the latest change up to it (of several
+			// on one day, the last stored, as compile reads them), or the series' own.
+			const changes = [...(series.changes ?? [])];
+			let at = -1;
+			let atDay = Number.NEGATIVE_INFINITY;
+			changes.forEach((change, k) => {
+				const from = toDay(change.from, "from");
+				if (change.rule !== undefined && from <= lastDay && from >= atDay) {
+					at = k;
+					atDay = from;
+				}
+			});
+			const rule =
+				at < 0
+					? (series.rule ?? null)
+					: ((changes[at] as Change<D, unknown>).rule as Rule<D> | null);
+			// Without its ends, to find the date after the last.
+			const withRule = (next: Rule<D> | null) =>
+				at < 0
+					? { ...series, rule: next }
+					: {
+							...series,
+							changes: changes.map((change, k) =>
+								k === at ? { ...change, rule: next } : change,
+							),
+						};
+			const open = compile({
+				...withRule(rule && { ...rule, count: null, until: null }),
+				until: null,
+			});
+			const next = open.nextOriginal(last);
+			if (next === null)
+				throw new PayruleError(
+					`The rule gives no date after ${iso(last)} to defer to`,
+				);
+			const nextDay = toDay(next, "date");
+			// An edit stored for that date would land on the added payment.
+			const { same, others } = split(series.exceptions, (e) => e.date, nextDay);
+			if (mergeException(next, same, {}))
+				throw new PayruleError(
+					`${iso(next)} already has an exception stored, which the deferred payment would take; carry it over or drop it first`,
+				);
+			const extended: Rule<D> | null =
+				rule?.count != null
+					? { ...rule, count: rule.count + 1 }
+					: rule?.until != null && toDay(rule.until, "until") < nextDay
+						? { ...rule, until: copy(next) }
+						: rule;
+			const lengthened = {
+				...withRule(extended),
+				...(same.length && { exceptions: others }),
+				...(series.until != null && toDay(series.until, "until") < nextDay
+					? { until: copy(next) }
+					: {}),
+			};
+			// The payment's data goes with it, where the new date would have other data.
+			const data: Record<string, unknown> = {
+				...deferOptions?.defaults,
+				...deferred?.patch,
+			};
+			const extendedPlan = compile(lengthened);
+			requireCount("deferOccurrence", size + 1, extendedPlan.size());
+			const there: Record<string, unknown> = {
+				...deferOptions?.defaults,
+				...extendedPlan.occurrence(next)?.patch,
+			};
+			const keys = deferOptions?.carry ?? Object.keys({ ...data, ...there });
+			const carried = Object.fromEntries(
+				keys.flatMap((key) => {
+					const value = Object.hasOwn(data, key) ? data[key] : undefined;
+					if (
+						sameValue(value, Object.hasOwn(there, key) ? there[key] : undefined)
+					)
+						return [];
+					if (value === undefined)
+						throw new PayruleError(
+							`Pass defaults for ${key} to carry the entry's value to the deferred date`,
+						);
+					return [[key, value]];
+				}),
+			);
+			const moved = Object.keys(carried).length
+				? edits.editOccurrence(lengthened, next, { patch: carried as P })
+				: lengthened;
+			return edits.editOccurrence(moved, originalDate, { cancelled: true });
+		},
+
+		compact<P>(
+			series: Series<D, P>,
+			compactOptions?: { dropOrphansBefore?: D | null },
+		) {
+			const compiled = compile(series);
+			const before =
+				compactOptions?.dropOrphansBefore != null
+					? toDay(compactOptions.dropOrphansBefore, "dropOrphansBefore")
+					: Number.NEGATIVE_INFINITY;
+			const exceptions: Exception<D, P>[] = [];
+			for (const [day, records] of groupByDay(
+				series.exceptions,
+				(e) => e.date,
+			)) {
+				const date = (records[0] as Exception<D, P>).date;
+				if (day < before && !compiled.isOriginal(date)) continue;
+				const next = mergeException(copy(date), records, {});
+				if (next) exceptions.push(next);
+			}
+			// A value a change repeats stays: it holds that value if an earlier change is edited.
+			const changes = foldedChanges(series.changes);
+			checkChanges(changes, toDay);
+			const result = { ...series };
+			delete result.changes;
+			delete result.exceptions;
+			if (changes.length) result.changes = changes;
+			if (exceptions.length) result.exceptions = exceptions;
+			return result;
+		},
+
+		editOccurrence(series, originalDate, edit, editOptions) {
+			const day = toDay(originalDate, "originalDate");
+			if (!editOptions?.allowOrphan)
+				requireOriginal(compile(series), originalDate);
+			const { same, others } = split(series.exceptions, (e) => e.date, day);
+			// Every record stored for that date, in order, then the edit: as compile reads them.
+			const next = mergeException(copy(originalDate), same, edit);
+			if (next) others.push(next);
+			return { ...series, exceptions: byDay(others, (e) => e.date) };
+		},
+
+		editFollowing(series, from, change) {
+			// A change can start on any day, but not on the day an occurrence was moved or
+			// shifted to: that is an occurrence's `date` passed for its `originalDate`.
+			const compiled = compile(series);
+			if (
+				!compiled.isOriginal(from) &&
+				compiled.between(from, from, { includeCancelled: true }).length > 0
+			)
+				requireOriginal(compiled, from);
+			return writeChange(series, from, change);
+		},
+
+		endBefore(series, originalDate) {
+			const day = toDay(originalDate, "originalDate");
+			// Against the series without its end, so ending an ended series again still works.
+			const open = compile({ ...series, until: null });
+			requireOriginal(open, originalDate);
+			const before = open.previousOriginal(originalDate);
+			// Nothing before it: the series ends before it starts.
+			const until = before ?? dateOf(day - 1);
+			const current = series.until;
+			if (current != null && toDay(current, "until") < toDay(until, "until"))
+				return { ...series };
+			return { ...series, until };
+		},
+
+		moveException(series, date, toOriginalDate, moveOptions) {
+			requireOriginal(compile(series), toOriginalDate);
+			const day = toDay(date, "date");
+			const to = toDay(toOriginalDate, "toOriginalDate");
+			const { same, others } = split(series.exceptions, (e) => e.date, day);
+			if (same.length === 0)
+				throw new PayruleError(`No exception is stored for ${iso(date)}`);
+			const { same: there, others: rest } = split(others, (e) => e.date, to);
+			// A row that compact would drop cannot occupy a target or override a field.
+			const target = mergeException(toOriginalDate, there, {});
+			if (target && moveOptions?.onCollision !== "merge")
+				throw new PayruleError(
+					`${iso(toOriginalDate)} already has an exception; pass onCollision: "merge" to merge them`,
+				);
+			// The carried records first, so the occurrence's own fields win.
+			const next = mergeException(
+				copy(toOriginalDate),
+				target ? [...same, target] : same,
+				{},
+			);
+			if (next) rest.push(next);
+			return { ...series, exceptions: byDay(rest, (e) => e.date) };
+		},
+
+		rescheduleFrom(series, originalDate, rule, edit) {
+			const day = toDay(originalDate, "originalDate");
+			const compiled = compile(series);
+			requireOriginal(compiled, originalDate);
+			// Checked before it is used: a count of a trillion would be walked.
+			const problems = validateRule(rule);
+			if (problems.length)
+				throw new PayruleError(`Invalid rule: ${problems.join("; ")}`);
+
+			const changes = groupByDay(series.changes, (c) => c.from).flatMap(
+				([at, records]) =>
+					records.length === 1 ? records : changesOn(at, records),
+			);
+
+			const {
+				from,
+				rule: next,
+				series: ended,
+				pushed,
+				retained,
+			} = placeSchedule(
+				context,
+				series,
+				compiled,
+				changes,
+				day,
+				originalDate,
+				rule,
+			);
+			const fromDay = toDay(from, "from");
+			const stepped = changes.flatMap((change) => {
+				const at = toDay(change.from, "from");
+				const replacement = pushed.get(change);
+				if (replacement) return replacement;
+				if (at <= fromDay || at > day) return change;
+				if (change.rule === undefined)
+					return (
+						remainingDatedChange(change, at === day ? edit : undefined) ?? []
+					);
+				return { ...change, from: copy(from) };
+			});
+			// A pause or an empty phase and its successor may be pushed to the
+			// same day. Fold the schedules in order, keeping independent terms apart.
+			const normalized = pushed.size ? foldedChanges(stepped) : stepped;
+			const saved = writeChange({ ...ended, changes: normalized }, from, {
+				...edit,
+				rule: next,
+				...(from === originalDate ? {} : { start: copy(originalDate) }),
+			});
+			if (retained.size)
+				checkInstallments(retained, compile(saved)[DAYS].phaseCounts());
+			return saved;
+		},
+	};
+
+	return edits;
+	function foldedChanges<P>(rows: readonly Change<D, P>[] | undefined | null) {
+		return groupByDay(rows, (c) => c.from).flatMap(([at, records]) =>
+			changesOn(at, records),
+		);
+	}
+	/** The two records a day can hold, in the order compile applies them. */
+	function changesOn<P>(
+		day: EpochDay,
+		records: Change<D, P>[],
+		edit?: ChangeEdit<D, P>,
+	): Change<D, P>[] {
+		const schedule: Change<D, P>[] = [];
+		const dated: Change<D, P>[] = [];
+		for (const row of records)
+			(row.rule === undefined ? dated : schedule).push(row);
+		const replacement = edit?.rule !== undefined;
+		let terms: ChangeEdit<D, P> = replacement ? edit : {};
+		// Removing a dated override reveals the value underneath it. Only
+		// remove a schedule field when the dated row does not supply it.
+		if (
+			!replacement &&
+			schedule.length &&
+			(edit?.patch === null || edit?.unset?.length)
+		) {
+			const keys = new Set(dated.flatMap((row) => patchKeys(row.patch)));
+			if (edit.patch === null && !keys.size) terms = { patch: null };
+			else if (edit.unset)
+				terms = { unset: edit.unset.filter((key) => !keys.has(key)) };
+		}
+		const plan =
+			schedule.length || replacement
+				? mergeChange(dateOf(day), schedule, terms)
+				: null;
+		const row =
+			dated.length || (edit && !replacement)
+				? mergeChange(dateOf(day), dated, replacement ? {} : (edit ?? {}))
+				: null;
+		return [
+			plan,
+			row && replacement ? remainingDatedChange(row, edit) : row,
+		].filter((c) => c !== null);
+	}
+
+	/** A copy of `series` with a change merged into what is stored for its date and kind. */
+	function writeChange<P>(
+		series: Series<D, P>,
+		from: D,
+		change: ChangeEdit<D, P>,
+	): Series<D, P> {
+		const day = toDay(from, "from");
+		if (day < toDay(series.start, "start"))
+			throw new PayruleError("from is before the series start");
+		const { same, others } = split(series.changes, (c) => c.from, day);
+		others.push(...changesOn(day, same, change));
+		return {
+			...series,
+			changes: others.sort(
+				(a, b) =>
+					toDay(a.from, "from") - toDay(b.from, "from") || changeOrder(a, b),
+			),
+		};
+	}
+
+	/** Records grouped by the day of their date, in date order, each group in stored order. */
+	function groupByDay<T>(
+		items: readonly T[] | null | undefined,
+		date: (item: T) => D,
+	): [EpochDay, T[]][] {
+		const groups = new Map<EpochDay, T[]>();
+		for (const item of items ?? []) {
+			const day = toDay(date(item), "date");
+			const group = groups.get(day);
+			if (group) group.push(item);
+			else groups.set(day, [item]);
+		}
+		return [...groups].sort(([a], [b]) => a - b);
+	}
+
+	/** The records of one day, and the rest. */
+	function split<T>(
+		items: readonly T[] | null | undefined,
+		date: (item: T) => D,
+		day: EpochDay,
+	): { same: T[]; others: T[] } {
+		const same: T[] = [];
+		const others: T[] = [];
+		for (const item of items ?? [])
+			(toDay(date(item), "date") === day ? same : others).push(item);
+		return { same, others };
+	}
+
+	/** Throws unless the rule gives `date`, naming the occurrence shown on it if there is one. */
+	function requireOriginal<P>(compiled: CompiledSeries<D, P>, date: D): void {
+		if (compiled.isOriginal(date)) return;
+		const shown = compiled.between(date, date, { includeCancelled: true })[0];
+		const original = iso(date);
+		throw new PayruleError(
+			shown
+				? `${original} is not an original date: it is where the occurrence of ${iso(shown.originalDate)} was moved or shifted to; pass its originalDate`
+				: `${original} is not an original date of the series`,
+		);
+	}
+
+	/** Sorted by date, the order they are stored and read in. */
+	function byDay<T>(items: T[], date: (item: T) => D): T[] {
+		return items.sort(
+			(a, b) => toDay(date(a), "date") - toDay(date(b), "date"),
+		);
+	}
+}

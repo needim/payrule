@@ -45,17 +45,14 @@ it("preserves the phone loan's paid and outstanding amounts when an edit splits 
 			...steps,
 			{
 				text: "defer the first paid installment",
-				tone: "edit",
 				op: { type: "defer", date: "2026-03-15" },
 			},
 			{
 				text: "restore the postponed installment",
-				tone: "edit",
 				op: { type: "restore", date: "2026-05-15" },
 			},
 			{
 				text: "move every payment by a day",
-				tone: "schedule",
 				op: {
 					type: "setSchedule",
 					start: "2026-03-16",
@@ -64,7 +61,6 @@ it("preserves the phone loan's paid and outstanding amounts when an edit splits 
 			},
 			{
 				text: "move only the replacement",
-				tone: "schedule",
 				op: {
 					type: "scheduleFrom",
 					date: "2026-09-15",

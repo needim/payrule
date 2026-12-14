@@ -15,17 +15,16 @@ import {
 	toEpochDay,
 } from "./calendar";
 
+import {
+	type ParsedWeekday,
+	parseWeekday,
+	nthWeekday,
+	WEEKDAY_CODES,
+	type WeekdayCode,
+	type WeekdaySpec,
+} from "./weekdays";
+
 export type Frequency = "daily" | "weekly" | "monthly" | "yearly";
-
-export type WeekdayCode = "MO" | "TU" | "WE" | "TH" | "FR" | "SA" | "SU";
-
-/**
- * A weekday, optionally with a position: `"FR"` (every Friday), `"1MO"` (first
- * Monday), `"-1FR"` (last Friday), `"-2SU"` (second to last Sunday). Positions
- * count within the month for monthly rules and for yearly rules with
- * `byMonth`, and within the year otherwise.
- */
-export type WeekdaySpec = WeekdayCode | `${"" | "-"}${number}${WeekdayCode}`;
 
 export interface Rule<D = string> {
 	freq: Frequency;
@@ -64,36 +63,6 @@ export interface Rule<D = string> {
 	count?: number | null;
 	/** Last original date the rule gives (inclusive); a shift or a move can put that occurrence later. */
 	until?: D | null;
-}
-
-const WEEKDAY_CODES: Record<WeekdayCode, number> = {
-	MO: 1,
-	TU: 2,
-	WE: 3,
-	TH: 4,
-	FR: 5,
-	SA: 6,
-	SU: 7,
-};
-
-const WEEKDAY_SPEC = /^([+-]?\d{1,2})?(MO|TU|WE|TH|FR|SA|SU)$/;
-
-interface ParsedWeekday {
-	/** ISO weekday 1–7. */
-	readonly weekday: number;
-	/** 0 for every such weekday, otherwise the position. */
-	readonly n: number;
-}
-
-export function parseWeekday(spec: string): ParsedWeekday | null {
-	const match = WEEKDAY_SPEC.exec(spec);
-	if (!match) return null;
-	// The pattern guarantees group 2 is one of the weekday codes.
-	const position = match[1];
-	const code = match[2] as WeekdayCode;
-	const n = position ? Number(position) : 0;
-	if (position && (n === 0 || Math.abs(n) > 53)) return null;
-	return { weekday: WEEKDAY_CODES[code], n };
 }
 
 const isInt = (v: unknown, min: number, max: number) =>
@@ -288,16 +257,12 @@ export function compileRule(
 		into: Set<EpochDay>,
 	) => {
 		for (const { weekday, n } of list) {
-			const firstMatch = first + ((weekday - dayOfWeek(first) + 7) % 7);
 			if (n === 0) {
+				const firstMatch = first + ((weekday - dayOfWeek(first) + 7) % 7);
 				for (let d = firstMatch; d <= last; d += 7) into.add(d);
-			} else if (n > 0) {
-				const d = firstMatch + (n - 1) * 7;
-				if (d <= last) into.add(d);
 			} else {
-				const lastMatch = last - ((dayOfWeek(last) - weekday + 7) % 7);
-				const d = lastMatch + (n + 1) * 7;
-				if (d >= first) into.add(d);
+				const day = nthWeekday(first, last, weekday, n);
+				if (day !== null) into.add(day);
 			}
 		}
 	};

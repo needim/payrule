@@ -4,7 +4,7 @@ import { choice, expect, g, generated, type Choice } from "@anomaly/tear/mbt";
 import { createEngine, type OccurrenceEdit, type Series } from "../src";
 import { model, type Model } from "./model";
 import { addDays, monthlyDate } from "./monthly";
-import { referenceDueDate } from "./corpus-reference";
+import { referenceDueDate } from "./reference-engine";
 
 const start = "2028-01-31";
 const payment = { grace: 1, roll: "following" } as const;

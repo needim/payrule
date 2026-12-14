@@ -1,40 +1,78 @@
 import { describe, expect, it } from "vite-plus/test";
-import { createEngine, formatRRule, type Series } from "../src";
+
+import { createEngine, type Rule, type Series } from "../src";
 
 const engine = createEngine();
 const start = "2026-01-01";
 
-describe("deferring an installment across an amount change", () => {
-	const plan: Series<string, { amount?: number }> = {
-		start,
-		rule: { freq: "monthly", count: 2 },
-		changes: [{ from: "2026-02-01", patch: { amount: 200 } }],
-	};
-	it.each([{}, { carry: ["amount"] as const }])(
-		"carries the entry's base amount with %o",
-		(options) => {
-			const result = engine.deferOccurrence(plan, start, {
-				...options,
-				defaults: { amount: 100 },
-			});
-			expect(
-				engine
-					.compile(result)
-					.between(start, "2026-03-31")
-					.map((o) => o.patch?.amount ?? 100),
-			).toEqual([200, 100]);
-		},
-	);
-	it("requires the missing base value only for fields that go with the payment", () => {
-		expect(() => engine.deferOccurrence(plan, start)).toThrow(
-			/defaults.*amount/,
-		);
-		expect(() =>
-			engine.deferOccurrence(plan, start, { carry: ["amount"] }),
-		).toThrow(/defaults.*amount/);
+describe("rescheduleFrom", () => {
+	it("moves the series' own end past the installments a later rule keeps", () => {
+		const before: Series = {
+			start: "2026-01-01",
+			rule: { freq: "weekly" },
+			until: "2026-01-15",
+			changes: [
+				{ from: "2026-01-08", rule: { freq: "weekly", until: "2026-01-15" } },
+			],
+		};
+		const after = engine.rescheduleFrom(before, "2026-01-01", {
+			freq: "monthly",
+			byMonthDay: [25],
+		});
 		expect(
-			engine.compile(engine.deferOccurrence(plan, start, { carry: [] })).size(),
-		).toBe(3);
+			engine
+				.compile(after)
+				.between("2026-01-01", "2026-12-31")
+				.map((o) => o.date),
+		).toEqual(["2026-01-25", "2026-01-29", "2026-02-05"]);
+	});
+
+	it("checks the new rule before using it", () => {
+		const strict = createEngine({
+			calendars: {
+				default: {
+					holidays: () => {
+						throw new Error(
+							"Called holiday provider before validating the rule",
+						);
+					},
+				},
+			},
+		});
+		expect(() =>
+			strict.rescheduleFrom({ start }, start, {
+				byDayType: "businessDay",
+				freq: "daily",
+				count: 1e12,
+			}),
+		).toThrow("Invalid rule: count must be a positive integer");
+	});
+});
+
+describe("rescheduling past a later rule", () => {
+	const ends: { name: string; rule: Rule }[] = [
+		{ name: "count", rule: { freq: "weekly", count: 2 } },
+		{ name: "until", rule: { freq: "weekly", until: "2026-01-15" } },
+	];
+
+	it.each(ends)("preserves both later installments with $name", ({ rule }) => {
+		const before: Series = {
+			start: "2026-01-01",
+			rule: { freq: "weekly", count: 3 },
+			changes: [{ from: "2026-01-08", rule }],
+		};
+		const dates = (series: Series) =>
+			engine
+				.compile(series)
+				.between("2026-01-01", "2026-03-31")
+				.map((o) => o.originalDate);
+
+		expect(dates(before)).toEqual(["2026-01-01", "2026-01-08", "2026-01-15"]);
+		const after = engine.rescheduleFrom(before, "2026-01-01", {
+			freq: "monthly",
+			byMonthDay: [25],
+		});
+		expect(dates(after)).toEqual(["2026-01-25", "2026-01-29", "2026-02-05"]);
 	});
 });
 
@@ -134,13 +172,5 @@ describe("the last installment after a reschedule", () => {
 				until: "2026-02-30",
 			}),
 		).toThrow(/until/);
-	});
-	it("rejects trailing garbage in an RRULE end date", () => {
-		expect(() =>
-			formatRRule({ freq: "daily", until: "2026-01-01oops" }),
-		).toThrow();
-		expect(() =>
-			formatRRule({ freq: "daily", until: "+010000-01-01" }),
-		).toThrow(/four-digit/);
 	});
 });

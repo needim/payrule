@@ -5,7 +5,6 @@ import {
 	ToastAction,
 	ToastRegion,
 	ToastTitle,
-	toast,
 } from "@ui-sdk/react/toast";
 import {
 	Braces,
@@ -15,69 +14,24 @@ import {
 	Settings,
 	TrendingUp,
 } from "lucide-react";
-import {
-	createContext,
-	useCallback,
-	useContext,
-	useEffect,
-	useMemo,
-	useReducer,
-	useRef,
-	useState,
-} from "react";
-import type { Engine } from "payrule";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Context, type AppContext } from "./context.ts";
 import { inMonth, monthOf } from "./dates.ts";
-import { type Formatters, formatters } from "./i18n.ts";
-import { type Entry, makeEngine, type Row } from "./model.ts";
-import { EntrySheet, OccurrenceSheet, SettingsSheet } from "./sheets.tsx";
-import {
-	type Action,
-	ledgerChanged,
-	ledgerOf,
-	load,
-	reduce,
-	save,
-	saveInTurn,
-	type SaveIssue,
-	type State,
-} from "./store.ts";
+import { makeEngine } from "./model.ts";
+import type { State } from "./store.ts";
+import { useLedger } from "./use-ledger.ts";
+import { EntrySheet } from "./entry-sheet.tsx";
+import { OccurrenceSheet } from "./occurrence-sheet.tsx";
+import { SettingsSheet } from "./settings-sheet.tsx";
 import { CalendarView, DataView, ForecastView, MonthView } from "./views.tsx";
-
-export interface AppContext {
-	engine: Engine<string>;
-	today: string;
-	f: Formatters;
-	state: State;
-	dispatch: (action: Action, message?: string) => void;
-	/** Stores an edited entry and offers to undo it. */
-	apply: (entry: Entry, message: string) => void;
-	selectedDay: string;
-	setSelectedDay: (day: string) => void;
-	newEntryDate: string;
-	month: string;
-	setMonth: (month: string) => void;
-	person: string;
-	setPerson: (person: string) => void;
-	openRow: (row: Row) => void;
-	openEntry: (entry: Entry | null) => void;
-}
-
-const Context = createContext<AppContext | null>(null);
-
-export function useApp(): AppContext {
-	const context = useContext(Context);
-	if (!context) throw new Error("useApp outside <App>");
-	return context;
-}
 
 const TABS = ["month", "calendar", "forecast", "data"] as const;
 type Tab = (typeof TABS)[number];
 
-/** The view the address names (`#calendar`), so a reload or a link opens the same one. */
 const tabFromHash = (): Tab =>
 	TABS.find((tab) => tab === window.location.hash.slice(1)) ?? "month";
 
-export function Logo({ size }: { size: number }) {
+function Logo({ size }: { size: number }) {
 	return (
 		<svg
 			width={size}
@@ -104,32 +58,13 @@ export function App({
 	/** A state to run on instead of the stored one, never saved (development's test data). */
 	fixed?: State;
 }) {
-	const [state, update] = useReducer(
-		reduce,
-		today,
-		(day) => fixed ?? load(day),
-	);
-	const source = useRef(state.source ?? null);
-	const message = useRef<string | undefined>(undefined);
-	const [issue, setIssue] = useState<SaveIssue | null>(null);
-	const [outdated, setOutdated] = useState(false);
-	const [attempt, retry] = useReducer((n: number) => n + 1, 0);
-	const dispatch = useCallback((action: Action, text?: string) => {
-		message.current = text;
-		update(action);
-	}, []);
+	const { state, dispatch, apply, f, outdated, issue, canReload, retry } =
+		useLedger(today, fixed);
 	useEffect(() => {
 		document.documentElement.lang = state.lang;
 	}, [state.lang]);
 
 	const engine = useMemo(() => makeEngine(state.holidays), [state.holidays]);
-	const f = useMemo(
-		() => formatters(state.lang, state.unreadable),
-		[state.lang, state.unreadable],
-	);
-	useEffect(() => {
-		if (state.calendarConflict === "undo") toast(f.t.calendarRestored);
-	}, [state.calendarConflict, f.t.calendarRestored]);
 
 	const [tab, setTab] = useState<Tab>(tabFromHash);
 	useEffect(() => {
@@ -137,19 +72,6 @@ export function App({
 		window.addEventListener("hashchange", select);
 		return () => window.removeEventListener("hashchange", select);
 	}, []);
-	useEffect(() => {
-		if (fixed || state.unreadable) return;
-		const check = () => setOutdated(ledgerChanged(source.current));
-		window.addEventListener("storage", check);
-		window.addEventListener("focus", check);
-		document.addEventListener("visibilitychange", check);
-		check();
-		return () => {
-			window.removeEventListener("storage", check);
-			window.removeEventListener("focus", check);
-			document.removeEventListener("visibilitychange", check);
-		};
-	}, [fixed, state.unreadable]);
 	const [month, setMonth] = useState(() => monthOf(today));
 	const [selection, setSelectedDay] = useState(today);
 	const selectedDay = inMonth(selection, month);
@@ -168,57 +90,12 @@ export function App({
 	const [editing, setEditing] = useState<string | null | undefined>(undefined);
 	const [settings, setSettings] = useState(false);
 	// How many times each sheet has been asked for: a sheet flicked away and asked for again
-	// before it has landed comes back up (`Sheet` in `ui.tsx`).
+	// before it has landed comes back up (`Sheet` in `sheet.tsx`).
 	const [asks, setAsks] = useState({ occurrence: 0, entry: 0, settings: 0 });
 	const ask = useCallback(
 		(sheet: keyof typeof asks) =>
 			setAsks((now) => ({ ...now, [sheet]: now[sheet] + 1 })),
 		[],
-	);
-
-	useEffect(() => {
-		let active = true;
-		const finish = (problem: SaveIssue | null) => {
-			if (!active) return;
-			setIssue(problem);
-			const text = message.current;
-			message.current = undefined;
-			if (!text) return;
-			toast(problem ? f.t.notSaved : text, {
-				id: "edit",
-				action: {
-					label: f.t.undo,
-					onAction: () => dispatch({ type: "undo" }),
-				},
-			});
-		};
-		if (fixed || state.unreadable) finish(null);
-		else
-			saveInTurn(
-				() => {
-					if (!active) return;
-					const result = save(state, source.current);
-					if (result.status === "saved") {
-						source.current = result.source;
-						setOutdated(false);
-					}
-					finish(
-						result.status === "stale" || result.status === "failed"
-							? result.status
-							: null,
-					);
-				},
-				() => finish("failed"),
-			);
-		return () => {
-			active = false;
-		};
-	}, [state, fixed, attempt, f, dispatch]);
-	const apply = useCallback(
-		(entry: Entry, text: string) => {
-			dispatch({ type: "put", entry }, text);
-		},
-		[dispatch],
 	);
 
 	const context = useMemo<AppContext>(
@@ -309,7 +186,7 @@ export function App({
 								data-mark="overdue"
 							>
 								<span>{t.outdated}</span>
-								{JSON.stringify(ledgerOf(state)) === source.current && (
+								{canReload && (
 									<Button
 										className="mw-pill"
 										onClick={() => window.location.reload()}
@@ -327,15 +204,7 @@ export function App({
 							>
 								<span>{issue === "stale" ? t.stale : t.saveFailed}</span>
 								{issue === "failed" && (
-									<Button
-										className="mw-pill"
-										onClick={() => {
-											toast.dismiss("edit");
-											retry();
-										}}
-									>
-										{t.retry}
-									</Button>
+									<Button onClick={retry}>{t.retry}</Button>
 								)}
 							</div>
 						)}

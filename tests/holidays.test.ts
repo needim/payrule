@@ -433,7 +433,7 @@ function daysOffWith(
 		.between(from, to);
 }
 
-describe("second review", () => {
+describe("substitutes and counts across years", () => {
 	it("gives two weekend holidays either side of New Year two substitute days", () => {
 		// 31 December 2022 was a Saturday and 1 January 2023 a Sunday.
 		expect(

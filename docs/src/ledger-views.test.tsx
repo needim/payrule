@@ -101,7 +101,7 @@ it.each([
 		start,
 	);
 	assert(op.type === "scheduleFrom");
-	expect(describeScheduleEdit(op)).toBe(label);
+	expect(describeScheduleEdit(op).detail).toBe(label);
 	const updated = applyOp(state, op, engine);
 	const rule = updated.series.changes?.find((c) => c.from === start)?.rule;
 	assert(rule);
@@ -117,8 +117,8 @@ it("does not hardcode the postponed installment count into a recurrence step", (
 		fromForm(form),
 	);
 	assert(op.type === "setSchedule");
-	expect(describeScheduleEdit(op)).toContain("01 Mar 2026");
-	expect(describeScheduleEdit(op)).not.toContain("7 times");
+	expect(describeScheduleEdit(op).detail).toContain("01 Mar 2026");
+	expect(describeScheduleEdit(op).detail).not.toContain("7 times");
 });
 
 it("marks a cleared rolling policy on the first affected row only", () => {
@@ -150,7 +150,6 @@ it.each(["rent", undefined])(
 		const rename: Step = {
 			op: { type: "editAll", patch: { name: "My rent" }, overwrite: false },
 			text: "Renamed",
-			tone: "edit",
 		};
 		const restored = await decodeShared(
 			await encodeShared({
@@ -329,9 +328,8 @@ it("offers the day picker even for overlapping grace periods with no payment on 
 		},
 		3,
 	);
-	expect(html).toMatch(
-		/<button[^>]*aria-label="13 Jun 2026"[^>]*aria-description="Choose from 3 occurrences"/,
-	);
+	const day = html.match(/<button\b[^>]*aria-label="13 Jun 2026"[^>]*>/)?.[0];
+	expect(day).toContain('aria-description="Choose from 3 occurrences"');
 	expect(html).toContain('aria-label="Open #01 · ₺48.000 · due 15 Jun 2026"');
 });
 
@@ -340,7 +338,7 @@ it("skips edits to deleted entries when replaying a link without a restore step"
 	const last = entry(phone);
 	const steps: Step[] = [
 		...phone,
-		{ op: { type: "removeEntry" }, text: "Deleted", tone: "delete" },
+		{ op: { type: "removeEntry" }, text: "Deleted" },
 		{
 			op: {
 				type: "setSchedule",
@@ -349,14 +347,12 @@ it("skips edits to deleted entries when replaying a link without a restore step"
 				payment: { grace: 1 },
 			},
 			text: "Changed schedule",
-			tone: "schedule",
 		},
 		{
 			op: { type: "editAll", patch: { amount: 1 }, overwrite: true },
 			text: "Changed amount",
-			tone: "edit",
 		},
-		{ op: { type: "restoreEntry" }, text: "Restored", tone: "create" },
+		{ op: { type: "restoreEntry" }, text: "Restored" },
 	];
 	const history = replay(steps, engine);
 	for (const item of history.slice(-3, -1)) {

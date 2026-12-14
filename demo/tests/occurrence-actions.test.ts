@@ -3,26 +3,20 @@
 import fc from "fast-check";
 import { describe, expect, test } from "vite-plus/test";
 import { addDays, monthlyDate } from "../../tests/monthly.ts";
+import { draftOf, updateEntry } from "../src/entry-form.ts";
+import { rowOf, rowsBetween, totals } from "../src/ledger.ts";
+import { createEntry, type Entry, makeEngine } from "../src/model.ts";
 import {
 	cancelOccurrence,
 	canDefer,
 	canResetOccurrence,
-	changeAmount,
-	createEntry,
 	deferPayment,
 	deferredTo,
-	draftOf,
-	type Entry,
-	makeEngine,
-	markPaid,
 	moveOccurrence,
 	resetOccurrence,
 	restoreOccurrence,
-	rowOf,
-	rowsBetween,
-	totals,
-	updateEntry,
-} from "../src/model.ts";
+} from "../src/occurrences.ts";
+import { changeAmount, markPaid } from "../src/prices.ts";
 import { initialState, reduce, type State } from "../src/store.ts";
 
 const today = "2026-12-10";

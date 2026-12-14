@@ -7,45 +7,19 @@
  *
  *   node scripts/release/facts.ts [--out facts.json] [--previous path/to/unpacked/package]
  */
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import {
+	existsSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
-import ts from "typescript";
-import {
-	cases,
-	compareLines,
-	corpusLines,
-	type CorpusCase,
-	type CorpusBuild,
-	type CorpusDiff,
-} from "./corpus.ts";
+import { parseArgs } from "node:util";
+import { buildAt, releaseReport } from "./report.ts";
 import { previousRelease } from "./versions.ts";
-
-type Bump = "initial" | "patch" | "minor" | "major";
-
-interface Facts {
-	package: string;
-	previous: { version: string; tag: string } | null;
-	commits: { hash: string; subject: string; author: string }[];
-	files: { path: string; added: number; removed: number }[];
-	api: {
-		added: { name: string; declaration: string }[];
-		removed: { name: string; declaration: string }[];
-		changed: { name: string; before: string; after: string }[];
-	};
-	behaviour: {
-		checked: boolean;
-		reason?: string;
-		series: number;
-		/** Corpus series this build throws on: the corpus or the build is broken. */
-		errors: string[];
-		changed: (CorpusDiff & { series: string })[];
-	};
-	minimumBump: Bump;
-	allowedIdentifiers: string[];
-}
 
 const root = resolve(import.meta.dirname, "../..");
 const run = (cmd: string, args: string[], cwd = root): string =>
@@ -54,32 +28,31 @@ const run = (cmd: string, args: string[], cwd = root): string =>
 		encoding: "utf8",
 		stdio: ["ignore", "pipe", "pipe"],
 	}).trim();
-const tryRun = (cmd: string, args: string[]): string | null => {
-	try {
-		return run(cmd, args);
-	} catch {
-		return null;
-	}
-};
+
+function hasRef(name: string) {
+	const { status, error, stderr } = spawnSync(
+		"git",
+		["rev-parse", "--quiet", "--verify", name],
+		{ cwd: root, encoding: "utf8" },
+	);
+	if (error) throw error;
+	if (status === 1) return false;
+	if (status !== 0) throw new Error("Cannot inspect " + name + ": " + stderr);
+	return true;
+}
 
 const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as {
 	name: string;
 };
-const builtTypes = join(root, "dist/index.d.ts");
-const builtCode = join(root, "dist/index.js");
-if (!existsSync(builtTypes) || !existsSync(builtCode))
+const current = buildAt(root);
+if (!existsSync(current.types) || !existsSync(current.code))
 	throw new Error("No build in dist/: run `vp pack` first.");
 
-// --- The previous release: the latest v* tag, which npm must agree with. ---------------------
-// `--previous <dir>` compares with a local unpacked package instead (dist/ and package.json),
-// to try the scripts before anything is on npm.
-
-const flag = (name: string) => {
-	const i = process.argv.indexOf(`--${name}`);
-	return i > 0 ? process.argv[i + 1] : undefined;
-};
-const localPrevious = flag("previous");
-
+const {
+	values: { previous: localPrevious, out },
+} = parseArgs({
+	options: { previous: { type: "string" }, out: { type: "string" } },
+});
 function latestRelease(): { version: string; tag: string } | null {
 	if (localPrevious) {
 		const { version } = JSON.parse(
@@ -109,17 +82,13 @@ function latestRelease(): { version: string; tag: string } | null {
 	return previousRelease(tags, published);
 }
 const previous = latestRelease();
-const tagged =
-	previous !== null &&
-	tryRun("git", ["rev-parse", "--verify", `refs/tags/${previous.tag}`]) !==
-		null;
-
-// --- Commits and files since then. -----------------------------------------------------------
-
-const hasHead = tryRun("git", ["rev-parse", "--verify", "HEAD"]) !== null;
-const range = previous && tagged ? [`${previous.tag}..HEAD`] : ["HEAD"];
+const hasHead = hasRef("HEAD");
+const range =
+	hasHead && previous && hasRef("refs/tags/" + previous.tag)
+		? previous.tag + "..HEAD"
+		: null;
 const commits = hasHead
-	? (tryRun("git", ["log", ...range, "--format=%H%x1f%s%x1f%an"]) ?? "")
+	? run("git", ["log", range ?? "HEAD", "--format=%H%x1f%s%x1f%an"])
 			.split("\n")
 			.filter(Boolean)
 			.map((line) => {
@@ -127,180 +96,40 @@ const commits = hasHead
 				return { hash: hash.slice(0, 12), subject, author };
 			})
 	: [];
-const files =
-	previous && tagged
-		? (tryRun("git", ["diff", "--numstat", `${previous.tag}..HEAD`]) ?? "")
-				.split("\n")
-				.filter(Boolean)
-				.map((line) => {
-					const [added = "0", removed = "0", path = ""] = line.split("\t");
-					return {
-						path,
-						added: Number(added) || 0,
-						removed: Number(removed) || 0,
-					};
-				})
-		: [];
+const files = range
+	? run("git", ["diff", "--numstat", range])
+			.split("\n")
+			.filter(Boolean)
+			.map((line) => {
+				const [added = "0", removed = "0", path = ""] = line.split("\t");
+				return {
+					path,
+					added: Number(added) || 0,
+					removed: Number(removed) || 0,
+				};
+			})
+	: [];
 
-// --- The previous build, unpacked from npm. --------------------------------------------------
-
-let previousDir: string | null = localPrevious ?? null;
-if (previous && !previousDir) {
+const history = { package: pkg.name, previous, commits, files };
+async function collectFacts() {
+	if (localPrevious)
+		return releaseReport(history, current, buildAt(localPrevious));
+	if (!previous) return releaseReport(history, current, null);
 	const dir = mkdtempSync(join(tmpdir(), "payrule-previous-"));
-	const tarball = run(
-		"npm",
-		["pack", `${pkg.name}@${previous.version}`, "--silent"],
-		dir,
-	);
-	run("tar", ["-xzf", tarball], dir);
-	previousDir = join(dir, "package");
-}
-
-// --- The public API: every export's declaration, from the compiler. --------------------------
-
-/** Declarations without comments or layout, so only real changes differ. */
-const normalize = (text: string) =>
-	text
-		.replace(/\/\*[\s\S]*?\*\//g, "")
-		.replace(/\/\/[^\n]*/g, "")
-		.replace(/\s+/g, " ")
-		.replace(/\s*([{}();,:<>=|&?[\]])\s*/g, "$1")
-		.replace(/;}/g, "}")
-		.trim();
-
-function exportsOf(file: string): Map<string, string> {
-	const program = ts.createProgram([file], {
-		noEmit: true,
-		skipLibCheck: true,
-		target: ts.ScriptTarget.ES2022,
-		module: ts.ModuleKind.ESNext,
-		moduleResolution: ts.ModuleResolutionKind.Bundler,
-	});
-	const checker = program.getTypeChecker();
-	const source = program.getSourceFile(file);
-	const moduleSymbol = source && checker.getSymbolAtLocation(source);
-	if (!moduleSymbol) throw new Error(`No module in ${file}`);
-	const result = new Map<string, string>();
-	for (const symbol of checker.getExportsOfModule(moduleSymbol)) {
-		const target =
-			symbol.flags & ts.SymbolFlags.Alias
-				? checker.getAliasedSymbol(symbol)
-				: symbol;
-		const text = (target.declarations ?? [])
-			.map((d) => normalize(d.getText()))
-			.join("\n");
-		result.set(symbol.getName(), text);
-	}
-	return result;
-}
-
-const after = exportsOf(builtTypes);
-const before = previousDir
-	? exportsOf(join(previousDir, "dist/index.d.ts"))
-	: new Map();
-const api: Facts["api"] = { added: [], removed: [], changed: [] };
-if (previousDir) {
-	for (const [name, declaration] of after)
-		if (!before.has(name)) api.added.push({ name, declaration });
-	for (const [name, declaration] of before) {
-		const now = after.get(name);
-		if (now === undefined) api.removed.push({ name, declaration });
-		else if (now !== declaration)
-			api.changed.push({ name, before: declaration, after: now });
-	}
-}
-
-// --- Behaviour: both builds over the corpus, occurrence by occurrence. -----------------------
-
-function occurrences(build: CorpusBuild, entry: CorpusCase) {
 	try {
-		// Use identical ISO endpoints for both builds, even if the adapter changed.
-		return corpusLines(
-			{ createEngine: build.createEngine, isoDateAdapter: now.isoDateAdapter },
-			entry,
+		const tarball = run(
+			"npm",
+			["pack", `${pkg.name}@${previous.version}`, "--silent"],
+			dir,
 		);
-	} catch (error) {
-		return error instanceof Error ? error.message : String(error);
+		run("tar", ["-xzf", tarball], dir);
+		return await releaseReport(history, current, buildAt(join(dir, "package")));
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
 	}
 }
 
-const load = async (file: string) =>
-	(await import(pathToFileURL(file).href)) as CorpusBuild;
-const now = await load(builtCode);
-const behaviour: Facts["behaviour"] = {
-	checked: false,
-	series: cases.length,
-	changed: [],
-	errors: [],
-};
-const old = previousDir ? await load(join(previousDir, "dist/index.js")) : null;
-behaviour.checked = old !== null;
-if (!old) behaviour.reason = "First release: nothing to compare with.";
-for (const entry of cases) {
-	const { name } = entry;
-	const b = occurrences(now, entry);
-	if (typeof b === "string") behaviour.errors.push(`${name}: ${b}`);
-	if (!old) continue;
-	const a = occurrences(old, entry);
-	if (typeof a === "string" || typeof b === "string") {
-		if (a !== b)
-			behaviour.changed.push({
-				series: name,
-				count: 1,
-				examples: [
-					{
-						originalDate: "",
-						before:
-							typeof a === "string" ? `throws: ${a}` : `${a.size} occurrences`,
-						after:
-							typeof b === "string" ? `throws: ${b}` : `${b.size} occurrences`,
-					},
-				],
-			});
-	} else {
-		const difference = compareLines(a, b);
-		if (difference.count)
-			behaviour.changed.push({ series: name, ...difference });
-	}
-}
-
-// --- The smallest version bump the facts allow. ----------------------------------------------
-
-const preOne = previous ? previous.version.startsWith("0.") : false;
-const breaking = api.removed.length > 0 || api.changed.length > 0;
-const minimumBump: Bump = !previous
-	? "initial"
-	: breaking
-		? preOne
-			? "minor"
-			: "major"
-		: api.added.length > 0 && !preOne
-			? "minor"
-			: "patch";
-
-// Every identifier either build declares: the names release notes may put in code spans.
-const identifiers = new Set<string>([pkg.name]);
-for (const file of [
-	builtTypes,
-	previousDir && join(previousDir, "dist/index.d.ts"),
-])
-	if (file)
-		for (const word of readFileSync(file, "utf8").match(/[A-Za-z_$][\w$]*/g) ??
-			[])
-			identifiers.add(word);
-
-const facts: Facts = {
-	package: pkg.name,
-	previous,
-	commits,
-	files,
-	api,
-	behaviour,
-	minimumBump,
-	allowedIdentifiers: [...identifiers].sort(),
-};
-
+const facts = await collectFacts();
 const json = `${JSON.stringify(facts, null, "\t")}\n`;
-const out = flag("out");
 if (out) writeFileSync(out, json);
 else process.stdout.write(json);

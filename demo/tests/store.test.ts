@@ -1,3 +1,4 @@
+import { SERIES_VERSION } from "payrule";
 import { expect, it, vi } from "vite-plus/test";
 import {
 	DEFAULT_REMINDER,
@@ -7,7 +8,10 @@ import {
 	reduce,
 	save,
 } from "../src/store.ts";
-import { createEntry, makeEngine, markPaid, monthRows } from "../src/model.ts";
+import { monthRows, rowOf } from "../src/ledger.ts";
+import { createEntry, makeEngine, scheduleOf } from "../src/model.ts";
+import { canResetOccurrence, resetOccurrence } from "../src/occurrences.ts";
+import { markPaid } from "../src/prices.ts";
 
 const today = "2026-02-28";
 const bill = createEntry("bill", {
@@ -27,6 +31,83 @@ it("loads the stored ledger, including an intentionally empty one", () => {
 			reminder: DEFAULT_REMINDER,
 			past: [],
 		});
+	}
+});
+
+it("shows the dated anchor even when a same-day schedule was saved after it", () => {
+	const engine = makeEngine(false);
+	const start = "2026-01-01";
+	const from = "2026-02-01";
+	const anchor = "2026-02-20";
+	const schedule = { from, rule: { freq: "monthly" } };
+	const dated = { from, start: anchor };
+	for (const changes of [
+		[dated, schedule],
+		[schedule, dated],
+	]) {
+		const stored = JSON.stringify({
+			entries: [
+				{ ...bill, series: { start, rule: { freq: "monthly" }, changes } },
+			],
+		});
+		const [entry] = initialState(stored, today, "en").entries;
+		if (!entry || entry.id !== bill.id)
+			throw new Error("Expected stored entry");
+		expect(
+			monthRows(engine, [entry], "2026-02", today).map(
+				(row) => row.occurrence.dueDate,
+			),
+		).toEqual([anchor]);
+		expect(scheduleOf(entry, anchor)).toMatchObject({
+			start: anchor,
+			rule: { freq: "monthly" },
+		});
+	}
+});
+
+it("reads all edits on a payment without rewriting the ledger, then resets only that payment", () => {
+	const engine = makeEngine(false);
+	const date = "2026-01-01";
+	const other = { date: "2026-02-01", patch: { paid: true } };
+	const stored = JSON.stringify({
+		entries: [
+			{
+				...bill,
+				amount: 250,
+				series: {
+					version: SERIES_VERSION,
+					start: date,
+					rule: { freq: "monthly" },
+					exceptions: [{ date }, other, { date, patch: { amount: 280 } }],
+				},
+			},
+		],
+		lang: "en",
+		holidays: false,
+		reminder: null,
+	});
+	const setItem = vi.fn();
+	vi.stubGlobal("localStorage", { getItem: () => stored, setItem });
+	try {
+		const state = load(today);
+		const [entry] = state.entries;
+		if (!entry || entry.id !== bill.id)
+			throw new Error("Expected stored entry");
+		expect(rowOf(engine, entry, date, today)).toMatchObject({
+			amount: 280,
+			ownAmount: true,
+		});
+		expect(canResetOccurrence(engine, entry, date)).toBe(true);
+		const restored = resetOccurrence(engine, entry, date);
+		expect(rowOf(engine, restored, date, today)).toMatchObject({
+			amount: 250,
+			ownAmount: false,
+		});
+		expect(rowOf(engine, restored, other.date, today)?.status).toBe("paid");
+		expect(save(state)).toEqual({ status: "saved", source: stored });
+		expect(setItem).not.toHaveBeenCalled();
+	} finally {
+		vi.unstubAllGlobals();
 	}
 });
 
@@ -178,7 +259,9 @@ it("refuses a stale tab's settings even if it opened a valid ledger", () => {
 		for (const other of [
 			null,
 			"bad",
-			JSON.stringify({ entries: [{ series: { version: 2 } }] }),
+			JSON.stringify({
+				entries: [{ series: { version: SERIES_VERSION + 1 } }],
+			}),
 		]) {
 			stored = other;
 			expect(ledgerChanged(result.source)).toBe(true);

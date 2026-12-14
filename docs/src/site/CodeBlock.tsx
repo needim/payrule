@@ -1,7 +1,6 @@
-// A highlighted code block from MDX (`pre` in the components map), with a copy button. The
-// copied text is the code alone: Twoslash popups inside it are left out.
+import { useCopy } from "./useCopy";
 import { Check, Copy } from "lucide-react";
-import { type ComponentProps, useRef, useState } from "react";
+import { type ComponentProps, useRef } from "react";
 
 // Fill a hover before twoslash.ts reads it for positioning and links. A tap
 // or keyboard-generated click can be the first interaction with a name.
@@ -44,7 +43,7 @@ export function CodeBlock({
 }: CodeProps) {
 	const preparePopup = popups ? popupHandler(popups) : undefined;
 	const pre = useRef<HTMLPreElement>(null);
-	const [copied, setCopied] = useState(false);
+	const { copied, copy, label } = useCopy();
 	return (
 		<div className="code">
 			<pre
@@ -59,14 +58,11 @@ export function CodeBlock({
 			<button
 				type="button"
 				className="code-copy"
-				aria-label={copied ? "Copied" : "Copy code"}
+				aria-label={label ?? "Copy code"}
 				title="Copy code"
 				onClick={() => {
 					if (!pre.current) return;
-					void navigator.clipboard.writeText(codeText(pre.current)).then(() => {
-						setCopied(true);
-						setTimeout(() => setCopied(false), 1500);
-					});
+					void copy(codeText(pre.current));
 				}}
 			>
 				{copied ? (

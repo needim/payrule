@@ -1,19 +1,9 @@
 import { describe, it, expect } from "vite-plus/test";
 import fc from "fast-check";
 import { createEngine, type Exception, type Rule, type Series } from "../src";
-import { referencePlan } from "./reference-engine";
+import { referencePlan, referenceDueDate } from "./reference-engine";
 import { addDays } from "./monthly";
-import { referenceDueDate } from "./corpus-reference";
-import { isoDateAdapter } from "../src/adapters";
-import { fromEpochDay, toEpochDay } from "../src/calendar";
-
-const toDay = (iso: string) => {
-	const { year, month, day } = isoDateAdapter.toParts(iso);
-	return toEpochDay(year, month, day);
-};
-const toIso = (day: number) => isoDateAdapter.fromParts(fromEpochDay(day));
-const isoDate = (min = "2020-01-01", max = "2030-12-31") =>
-	fc.integer({ min: toDay(min), max: toDay(max) }).map(toIso);
+import { isoDate } from "./date-fixtures";
 
 const weekday = fc.constantFrom("MO", "TU", "WE", "TH", "FR", "SA", "SU");
 
@@ -207,10 +197,10 @@ describe("properties", { timeout: 30_000 }, () => {
 	it("next and upcoming agree with the entire remaining finite range", () => {
 		fc.assert(
 			fc.property(series, isoDate(), (s, date) => {
-				const until = toIso(toDay(date) + 800);
+				const until = addDays(date, 800);
 				const compiled = engine.compile({ ...s, until });
 				const next = compiled.next(date);
-				const from = toIso(toDay(date) + 1);
+				const from = addDays(date, 1);
 				const window = naive(s, until).filter((o) => o.date >= from);
 				expect(next).toEqual(window[0] ?? null);
 				expect(compiled.upcoming(from, 5)).toEqual(window.slice(0, 5));
@@ -286,7 +276,7 @@ it("matches a full walk in narrow windows across many shift and policy changes",
 					return date;
 				};
 				const from = day(at);
-				const to = toIso(toDay(from) + width);
+				const to = addDays(from, width);
 				// Originals on both sides of the window tie with a cancelled
 				// payment inside it, even when queried by due date.
 				const input: Series = {
@@ -379,7 +369,7 @@ it("holiday ranges match walking originals on fresh and previously queried calen
 							},
 						},
 					});
-				const to = toIso(toDay(from) + 45);
+				const to = addDays(from, 45);
 				const plan: Series = {
 					...input,
 					until: "2028-12-31",

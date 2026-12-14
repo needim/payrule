@@ -1,5 +1,4 @@
-// Parts of the Getting started page (the look is in styles.css's top comment): the install
-// command for each package manager, numbered steps, and one occurrence taken apart.
+import { useCopy } from "./useCopy";
 import { Check, Copy } from "lucide-react";
 import { type ReactNode, useState } from "react";
 
@@ -10,10 +9,9 @@ const MANAGERS = [
 	["bun", "bun add payrule"],
 ] as const;
 
-/** The install command, one tab per package manager, with a copy button. */
 export function Install() {
 	const [picked, setPicked] = useState(0);
-	const [copied, setCopied] = useState(false);
+	const { copied, copy, label } = useCopy();
 	const command = MANAGERS[picked]?.[1] ?? MANAGERS[0][1];
 	return (
 		<div className="install">
@@ -43,13 +41,8 @@ export function Install() {
 				<button
 					type="button"
 					className="install-copy"
-					aria-label={copied ? "Copied" : `Copy "${command}"`}
-					onClick={() => {
-						void navigator.clipboard.writeText(command).then(() => {
-							setCopied(true);
-							setTimeout(() => setCopied(false), 1500);
-						});
-					}}
+					aria-label={label ?? `Copy "${command}"`}
+					onClick={() => void copy(command)}
 				>
 					{copied ? (
 						<Check size={14} aria-hidden="true" />

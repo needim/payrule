@@ -1,15 +1,13 @@
-// A live example in the docs: a series, run through the real engine, shown as the dates it
-// gives. A date that moved or a due date that rolled opens the same derivation card as the
-// playground's ledger, so a reader can see why without leaving the page.
+import { addDays } from "../../../shared/dates";
 import { useMemo, useState } from "react";
 import { createEngine, type Series } from "../../../src";
 import { type Derivation, derive } from "../explain";
 import { initialState, type Patch, type PlaygroundState } from "../model";
-import { formatDate } from "../schedule";
+import { formatDate, WEEKDAYS, weekdayLabel } from "../date-labels";
 import { MARK_LABEL, rowMarks } from "../marks";
 import {
 	buildRows,
-	ledgerRow,
+	ledgerRows,
 	formatIndex,
 	indexWidth,
 	type Row,
@@ -39,7 +37,13 @@ export function HoverOrTap({ capital = false }: { capital?: boolean }) {
 const amountText = (amount: number) =>
 	new Intl.NumberFormat("en-US").format(amount);
 
-const WEEKDAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+// Narrow screens can hide the weekday without changing the date itself.
+const day = (iso: string) => (
+	<>
+		<span className="example-weekday">{weekdayLabel(iso).short}, </span>
+		{formatDate(iso)}
+	</>
+);
 
 const P = ({ children }: { children: string }) => (
 	<Tok kind="punctuation">{children}</Tok>
@@ -62,15 +66,10 @@ function CalendarUsed({
 	dates: string[];
 }) {
 	const sorted = [...dates].sort();
-	const shift = (iso: string, days: number) => {
-		const date = new Date(`${iso}T00:00:00Z`);
-		date.setUTCDate(date.getUTCDate() + days);
-		return date.toISOString().slice(0, 10);
-	};
-	const from = sorted[0] && shift(sorted[0], -10);
-	const to = sorted.length && shift(sorted[sorted.length - 1], 10);
+	const from = sorted[0] && addDays(sorted[0], -10);
+	const to = sorted.length && addDays(sorted[sorted.length - 1], 10);
 	const near = holidays && from && to ? holidaysBetween(from, to) : [];
-	const off = weekendDays.map((d) => WEEKDAY_NAMES[d - 1]).join(" and ");
+	const off = weekendDays.map((d) => WEEKDAYS[d - 1]?.short).join(" and ");
 	return (
 		<details className="example-calendar">
 			<summary>
@@ -182,16 +181,6 @@ export function Example({
 				)}
 			</td>
 		);
-	// "Thu, 01 Jan 2026" with the weekday in its own span, which a phone hides so a row fits.
-	const day = (iso: string) => {
-		const [weekday, rest] = formatDate(iso, true).split(", ");
-		return (
-			<>
-				<span className="example-weekday">{weekday}, </span>
-				{rest}
-			</>
-		);
-	};
 	const result = useMemo(() => {
 		try {
 			return { rows: buildRows(state, engine.compile(series), count).rows };
@@ -365,16 +354,10 @@ export function Household({
 							(record.series.exceptions ?? []).map((e) => [e.date, e]),
 						);
 						const compiled = engine.compile(record.series);
+						const rowFor = ledgerRows(state, compiled);
 						return compiled
 							.between(from, to, { by: "dueDate", includeCancelled: true })
-							.map((o) =>
-								ledgerRow(
-									state,
-									o,
-
-									compiled.previousOriginal(o.originalDate),
-								),
-							)
+							.map((o) => rowFor(o, compiled.previousOriginal(o.originalDate)))
 							.map((row) => ({
 								row,
 								state,
@@ -409,15 +392,6 @@ export function Household({
 					: row.data.amount),
 		0,
 	);
-	const day = (iso: string) => {
-		const [weekday, rest] = formatDate(iso, true).split(", ");
-		return (
-			<>
-				<span className="example-weekday">{weekday}, </span>
-				{rest}
-			</>
-		);
-	};
 
 	return (
 		<figure className="example" data-pagefind-ignore>

@@ -1,5 +1,5 @@
 import { PayruleError } from "./errors";
-import type { Change } from "./series";
+import type { Change } from "./records";
 
 /** A limited or filtered rule can run out of dates before satisfying its count. */
 export function requireCount(

@@ -1,38 +1,40 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
+	draftOf,
+	isLocked,
+	nextPayment,
+	previewEdit,
+	updateEntry,
+} from "../src/entry-form.ts";
+import { changeCalendar, PriceConflict } from "../src/installments.ts";
+import {
+	installment,
+	monthRows,
+	nextDue,
+	rowOf,
+	totals,
+} from "../src/ledger.ts";
+import {
+	createEntry,
+	type Entry,
+	makeEngine,
+	scheduleOf,
+	type Repeat,
+	type Roll,
+} from "../src/model.ts";
+import {
 	cancelOccurrence,
 	cancelledReceipts,
 	canDefer,
 	canResetOccurrence,
-	changeAmount,
-	changeCalendar,
-	createEntry,
 	deferPayment,
 	deferredTo,
-	draftOf,
-	type Entry,
-	installment,
-	isLocked,
-	makeEngine,
-	markPaid,
-	monthRows,
 	moveOccurrence,
-	nextDue,
-	nextOriginal,
-	nextPayment,
 	previewDefer,
-	previewEdit,
-	previewUpdate,
-	PriceConflict,
 	resetOccurrence,
 	restoreOccurrence,
-	rowOf,
-	scheduleOf,
-	totals,
-	updateEntry,
-	type Repeat,
-	type Roll,
-} from "../src/model.ts";
+} from "../src/occurrences.ts";
+import { changeAmount, markPaid } from "../src/prices.ts";
 import { initialState, reduce, type State } from "../src/store.ts";
 
 const engine = makeEngine(true);
@@ -359,13 +361,13 @@ describe("the form prices the first live payment and protects past due dates", (
 			amount: 1500,
 			plan: { ...entry.plan, repeat: "weekly" as const },
 		};
-		expect(nextOriginal(engine, entry, day)).toBe(today);
-		expect(previewEdit(engine, entry, draft, day).first).toMatchObject({
+		const preview = previewEdit(engine, entry, draft, day);
+		expect(preview.first).toMatchObject({
 			originalDate: today,
 			dueDate: day,
 			patch: { amount: 1500 },
 		});
-		const saved = only(load(updateEntry(engine, entry, draft, day)));
+		const saved = only(load(preview.saved));
 		expect(active(saved)).toEqual([
 			[today, 1500, false],
 			["2026-01-08", 1000, true],
@@ -538,7 +540,7 @@ describe("the form prices the first live payment and protects past due dates", (
 		const second = "2026-01-12";
 		const paid = markPaid(engine, loan("weekly"), second, true);
 		const form = { ...draftOf(engine, paid, today), amount: 1500 };
-		expect(previewUpdate(engine, paid, form, today)).toEqual({
+		expect(previewEdit(engine, paid, form, today).change).toEqual({
 			changed: 2,
 			added: 0,
 			removed: 0,
@@ -623,14 +625,15 @@ describe("the form prices the first live payment and protects past due dates", (
 			const paid = markPaid(engine, plan, start, true);
 			const raised = changeAmount(engine, paid, next, 1200, "following");
 			const form = draftOf(engine, raised, today);
-			expect(nextOriginal(engine, raised, today)).toBe(next);
+
 			expect(form.amount).toBe(1200);
 			const edit = { ...form, amount: 1500 };
-			expect(previewEdit(engine, raised, edit, today)).toMatchObject({
+			const preview = previewEdit(engine, raised, edit, today);
+			expect(preview).toMatchObject({
 				first: { originalDate: next, dueDate: moved ? feb : "2026-01-30" },
 				change: { changed: 2, added: 0, removed: 0 },
 			});
-			const saved = only(load(updateEntry(engine, raised, edit, today)));
+			const saved = only(load(preview.saved));
 			expect(active(saved)).toEqual([
 				[start, 1000, true],
 				[next, 1500, false],
@@ -1313,7 +1316,7 @@ describe("a schedule change preserves a loan with or without deferrals", () => {
 			...draft,
 			plan: { ...draft.plan, repeat: "biweekly" as const },
 		};
-		for (const save of [previewUpdate, updateEntry]) {
+		for (const save of [previewEdit, updateEntry]) {
 			expect(() => save(engine, entry, changed, today)).toThrow(
 				/unrelated edit/,
 			);

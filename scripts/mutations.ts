@@ -1,49 +1,44 @@
-// Known faults, one at a time, in a disposable checkout of the sources.
 // A build error, a stale replacement or an unrelated failure must fail CI.
 import { spawnSync } from "node:child_process";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { models } from "./models.ts";
 import { testCopy } from "./test-copy.ts";
 import { resolveTearBinaryPath } from "@anomaly/tear";
 
 const faults = [
 	{
 		name: "old anchor overrides the new rule",
-		test: "tests/edits.tear.ts",
+		model: "payrule-edits",
 		assertion: "edit-facts",
-		file: "src/edits.ts",
 		before: "delete remaining.start;",
 		after: "",
 	},
 	{
 		name: "unmarking paid leaves the patch in place",
-		test: "tests/exceptions.tear.ts",
+		model: "payrule-exceptions",
 		assertion: "exception-payments",
-		file: "src/edits.ts",
 		before: "for (const key of unset ?? []) delete patch[key];",
 		after: "",
 	},
 	{
 		name: "earlier first payment loses its raise",
-		test: "demo/tests/wageso.tear.ts",
+		model: "mini-wageso",
 		assertion: "wageso-payments",
-		file: "demo/src/model.ts",
 		before: "if (amount !== scheduled)",
-		after: "if (amount !== scheduled && !(old === from && date < old))",
+		after: "if (amount !== scheduled && !(old === pairing.from && date < old))",
 	},
 	{
 		name: "cancelled payments enter the budget",
-		test: "demo/tests/wageso.tear.ts",
+		model: "mini-wageso",
 		assertion: "wageso-totals",
-		file: "demo/src/model.ts",
 		before: 'if (row.status === "cancelled") continue;',
 		after: "",
 	},
 	{
 		name: "the old shift survives a schedule change",
-		test: "docs/src/playground.tear.ts",
+		model: "playground",
 		assertion: "story-payments",
-		file: "docs/src/model.ts",
 		before: "shift: 0,",
 		after: "",
 	},
@@ -100,14 +95,35 @@ function run(test: string, assertion?: string) {
 	);
 }
 
-try {
-	for (const test of new Set(faults.map((f) => f.test))) run(test);
-	for (const { name, file, before, after, test, assertion } of faults) {
-		const target = join(dir, file);
+function locate(folder: string, before: string, name: string) {
+	const root = join(dir, folder);
+	let found;
+	for (const file of readdirSync(root, { recursive: true, encoding: "utf8" })) {
+		if (!/\.tsx?$/.test(file) || /\.(test|tear)\.tsx?$/.test(file)) continue;
+		const target = join(root, file);
 		const source = readFileSync(target, "utf8");
-		if (source.split(before).length !== 2)
-			throw new Error(`Update the mutation for "${name}" in ${file}`);
-		writeFileSync(target, source.replace(before, after));
+		if (!source.includes(before)) continue;
+		if (found || source.indexOf(before) !== source.lastIndexOf(before))
+			throw new Error(`Ambiguous mutation for "${name}" in ${folder}`);
+		found = { target, source };
+	}
+	if (!found) throw new Error(`Missing mutation for "${name}" in ${folder}`);
+	return found;
+}
+
+try {
+	const cases = faults.map((fault) => {
+		const model = models.get(fault.model);
+		if (!model) throw new Error("Unknown model " + fault.model);
+		return {
+			...fault,
+			test: model.target,
+			...locate(model.source, fault.before, fault.name),
+		};
+	});
+	for (const test of new Set(cases.map((c) => c.test))) run(test);
+	for (const { name, target, source, test, assertion, ...change } of cases) {
+		writeFileSync(target, source.replace(change.before, change.after));
 		run(test, assertion);
 		writeFileSync(target, source);
 		console.log(`Caught "${name}" with ${assertion}`);

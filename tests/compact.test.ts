@@ -6,8 +6,7 @@ import {
 	type Occurrence,
 	type Series,
 } from "../src";
-import { isoDateAdapter } from "../src/adapters";
-import { fromEpochDay, toEpochDay } from "../src/calendar";
+import { isoDate as generateDate } from "./date-fixtures";
 
 type Bill = { paid?: boolean; amount?: number; note?: string | null };
 const engine = createEngine({
@@ -206,13 +205,7 @@ describe("compact", () => {
 	});
 });
 
-const toDay = (iso: string) => {
-	const { year, month, day } = isoDateAdapter.toParts(iso);
-	return toEpochDay(year, month, day);
-};
-const isoDate = fc
-	.integer({ min: toDay("2026-01-01"), max: toDay("2027-12-31") })
-	.map((d) => isoDateAdapter.fromParts(fromEpochDay(d)));
+const isoDate = generateDate("2026-01-01", "2027-12-31");
 const exception: fc.Arbitrary<Exception<string, Bill>> = fc.record(
 	{
 		date: isoDate,

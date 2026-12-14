@@ -4,15 +4,11 @@
  * every route as HTML, a 404 page, llms.txt and llms-full.txt for agents, and the Pagefind
  * search index. The result in dist/ is a static site: any host that serves files works.
  */
-import {
-	existsSync,
-	mkdirSync,
-	readdirSync,
-	readFileSync,
-	writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { TIMINGS, writtenTime } from "../src/site/timings.ts";
+import { seriesLiteral } from "./live-example.ts";
 import { readApi } from "./api-model.ts";
 import { searchFiles } from "./search-index.ts";
 
@@ -21,15 +17,9 @@ const dist = join(docs, "dist");
 // Absolute links in llms.txt when the deploy sets the URL; root-relative otherwise.
 const SITE = (process.env.SITE_URL ?? "").replace(/\/$/, "");
 
-interface Server {
-	routes(): string[];
-	render(
-		path: string,
-	): Promise<{ html: string; title: string; description: string }>;
-}
 const server = (await import(
 	pathToFileURL(join(docs, "dist-server/entry-server.js")).href
-)) as Server;
+)) as typeof import("../src/entry-server.tsx");
 
 const template = readFileSync(join(dist, "index.html"), "utf8");
 const manifest = JSON.parse(
@@ -41,11 +31,11 @@ const manifest = JSON.parse(
 function routePreload(path: string) {
 	if (path === "/404") return "";
 	const source =
-		path === "/api"
+		path === server.API_PATH
 			? "src/site/ApiPage.tsx"
-			: path === "/playground"
+			: path === server.PLAYGROUND_PATH
 				? "src/App.tsx"
-				: `content/${path.slice(1) || "index"}.mdx`;
+				: docFile(path);
 	const chunk = manifest[source];
 	if (!chunk || !existsSync(join(dist, chunk.file)))
 		throw new Error(`Missing client module for ${path}: ${source}`);
@@ -59,7 +49,7 @@ const escape = (text: string) =>
 		.replace(/"/g, "&quot;");
 
 /** A page's address: absolute with SITE_URL, root-relative without (local builds, previews). */
-const pageUrl = (path: string) => `${SITE}${path === "/" ? "/" : path}`;
+const pageUrl = (path: string) => SITE + path;
 
 /** Sets a meta tag's content in the template, by its name or property. */
 const meta = (page: string, key: string, content: string) =>
@@ -72,7 +62,7 @@ const articles = new Map<string, string>();
 
 async function write(path: string, file: string) {
 	const { html, title, description } = await server.render(path);
-	if (path !== "/playground" && !html.includes("<h1"))
+	if (path !== server.PLAYGROUND_PATH && !html.includes("<h1"))
 		throw new Error(`Missing prerendered content for ${path}`);
 	const notFound = path === "/404";
 	if (html && !notFound) articles.set(path, html);
@@ -100,7 +90,7 @@ async function write(path: string, file: string) {
 		// The playground owns the window from the first paint, before React runs.
 		.replace(
 			'<html lang="en">',
-			path === "/playground"
+			path === server.PLAYGROUND_PATH
 				? '<html lang="en" class="playground-page">'
 				: '<html lang="en">',
 		);
@@ -134,22 +124,13 @@ if (SITE)
 
 // --- llms.txt: the pages as plain Markdown, for agents that use the library. -----------------
 
-interface Doc {
-	slug: string;
-	title: string;
-	description: string;
-	markdown: string;
+function docFile(path: string) {
+	return `content/${path.slice(1) || "index"}.mdx`;
 }
 
-// The timings the Design page draws as bars, read from the component that holds them.
-const timings = [
-	...readFileSync(join(docs, "src/site/Design.tsx"), "utf8").matchAll(
-		/label: "([^"]+)",\s*us: ([\d_.]+)/g,
-	),
-].map(([, label, us]) => {
-	const value = Number((us ?? "").replace(/_/g, ""));
-	return `| ${label} | ${value >= 1000 ? `~${value / 1000} ms` : `~${value} µs`} |`;
-});
+const timings = TIMINGS.map(
+	({ label, us }) => `| ${label} | ${writtenTime(us)} |`,
+);
 
 /** What each component of the pages says, as text: an agent reads this file, not the page. */
 const COMPONENT_TEXT: Record<string, string> = {
@@ -197,11 +178,12 @@ function toMarkdown(mdx: string): string {
 		.replace(/^export const \w+ = [[{][\s\S]*?\n[\]}];\n/gm, "")
 		.replace(/^(import|export) .*\n/gm, "")
 		// A live example the reader can switch: its series as code, which the site lets them change.
-		.replace(
-			/<TryIt\s+series=\{(\{[^\n]*\})\}[\s\S]*?\n\/>/g,
-			(_, series: string) =>
-				`\`\`\`ts\n${series}\n\`\`\`\n\n(On the site, switches for its fields rerun this example live.)`,
-		)
+		.replace(/<TryIt\b([\s\S]*?)\/>/g, (_, tag: string) => {
+			const series = seriesLiteral(tag);
+			if (!series)
+				throw new Error("TryIt needs a series literal in the Markdown export");
+			return `\`\`\`ts\n${series}\n\`\`\`\n\n(On the site, switches for its fields rerun this example live.)`;
+		})
 		.replace(/<Output\s[\s\S]*?\n\/>\n?/g, "")
 		.replace(
 			/<(?:Example|Household)\s[\s\S]*?\n\/>/g,
@@ -237,26 +219,13 @@ function toMarkdown(mdx: string): string {
 	);
 }
 
-const content = join(docs, "content");
-const pages: Doc[] = readdirSync(content)
-	.filter((file) => file.endsWith(".mdx"))
-	.map((file) => {
-		const mdx = readFileSync(join(content, file), "utf8");
-		const field = (name: string) =>
-			new RegExp(`${name}:\\s*"([^"]*)"`).exec(mdx)?.[1] ?? "";
-		const order = Number(/order: (\d+)/.exec(mdx)?.[1] ?? 0);
-		const section = field("section");
-		return {
-			slug: file.replace(/\.mdx$/, ""),
-			title: field("title"),
-			description: field("description"),
-			markdown: toMarkdown(mdx),
-			rank: ["Start", "Guide", "Reference"].indexOf(section) * 100 + order,
-		};
-	})
-	.sort((a, b) => a.rank - b.rank);
+const pages = server.pages.map(({ path, title, description }) => ({
+	url: pageUrl(path),
+	title,
+	description,
+	markdown: toMarkdown(readFileSync(join(docs, docFile(path)), "utf8")),
+}));
 
-const url = (slug: string) => `${SITE}${slug === "index" ? "/" : `/${slug}`}`;
 const api = readApi(resolve(docs, ".."));
 const apiMarkdown = api
 	.map(
@@ -280,18 +249,18 @@ writeFileSync(
 
 ## Docs
 
-${pages.map((p) => `- [${p.title}](${url(p.slug)}): ${p.description}`).join("\n")}
-- [API reference](${SITE}/api): every export with its signature and documentation.
+${pages.map((p) => `- [${p.title}](${p.url}): ${p.description}`).join("\n")}
+- [API reference](${pageUrl(server.API_PATH)}): every export with its signature and documentation.
 
 ## Optional
 
 - [Everything in one file](${SITE}/llms-full.txt): all pages and the API reference as Markdown.
-- [Playground](${SITE}/playground): edit a series and see the dates and what PayRule stores.
+- [Playground](${pageUrl(server.PLAYGROUND_PATH)}): edit a series and see the dates and what PayRule stores.
 `,
 );
 writeFileSync(
 	join(dist, "llms-full.txt"),
-	`${pages.map((p) => `# ${p.title}\n\nSource: ${url(p.slug)}\n\n${p.markdown}`).join("\n\n---\n\n")}\n\n---\n\n# API reference\n\nSource: ${SITE}/api\n\n${apiMarkdown}\n`,
+	`${pages.map((p) => `# ${p.title}\n\nSource: ${p.url}\n\n${p.markdown}`).join("\n\n---\n\n")}\n\n---\n\n# API reference\n\nSource: ${pageUrl(server.API_PATH)}\n\n${apiMarkdown}\n`,
 );
 
 // --- Search. ------------------------------------------------------------------------------

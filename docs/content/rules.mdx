@@ -235,7 +235,7 @@ For a real language, a few things the built-in ones learned:
 - **`of: "period"` means the rule's own period**, or its one named month: "the last Friday" needs no "of the month" in English, but your language may want it, and `freq` says which period it is.
 - **Say every part.** A locale that leaves out `missing` or `pick` describes a different rule than the one that runs.
 
-To add a language to PayRule itself, three things go in one pull request: the locale as `src/locales/<code>.ts` (exported as `<code>Locale`), its export in `src/index.ts`, and its sentence for every rule in the `describeRule` table of `tests/preview.test.ts`, which is what keeps the wording from changing by accident and brings the file to the 100% coverage the project requires.
+To add a language to PayRule itself, three things go in one pull request: the locale as `src/locales/<code>.ts` (exported as `<code>Locale`), its export in `src/index.ts`, and its sentence for every rule in the `describeRule` table of `tests/describe.test.ts`, which is what keeps the wording from changing by accident and brings the file to the 100% coverage the project requires.
 
 A coding agent can write a locale from the two that exist; the package ships its source, so the agent finds them in `node_modules`. A prompt to start from, with the language and the file filled in:
 
@@ -266,7 +266,7 @@ What a good locale does:
 
 Test it with one expected sentence per rule, covering every branch of the
 locale. payrule's own table is a good list of rules to start from:
-https://github.com/needim/payrule/blob/main/tests/preview.test.ts
+https://github.com/needim/payrule/blob/main/tests/describe.test.ts
 (the `describeRule` cases).
 
 When you are done, show me a table of rule → sentence for all of them, and

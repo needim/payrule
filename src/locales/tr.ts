@@ -1,5 +1,5 @@
 import type { RuleDays, RuleLocale, RuleParts } from "../describe";
-import type { WeekdayCode } from "../rule";
+import type { WeekdayCode } from "../weekdays";
 
 const WEEKDAYS: Record<WeekdayCode, string> = {
 	MO: "pazartesi",
@@ -44,7 +44,6 @@ const PERIOD = {
 	monthly: "ayın ",
 	yearly: "ayın ",
 };
-/** In the order the days are said: counted from the start, then from the end. */
 const NOTES = {
 	lastDay: "yoksa ayın son günü",
 	nextMonth: "yoksa sonraki ayın 1. günü",

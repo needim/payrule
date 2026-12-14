@@ -4,9 +4,24 @@ import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, expect, it } from "vite-plus/test";
+import { readApi } from "../scripts/release/api";
 import { previousRelease } from "../scripts/release/versions";
 const dir = mkdtempSync(join(tmpdir(), "payrule-version-test-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
+const types = join(dir, "index.d.ts");
+writeFileSync(
+	types,
+	`
+ /** The old replace method was retired. */
+ export interface Engine {
+   moveException(onCollision: "merge" | "replace", date: Date): void;
+   includeCancelled?: boolean;
+   payment?: null | undefined;
+ }
+ export interface Rule { freq: "monthly" }
+`,
+);
+const { allowedIdentifiers, allowedLiterals } = readApi(types);
 const facts = join(dir, "facts.json"),
 	notes = join(dir, "notes.md");
 function check(
@@ -14,16 +29,18 @@ function check(
 	text = "Fixes recurring payment dates.",
 	changed: string[] = [],
 	errors: string[] = [],
+	changedNames: string[] = [],
 ) {
 	writeFileSync(
 		facts,
 		JSON.stringify({
 			package: "payrule",
 			previous: { version: "1.2.3" },
-			api: { removed: [], changed: [] },
+			api: { removed: [], changed: changedNames.map((name) => ({ name })) },
 			behaviour: { changed: changed.map((series) => ({ series })), errors },
 			minimumBump: "patch",
-			allowedIdentifiers: [],
+			allowedIdentifiers,
+			allowedLiterals,
 		}),
 	);
 	writeFileSync(notes, text);
@@ -99,4 +116,29 @@ it("stops a release when the current build throws on a fixture", () => {
 	const result = check("1.2.4", "Fixes", [], ["Salary failed"]);
 	expect(result.status).toBe(1);
 	expect(result.stderr).toContain("Salary failed");
+});
+
+it("requires a changed export by name even when it is part of the package name", () => {
+	const run = (text: string) => check("2.0.0", text, [], [], ["Rule"]);
+	const missing = run("# PayRule 2.0.0");
+	expect(missing.status).toBe(1);
+	expect(missing.stderr).toContain("`Rule` was removed or changed");
+	const explained = run("# PayRule 2.0.0\n\nThe `Rule` type changed.");
+	expect(explained.status, explained.stderr).toBe(0);
+});
+
+it("allows literal options without treating them as methods", () => {
+	const option = check(
+		"1.2.4",
+		"Set the collision policy on `engine.moveException()` to `merge`.",
+	);
+	expect(option.status, option.stderr).toBe(0);
+	const values = check(
+		"1.2.4",
+		"Pass `Date`, `null` or `undefined`, and set `includeCancelled` to `true` or `false`.",
+	);
+	expect(values.status, values.stderr).toBe(0);
+	const method = check("1.2.4", "Call `engine.replace()`.");
+	expect(method.status).toBe(1);
+	expect(method.stderr).toContain("names replace");
 });

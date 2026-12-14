@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import { createEngine, type Rule } from "../../src";
+import { derive } from "./explain";
 import {
 	type PlaygroundState,
 	initialState,
@@ -15,6 +16,41 @@ const engine = createEngine();
 const start = "2026-01-31";
 
 describe("editing a schedule", () => {
+	it("starts a weekly form on the actual weekday even for years before 100", () => {
+		expect(toForm("0001-01-01", { freq: "weekly" }).weekdays).toEqual(["MO"]);
+	});
+
+	it("keeps the editor, ledger and date card in sync when the stored changes are out of order", () => {
+		const from = "2026-02-01";
+		const series: PlaygroundState["series"] = {
+			start: "2026-01-01",
+			rule: { freq: "monthly" },
+			changes: [
+				{ from: "2026-06-01", shift: 5 },
+				{ from, start: "2026-02-20", payment: { grace: 1 }, shift: 2 },
+				{ from, rule: { freq: "monthly" }, payment: { grace: 4 }, shift: 1 },
+			],
+		};
+		const state = { ...initialState, series };
+		const { rows } = buildRows(state, engine.compile(series), 2);
+		const row = rows[1];
+		expect(row.original).toBe("2026-02-20");
+		expect(row.changeStarts.map(({ change }) => change.shift)).toEqual([1, 2]);
+		expect(scheduleAt(series, engine, row.original)).toMatchObject({
+			anchor: "2026-02-20",
+			payment: { grace: 1 },
+			rule: { byMonthDay: [20] },
+		});
+		const steps = derive(row, state, engine);
+		expect(steps[0].why).toContain("20th");
+		expect(steps.map(({ label, date }) => [label, date])).toEqual([
+			["Rule", "2026-02-20"],
+			["Shifted", "2026-02-22"],
+			["Grace", "2026-02-23"],
+			["Due", "2026-02-23"],
+		]);
+	});
+
 	it.each([5, 25])(
 		"resets a previous shift when moving the same payment to day %i",
 		(day) => {

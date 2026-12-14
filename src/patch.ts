@@ -1,0 +1,106 @@
+import { PayruleError } from "./errors";
+
+/**
+ * A copy of a patch's plain objects and arrays, all the way down, frozen: what a compiled
+ * series keeps, so changing the input afterwards, or a patch it returned, changes nothing.
+ * Other values (a `Date`, a `Map`, a class instance) are kept as they are.
+ */
+function frozenCopy<T>(value: T): T {
+	if (Array.isArray(value)) return Object.freeze(value.map(frozenCopy)) as T;
+	if (value === null || typeof value !== "object") return value;
+	const prototype: unknown = Object.getPrototypeOf(value);
+	if (prototype !== Object.prototype && prototype !== null) return value;
+	return Object.freeze(
+		Object.fromEntries(
+			Object.entries(value).map(([key, inner]) => [key, frozenCopy(inner)]),
+		),
+	) as T;
+}
+
+const fieldsOf = (patch: unknown) =>
+	Object.entries(patch ?? {}).filter(([, value]) => value !== undefined);
+
+export function patchKeys(patch: unknown): string[] {
+	return fieldsOf(patch).map(([key]) => key);
+}
+
+/** Copies the set fields of `patch` over `base`; `undefined` means "not set". */
+export function mergePatch<P>(
+	base: P | undefined,
+	patch: P | null | undefined,
+): P | undefined {
+	if (patch == null) return base;
+	// Object spread creates own data properties even for "__proto__".
+	return { ...base, ...Object.fromEntries(fieldsOf(patch)) } as P;
+}
+
+/** Only a patch with at least one defined field contributes data to an occurrence. */
+export function compiledPatch<P>(
+	previous: P | undefined,
+	patch: P | null | undefined,
+): P | undefined {
+	if (patch == null) return previous;
+	const fields = fieldsOf(patch);
+	if (!fields.length) return previous;
+	const copied = Object.fromEntries(
+		fields.map(([key, value]) => [key, frozenCopy(value)]),
+	);
+	return Object.freeze(
+		previous === undefined ? copied : { ...previous, ...copied },
+	) as P;
+}
+
+/**
+ * A value as text, to compare: the same whatever order an object's fields were written in, and
+ * different for different values of different types. Every value is tagged with its type, so
+ * `100n`, `100`, `"100"` and `{ bigint: "100" }` are four values; a string is quoted, so no
+ * string reads as anything else. A field set to `undefined` is no field, as in a patch.
+ */
+function canonical(value: unknown, ancestors = new Set<object>()): string {
+	if (value === undefined) return "u";
+	if (value === null) return "n";
+	switch (typeof value) {
+		case "string":
+			return `s${JSON.stringify(value)}`;
+		case "bigint":
+			return `i${value.toString()}`;
+		case "object":
+			break;
+		case "function":
+		case "symbol":
+			throw new PayruleError(`Cannot compare a ${typeof value} patch value`);
+		default:
+			// Numbers (with -0 and NaN as themselves) and booleans.
+			return `${typeof value}${Object.is(value, -0) ? "-0" : String(value as number | boolean)}`;
+	}
+	if (value instanceof Date) return `t${value.getTime()}`;
+	const tag = Object.prototype.toString.call(value);
+	if (tag === "[object Temporal.PlainDate]")
+		return `p${(value as { toJSON(): string }).toJSON()}`;
+	if (ancestors.has(value))
+		throw new PayruleError("Cannot compare a cyclic patch value");
+	ancestors.add(value);
+	const inner = (v: unknown) => canonical(v, ancestors);
+	let result: string;
+	if (Array.isArray(value)) result = `[${Array.from(value, inner).join(",")}]`;
+	else if (value instanceof Map) {
+		const entries = Array.from(value, ([k, v]) =>
+			JSON.stringify([inner(k), inner(v)]),
+		);
+		result = `m[${entries.sort().join(",")}]`;
+	} else {
+		const proto: unknown = Object.getPrototypeOf(value);
+		if (proto !== null && proto !== Object.prototype)
+			throw new PayruleError(`Cannot compare a patch value of type ${tag}`);
+		const fields = fieldsOf(value)
+			.sort(([a], [b]) => (a < b ? -1 : 1))
+			.map(([key, v]) => `${JSON.stringify(key)}:${inner(v)}`);
+		result = `{${fields.join(",")}}`;
+	}
+	ancestors.delete(value);
+	return result;
+}
+
+export function sameValue(a: unknown, b: unknown): boolean {
+	return canonical(a) === canonical(b);
+}

@@ -49,7 +49,7 @@
 		"fix": "vp check --fix",
 		"test": "vp test run",
 		"test:all": "pnpm coverage && pnpm docs:test && pnpm demo:test && pnpm test:tear && pnpm test:exhaustive && pnpm test:mutation && pnpm test:replay && pnpm test:formal && pnpm test:cycle && pnpm test:mutation:sweep",
-		"test:tear": "tear test tests/edits.tear.ts tests/exceptions.tear.ts demo/tests/wageso.tear.ts docs/src/playground.tear.ts --runs 500",
+		"test:tear": "bun scripts/models.ts --runs 500",
 		"test:formal": "bun scripts/formal.ts",
 		"test:cycle": "bun scripts/calendar-cycle.ts",
 		"test:fuzz": "node scripts/fuzz.ts",

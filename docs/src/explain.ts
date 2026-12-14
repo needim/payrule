@@ -1,20 +1,10 @@
-import type { Calendar, Engine, PaymentPolicy, Rule } from "../../src";
+import { termsAt } from "./timeline";
+import { addDays } from "../../shared/dates";
+import type { Calendar, Engine } from "../../src";
 import type { PlaygroundState } from "./model";
-import { dayUnit, describe, formatDate, WEEKDAYS } from "./schedule";
+import { dayUnit, describe } from "./schedule";
+import { formatDate, weekdayLabel } from "./date-labels";
 import { HOLIDAYS_KNOWN, holidayName, type Row } from "./support";
-
-/** Whether the occurrence depends on a day outside the calendar's `covers`. */
-const isProvisional = (
-	engine: Engine<string>,
-	series: PlaygroundState["series"],
-	original: string,
-) => {
-	try {
-		return engine.compile(series).provisional(original);
-	} catch {
-		return false;
-	}
-};
 
 /** One step from the rule's date to the due date. */
 export interface Derivation {
@@ -32,9 +22,6 @@ const ROLL_WORDS: Record<string, string> = {
 		"the business day before, or the next if that changes the month",
 };
 
-const weekdayOf = (iso: string) =>
-	WEEKDAYS[(new Date(`${iso}T00:00:00Z`).getUTCDay() + 6) % 7];
-
 /** Why a date isn't a business day, as the engine's calendar sees it: a holiday by name, or a weekend day. */
 const closedBecause = (
 	iso: string,
@@ -45,14 +32,8 @@ const closedBecause = (
 		return name ? `a holiday (${name})` : "a holiday";
 	}
 	return calendar.isWeekend(iso)
-		? `a weekend day (${weekdayOf(iso)?.long})`
+		? `a weekend day (${weekdayLabel(iso)?.long})`
 		: undefined;
-};
-
-const addDays = (iso: string, days: number) => {
-	const date = new Date(`${iso}T00:00:00Z`);
-	date.setUTCDate(date.getUTCDate() + days);
-	return date.toISOString().slice(0, 10);
 };
 
 /**
@@ -61,39 +42,22 @@ const addDays = (iso: string, days: number) => {
  * that part of the policy, so the story can't drift from what the engine does.
  */
 export function derive(
-	row: Pick<Row, "original" | "occurrence">,
+	row: Pick<Row, "original" | "occurrence" | "provisional">,
 	state: PlaygroundState,
 	engine: Engine<string>,
 ): Derivation[] {
 	const occurrence = row.occurrence;
 	const { series } = state;
-	const changes = series.changes ?? [];
 	const steps: Derivation[] = [];
-
-	// The rule in effect: the last change before the date that set one, or the series' own.
-	let rule: Rule | null | undefined = series.rule;
-	let start = series.start;
-	let payment: PaymentPolicy | null | undefined = series.payment;
-	let ruleFrom: string | undefined;
-	let shift = 0;
-	let shiftFrom: string | undefined;
-	for (const change of changes) {
-		if (change.from > row.original) break;
-		if (change.rule !== undefined) {
-			rule = change.rule;
-			start = change.start ?? change.from;
-			ruleFrom = change.from;
-		}
-		if (change.payment !== undefined) payment = change.payment;
-		if (change.shift != null) {
-			shift = change.shift;
-			shiftFrom = change.from;
-		}
-	}
+	const { rule, anchor, phase, payment, shift, shiftFrom } = termsAt(
+		series,
+		row.original,
+	);
+	const ruleFrom = phase?.from;
 	steps.push({
 		label: "Rule",
 		date: row.original,
-		why: `${describe(start, rule).split(", from")[0]}${ruleFrom ? `, from ${formatDate(ruleFrom)} on` : ""}`,
+		why: `${describe(anchor, rule).summary}${ruleFrom ? `, from ${formatDate(ruleFrom)} on` : ""}`,
 	});
 
 	const exception = series.exceptions?.find((e) => e.date === row.original);
@@ -156,7 +120,7 @@ export function derive(
 			(occurrence.dueDate === occurrence.date
 				? "On the date itself"
 				: "After the payment policy") +
-			(isProvisional(engine, series, row.original)
+			(row.provisional
 				? `; provisional: it depends on days outside ${formatDate(HOLIDAYS_KNOWN.from)}–${formatDate(HOLIDAYS_KNOWN.to)}, when the holidays are known, so it may still move`
 				: ""),
 	});

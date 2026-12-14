@@ -11,7 +11,6 @@ import { newStory, type Step } from "./story";
 it("keeps the visible ledger length through edits and restores each story's own length", () => {
 	const create: Step = {
 		op: { type: "create" },
-		tone: "create",
 		text: "Created",
 	};
 	const initial: History = { now: newStory([create]), past: [], future: [] };
@@ -20,7 +19,6 @@ it("keeps the visible ledger length through edits and restores each story's own 
 		"Paid",
 		appendStep(initial.now, {
 			op: { type: "paid", date: "2026-05-01", paid: true },
-			tone: "paid",
 			text: "Paid",
 		}),
 	);

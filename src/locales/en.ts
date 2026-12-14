@@ -1,5 +1,5 @@
 import type { RuleDays, RuleLocale, RuleParts } from "../describe";
-import type { WeekdayCode } from "../rule";
+import type { WeekdayCode } from "../weekdays";
 
 const WEEKDAYS: Record<WeekdayCode, string> = {
 	MO: "Monday",

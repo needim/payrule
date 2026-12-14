@@ -289,7 +289,7 @@ describe("endBefore", () => {
 	});
 });
 
-describe("found in a third review", () => {
+describe("editing stored records and validating their dates", () => {
 	const monthly: Series<string, Bill> = {
 		start: "2026-01-01",
 		rule: { freq: "monthly" },
@@ -471,6 +471,22 @@ describe("rescheduleFrom", () => {
 			.compile(series)
 			.between(from, to)
 			.map((o) => o.date);
+
+	it("honours the replacement rule's explicit installment count", () => {
+		const start = "2026-01-01";
+		const moved = engine.rescheduleFrom(
+			{ start, rule: { freq: "daily", count: 2 } },
+			start,
+			{ freq: "weekly", count: 3 },
+		);
+		const plan = engine.compile(moved);
+		expect(plan.between(start, "2026-01-31").map((o) => o.date)).toEqual([
+			start,
+			"2026-01-08",
+			"2026-01-15",
+		]);
+		expect(plan.size()).toBe(3);
+	});
 
 	it("an earlier day: the occurrence itself moves to it, no month is lost", () => {
 		const moved = engine.rescheduleFrom(rent, "2026-06-15", {

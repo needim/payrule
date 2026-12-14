@@ -1,3 +1,5 @@
+import { termsAt } from "./timeline";
+import { addDays } from "../../shared/dates";
 import {
 	type Change,
 	type Engine,
@@ -156,21 +158,6 @@ const withSeries = (
 	series: clean(series),
 });
 
-const addDays = (iso: string, days: number) => {
-	const date = new Date(`${iso}T00:00:00Z`);
-	date.setUTCDate(date.getUTCDate() + days);
-	return date.toISOString().slice(0, 10);
-};
-
-export const dayDiff = (from: string, to: string) =>
-	Math.round(
-		(Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) /
-			86_400_000,
-	);
-
-// The edits themselves are PayRule's: `editOccurrence` and `editFollowing` merge into the
-// exception or change a date already has and keep the lists sorted. What is here is what the
-// playground decides around them: which fields an action sets.
 const editException = (
 	engine: Engine<string>,
 	state: PlaygroundState,
@@ -198,21 +185,8 @@ function addChange(
 	return withSeries(state, engine.editFollowing(state.series, from, change));
 }
 
-/** The last stored shift in date order applies through every change that omits it. */
-function shiftAt(series: PlaygroundSeries, original: string) {
-	let from = "";
-	let shift = 0;
-	for (const c of series.changes ?? []) {
-		if (c.shift != null && c.from <= original && c.from >= from) {
-			from = c.from;
-			shift = c.shift;
-		}
-	}
-	return shift;
-}
-
 function moveAt(state: PlaygroundState, original: string, target: string) {
-	return target === addDays(original, shiftAt(state.series, original))
+	return target === addDays(original, termsAt(state.series, original).shift)
 		? null
 		: target;
 }
@@ -261,7 +235,7 @@ export function editFollowing(
 		from: original,
 		...(keys.length && { patch }),
 		...(days !== undefined && {
-			shift: shiftAt(state.series, original) + days,
+			shift: termsAt(state.series, original).shift + days,
 		}),
 	});
 	const moveTo = target
@@ -332,22 +306,8 @@ export const restore = (
 	original: string,
 ) => editException(engine, state, original, { cancelled: null });
 
-function phaseAt(series: PlaygroundSeries, original: string) {
-	let phase: Change<string, Patch> | undefined;
-	for (const c of series.changes ?? []) {
-		if (
-			c.rule !== undefined &&
-			c.from <= original &&
-			(!phase || c.from >= phase.from)
-		)
-			phase = c;
-	}
-	return phase;
-}
-
 function isOnce(series: PlaygroundSeries, original: string) {
-	const phase = phaseAt(series, original);
-	const rule = phase ? phase.rule : series.rule;
+	const { rule } = termsAt(series, original);
 	return !rule || isOneOffRule(rule);
 }
 
@@ -586,35 +546,19 @@ export function scheduleAt(
 	engine: Engine<string>,
 	original: string,
 ) {
-	let rule = series.rule;
-	let payment = series.payment;
-	let anchor = series.start;
-	let until: string | undefined;
-	for (const change of [...(series.changes ?? [])].sort((a, b) =>
-		a.from.localeCompare(b.from),
-	)) {
-		if (change.from > original) {
-			if (change.rule !== undefined) {
-				until = change.from;
-				break;
-			}
-			continue;
-		}
-		if (change.rule !== undefined) {
-			rule = change.rule;
-			anchor = change.from;
-		}
-		if (change.start != null) anchor = change.start;
-		if (change.payment !== undefined) payment = change.payment;
-	}
-	if (!rule || isOneOffRule(rule)) return { rule: null, payment, anchor };
-	const source = rule;
-	rule = { ...rule };
+	const {
+		rule: source,
+		payment,
+		anchor,
+		nextPhase,
+	} = termsAt(series, original);
+	if (!source || isOneOffRule(source)) return { rule: null, payment, anchor };
+	const rule = { ...source };
 	if (rule.count != null) {
 		const compiled = engine.compile(fullSchedule(series));
 		let remaining = 0;
 		for (const day of compiled.originals(original)) {
-			if (until && day >= until) break;
+			if (nextPhase && day >= nextPhase) break;
 			if (++remaining === rule.count) break;
 		}
 		rule.count = remaining;
@@ -814,7 +758,7 @@ export function scheduleFrom(
 		policy,
 	);
 	if (end === "never") {
-		const phase = phaseAt(changed, original);
+		const { phase } = termsAt(changed, original);
 		changed.changes = changed.changes?.map((c) =>
 			c === phase ? { ...c, rule } : c,
 		);

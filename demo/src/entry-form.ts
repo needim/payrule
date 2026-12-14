@@ -1,0 +1,340 @@
+import { type CompiledSeries, type Engine, type Series } from "payrule";
+import { addDays, yearAheadEnd } from "./dates.ts";
+import {
+	type Entry,
+	type EntryOccurrence,
+	type Draft,
+	type EntrySeries,
+	type Patch,
+	type Kind,
+	amountOn,
+	compiledOf,
+	exceptionsOf,
+	exceptionOf,
+	untouched,
+	createEntry,
+	newSeries,
+	planPayment,
+	planRule,
+	protectPast,
+} from "./model.ts";
+import { nextDue } from "./ledger.ts";
+import { changeAmount } from "./prices.ts";
+import { carryInstallments, PriceConflict } from "./installments.ts";
+
+// Even an unedited schedule can have history, including an early rolled due date.
+export const isLocked = (
+	engine: Engine<string>,
+	entry: Entry,
+	today: string,
+): boolean =>
+	!untouched(entry) ||
+	(entry.plan.repeat !== "once" &&
+		compiledOf(engine, entry.series).previous(today, { by: "dueDate" }) !==
+			null);
+
+function* editableDates(
+	engine: Engine<string>,
+	series: EntrySeries,
+	plan: CompiledSeries<string, Patch>,
+	today: string,
+) {
+	// Imported shifts and grace periods can reach past the previous business day.
+	if (
+		series.payment?.grace ||
+		series.changes?.some((c) => c.shift || c.payment?.grace)
+	)
+		return yield* plan.originals();
+	const floor = engine
+		.calendar(series.calendar ?? undefined)
+		.addBusinessDays(today, -1);
+	const earlier = new Set<string>();
+	for (const { date, moveTo, dueDate } of exceptionsOf(series))
+		if (date < floor && (moveTo || dueDate)) earlier.add(date);
+	yield* [...earlier].sort();
+	yield* plan.originals(floor);
+}
+
+function firstEditable(
+	engine: Engine<string>,
+	entry: Entry,
+	today: string,
+	rescheduling = false,
+) {
+	const plan = compiledOf(engine, entry.series);
+	let original: string | null = null;
+	let active: string | null = null;
+	let unpaid: string | null = null;
+	// Following edits start in original order, but a roll or a move can leave
+	// a payment due today long after its original date.
+	for (const date of editableDates(engine, entry.series, plan, today)) {
+		const row = plan.occurrence(date);
+		if (!row || row.dueDate < today) continue;
+		if (rescheduling && date < today && row.moved) continue;
+		original ??= date;
+		if (row.cancelled) continue;
+		active ??= date;
+		if (row.patch?.paid) continue;
+		unpaid = date;
+		break;
+	}
+	return { original, active, unpaid };
+}
+
+export const nextPayment = (
+	engine: Engine<string>,
+	entry: Entry,
+	today: string,
+): string | null => firstEditable(engine, entry, today).active;
+
+const oneOffDate = (engine: Engine<string>, { series }: Entry) =>
+	compiledOf(engine, series).occurrence(series.start)?.date ?? series.start;
+
+export function draftOf(
+	engine: Engine<string>,
+	entry: Entry,
+	today: string,
+): Draft {
+	const editable = firstEditable(engine, entry, today);
+	const next =
+		entry.plan.repeat === "once"
+			? entry.series.start
+			: (editable.unpaid ?? editable.active);
+	return {
+		name: entry.name,
+		kind: entry.kind,
+		amount: next ? amountOn(engine, entry, next) : entry.amount,
+		person: entry.person,
+		start:
+			entry.plan.repeat === "once"
+				? oneOffDate(engine, entry)
+				: entry.series.start,
+		plan: entry.plan,
+	};
+}
+
+// A locked entry keeps its past schedule. Name, person and kind apply to the whole entry.
+export function updateEntry(
+	engine: Engine<string>,
+	entry: Entry,
+	draft: Draft,
+	today: string,
+): Entry {
+	const base = {
+		...entry,
+		name: draft.name,
+		kind: draft.kind,
+		person: draft.person,
+	};
+	if (!isLocked(engine, entry, today)) return createEntry(entry.id, draft);
+
+	if (entry.plan.repeat === "once") {
+		const from = entry.series.start;
+		const dateChanged = draft.start !== oneOffDate(engine, entry);
+		const start = dateChanged ? draft.start : from;
+		const plan = { ...entry.plan, roll: draft.plan.roll };
+		let series: EntrySeries = {
+			...entry.series,
+			start,
+			payment: planPayment(plan),
+		};
+		// The payment's own amount (one paid differently) stays unless the form changes it.
+		const changed = draft.amount !== amountOn(engine, entry, from);
+		if (exceptionOf(entry, from)) {
+			// A new one-off date supersedes an earlier move.
+			if (start !== from) series = engine.moveException(series, from, start);
+			if (dateChanged || changed)
+				series = engine.editOccurrence(series, start, {
+					...(dateChanged && { moveTo: null }),
+					...(changed && { unset: ["amount"] }),
+				});
+		}
+		return {
+			...base,
+			amount: changed ? draft.amount : entry.amount,
+			plan,
+			series,
+		};
+	}
+
+	const plan = {
+		...entry.plan,
+		repeat: draft.plan.repeat,
+		roll: draft.plan.roll,
+	};
+	const repeatChanged = plan.repeat !== entry.plan.repeat;
+	const rollChanged = plan.roll !== entry.plan.roll;
+	const current = firstEditable(engine, entry, today);
+	if (!current.active) return base;
+	// A new cadence starts at the next original. Earlier installments moved
+	// into that period keep their dates and their own terms.
+	const {
+		original: from,
+		active,
+		unpaid: priceDate,
+	} = repeatChanged ? firstEditable(engine, entry, today, true) : current;
+	if (!from || !active) throw new PriceConflict("schedule");
+	// A bulk price starts with the next unpaid installment. The schedule
+	// still has to carry any earlier cancellations or payments along with it.
+	const selected = priceDate ?? active;
+	const amountChanged =
+		draft.amount !== amountOn(engine, entry, current.unpaid ?? current.active);
+	if (amountChanged && !priceDate)
+		throw new PriceConflict(current.unpaid ? "schedule" : "paid");
+	const priced = amountChanged
+		? changeAmount(engine, entry, selected, draft.amount, "following", today)
+		: entry;
+	let series = priced.series;
+	const rule = planRule({ ...plan, count: null });
+	if (repeatChanged && rule) {
+		series = engine.rescheduleFrom(series, from, rule, {
+			payment: planPayment(plan),
+			...(amountChanged &&
+				selected === from && { patch: { amount: draft.amount } }),
+		});
+		series = carryInstallments(engine, priced, {
+			kind: "schedule",
+			from,
+			series,
+			active: amountChanged ? selected : active,
+			...(amountChanged && { newPrice: draft.amount }),
+		});
+	} else if (rollChanged)
+		series = engine.editFollowing(series, from, { payment: planPayment(plan) });
+
+	protectPast(engine, entry, series, from, today);
+	return { ...base, plan, series };
+}
+
+function firstActive(
+	plan: CompiledSeries<string, Patch>,
+	from: string,
+): EntryOccurrence | null {
+	for (const original of plan.originals(from)) {
+		const payment = plan.occurrence(original);
+		if (payment && !payment.cancelled) return payment;
+	}
+	return null;
+}
+
+function previewWindow(
+	engine: Engine<string>,
+	entry: Entry,
+	saved: Entry,
+	today: string,
+): { first: EntryOccurrence | null; from: string } {
+	const after = compiledOf(engine, saved.series);
+	if (!isLocked(engine, entry, today) || entry.plan.repeat === "once") {
+		const first = firstActive(after, saved.series.start);
+		return {
+			first,
+			from: first && first.dueDate < today ? first.dueDate : today,
+		};
+	}
+	let earliest: EntryOccurrence | undefined;
+	if (
+		entry.plan.repeat !== saved.plan.repeat ||
+		entry.plan.roll !== saved.plan.roll
+	) {
+		const before = compiledOf(engine, entry.series);
+		const { from } = after.bounds();
+
+		if (from < today)
+			for (const payment of after.between(from, addDays(today, -1), {
+				by: "dueDate",
+			})) {
+				const prior = before.occurrence(payment.originalDate);
+				if (prior && !prior.cancelled && prior.dueDate === payment.dueDate)
+					continue;
+				earliest ??= payment;
+				if (!payment.patch?.paid)
+					return { first: payment, from: earliest.dueDate };
+			}
+	}
+	return {
+		first:
+			nextDue(engine, [saved], today)?.occurrence ??
+			earliest ??
+			after.next(today, { by: "dueDate", inclusive: true }),
+		from: earliest?.dueDate ?? today,
+	};
+}
+
+type PaymentChanges = { changed: number; added: number; removed: number };
+
+export function previewEdit(
+	engine: Engine<string>,
+	entry: Entry,
+	draft: Draft,
+	today: string,
+): { saved: Entry; first: EntryOccurrence | null; change: PaymentChanges } {
+	const saved = updateEntry(engine, entry, draft, today);
+	const { first, from } = previewWindow(engine, entry, saved, today);
+	if (entry.series === saved.series && entry.kind === saved.kind)
+		return { saved, first, change: { changed: 0, added: 0, removed: 0 } };
+
+	const payments = ({
+		series,
+		amount,
+		kind,
+	}: Entry): Series<string, Patch & { kind?: Kind }> => ({
+		...series,
+		changes: [
+			// Keep defaults below both the first schedule and any dated override.
+			{
+				from: series.start,
+				...(series.rule && { rule: series.rule }),
+				patch: { amount, kind },
+			},
+			...(series.changes ?? []),
+		],
+	});
+	const to = yearAheadEnd(today);
+	// diff pairs payments by date. Include dates rolled into this due window
+	// from either side, then count only payments visible in the ledger.
+	let start = from;
+	let end = to;
+	for (const { series } of [entry, saved]) {
+		for (const { date } of compiledOf(engine, series).between(from, to, {
+			by: "dueDate",
+		})) {
+			if (date < start) start = date;
+			if (date > end) end = date;
+		}
+	}
+	const diff = engine.diff(payments(entry), payments(saved), start, end);
+	const visible = (row: EntryOccurrence) =>
+		!row.cancelled && row.dueDate >= from && row.dueDate <= to;
+	const change = {
+		changed: 0,
+		added: diff.added.filter(visible).length,
+		removed: diff.removed.filter(visible).length,
+	};
+	for (const { before, after } of diff.changed) {
+		if (!visible(before) && !visible(after)) continue;
+		// Preserving a receipt can change its stored metadata alone.
+		if (!before.cancelled && !after.cancelled) {
+			if (
+				before.originalDate !== after.originalDate ||
+				before.date !== after.date ||
+				before.dueDate !== after.dueDate ||
+				before.patch?.amount !== after.patch?.amount ||
+				before.patch?.kind !== after.patch?.kind ||
+				before.patch?.paid !== after.patch?.paid
+			)
+				change.changed++;
+		} else if (!before.cancelled) change.removed++;
+		else if (!after.cancelled) change.added++;
+	}
+	return { saved, first, change };
+}
+
+export function previewDates(
+	engine: Engine<string>,
+	draft: Draft,
+	count: number,
+): EntryOccurrence[] {
+	return engine
+		.compile(newSeries(draft.start, draft.plan))
+		.upcoming(draft.start, count, { by: "date" });
+}

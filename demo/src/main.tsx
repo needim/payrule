@@ -10,7 +10,7 @@ import { createRoot } from "react-dom/client";
 import { App } from "./App.tsx";
 import { localToday } from "./dates.ts";
 import { makeEngine } from "./model.ts";
-import { load } from "./store.ts";
+import { initialState } from "./store.ts";
 import { dataset, datasetOf } from "./worst.ts";
 
 const today = localToday(new Date());
@@ -26,7 +26,9 @@ if (root)
 		<StrictMode>
 			<App
 				today={today}
-				{...(entries && { fixed: { ...load(today), entries } })}
+				{...(entries && {
+					fixed: { ...initialState(null, today, navigator.language), entries },
+				})}
 			/>
 		</StrictMode>,
 	);

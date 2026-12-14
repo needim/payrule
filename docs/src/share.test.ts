@@ -4,7 +4,7 @@ import { SCENARIOS } from "./scenarios";
 import { decodeShared, encodeShared, type Shared } from "./share";
 
 const sample: Shared = {
-	steps: [{ op: { type: "create" }, text: "Created", tone: "create" }],
+	steps: [{ op: { type: "create" }, text: "Created" }],
 	selected: 0,
 	weekendDays: [6, 7],
 	useHolidays: true,
@@ -15,7 +15,8 @@ const plain = (input: unknown) =>
 	`#s=${Buffer.from(JSON.stringify(input)).toString("base64url")}`;
 
 it("keeps plain links without an ID and compressed stories with their original steps", async () => {
-	expect(await decodeShared(plain(sample))).toEqual(sample);
+	const legacy = { ...sample, steps: [{ ...sample.steps[0], tone: "create" }] };
+	expect(await decodeShared(plain(legacy))).toEqual(legacy);
 	for (const scenario of SCENARIOS) {
 		const steps = scenario.build(createEngine());
 		const story = { ...sample, steps, selected: steps.length - 1 };
@@ -70,10 +71,7 @@ it.each([
 	async ({ end, rule, valid }) => {
 		const date = "2026-01-01";
 		const op = { type: "scheduleFrom", date, start: date, rule, end };
-		const steps = [
-			...sample.steps,
-			{ op, text: "Rescheduled", tone: "schedule" },
-		];
+		const steps = [...sample.steps, { op, text: "Rescheduled" }];
 		const story = { ...sample, steps, selected: 1 };
 		expect(await decodeShared(plain(story))).toEqual(valid ? story : null);
 	},
@@ -110,7 +108,7 @@ it.each([
 		rule: { freq: "weekly", interval: -1 },
 	},
 ])("rejects an unreadable $type operation", async (op) => {
-	const steps = [...sample.steps, { op, text: "Bad edit", tone: "edit" }];
+	const steps = [...sample.steps, { op, text: "Bad edit" }];
 	expect(await decodeShared(plain({ ...sample, steps }))).toBeNull();
 });
 
@@ -119,7 +117,6 @@ it("rejects an incomplete entry before a story renders it", async () => {
 		{
 			op: { type: "create", entry: { series: { start: "2026-01-01" } } },
 			text: "Bad entry",
-			tone: "create",
 		},
 	];
 	expect(await decodeShared(plain({ ...sample, steps }))).toBeNull();
@@ -134,7 +131,6 @@ it.each([
 	async ({ replacements }) => {
 		const paid = {
 			text: "Paid",
-			tone: "paid",
 			op: { type: "paid", date: "2026-01-01", paid: true },
 			replacements,
 		};

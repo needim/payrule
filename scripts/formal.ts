@@ -1,5 +1,3 @@
-// TLC explores the finite model. Its actual states supply the expectations for
-// the public TypeScript API after rescheduling, compaction and deferral.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";

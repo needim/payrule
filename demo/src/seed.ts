@@ -2,14 +2,8 @@
 // today, so there is always something paid, something overdue and something coming.
 import type { Engine } from "payrule";
 import { addDays, addMonths, monthOf, monthStart } from "./dates.ts";
-import {
-	changeAmount,
-	createEntry,
-	type Draft,
-	type Entry,
-	markPaid,
-	type Plan,
-} from "./model.ts";
+import { createEntry, type Draft, type Entry, type Plan } from "./model.ts";
+import { changeAmount, markPaid } from "./prices.ts";
 
 type Lang = "tr" | "en";
 

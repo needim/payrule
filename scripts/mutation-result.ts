@@ -36,13 +36,16 @@ function interrupted({ code, data }: VitestRun): boolean {
 	);
 }
 
+export type RunMode = "parallel" | "serial";
+
 export async function evaluate(
-	run: (bail: boolean) => Promise<VitestRun | null>,
+	run: (mode: RunMode) => Promise<VitestRun | null>,
 	baseline?: number,
 ): Promise<Result> {
-	let attempt = await run(true);
+	let attempt = await run("parallel");
+	// Keep bail enabled. A later test may try to exhaust a mutated open series.
 	if (baseline !== undefined && attempt && interrupted(attempt))
-		attempt = await run(false);
+		attempt = await run("serial");
 	if (!attempt) return { outcome: "timeout", passed: 0 };
 
 	const { code, data, log } = attempt;

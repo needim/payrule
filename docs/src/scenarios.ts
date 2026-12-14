@@ -1,11 +1,10 @@
 import type { Engine } from "../../src";
 import { type PlaygroundState, initialState } from "./model";
-import { describe, formatDate } from "./schedule";
-import { applyOp, type Op, type Step, type Tone } from "./story";
+import { formatDate } from "./date-labels";
+import { describe } from "./schedule";
+import { applyOp, type Op, type Step } from "./story";
 import { formatMoney } from "./support";
 
-/** A ready-made story that shows one part of payrule at work. */
-/** The menu's sections: what a story is mostly about. */
 export const SCENARIO_GROUPS = [
 	{ id: "edits", label: "Edits" },
 	{ id: "schedules", label: "Schedules" },
@@ -35,28 +34,38 @@ export function originalAt(
 	throw new Error(`No occurrence #${n}`);
 }
 
-/** Writes a story step by step, keeping the state so later steps can find their occurrences. */
-function author(engine: Engine<string>, entry: PlaygroundState) {
-	const { data, series } = entry;
-	const schedule = describe(
+export const DEFAULT_SCENARIO = "salary";
+
+function createStep(entry?: PlaygroundState): Step {
+	const { data, series } = entry ?? initialState;
+	const { summary, detail } = describe(
 		series.start,
-		series.rule ?? null,
-		series.payment ?? undefined,
+		series.rule,
+		series.payment,
 	);
-	const steps: Step[] = [
-		{
-			op: { type: "create", entry },
-			text: `Created ${data.name}`,
-			detail: `${formatMoney(data.amount)} ${data.type}, ${schedule.charAt(0).toLowerCase()}${schedule.slice(1)}`,
-			tone: "create",
-		},
-	];
+	const schedule = entry
+		? detail
+		: `${summary} from ${formatDate(series.start).replace(/^0/, "")}`;
+	return {
+		op: entry
+			? { type: "create", entry }
+			: { type: "create", scenarioId: DEFAULT_SCENARIO },
+		text: `Created ${data.name}`,
+		detail: `${formatMoney(data.amount)} ${data.type}, ${schedule.charAt(0).toLowerCase()}${schedule.slice(1)}`,
+	};
+}
+
+export const firstStep = createStep();
+
+// Build as we go so each step can find its target after earlier edits.
+function author(engine: Engine<string>, entry: PlaygroundState) {
+	const steps = [createStep(entry)];
 	let state = entry;
 	return {
 		steps,
 		at: (n: number) => originalAt(engine, state, n),
-		add(op: Op, text: string, tone: Tone, detail?: string) {
-			steps.push({ op, text, tone, ...(detail && { detail }) });
+		add(op: Op, text: string, detail?: string) {
+			steps.push({ op, text, ...(detail && { detail }) });
 			state = applyOp(state, op, engine);
 		},
 	};
@@ -69,18 +78,14 @@ const entry = (
 
 export const SCENARIOS: Scenario[] = [
 	{
-		id: "salary",
+		id: DEFAULT_SCENARIO,
 		group: "edits",
-		name: "Salary",
+		name: initialState.data.name,
 		shows:
 			"Edits one by one and from a date on, a skipped month, a raise, a new schedule",
 		build(engine) {
 			const s = author(engine, initialState);
-			s.add(
-				{ type: "paid", date: s.at(1), paid: true },
-				"marked as paid",
-				"paid",
-			);
+			s.add({ type: "paid", date: s.at(1), paid: true }, "marked as paid");
 			s.add(
 				{
 					type: "editOnly",
@@ -88,19 +93,16 @@ export const SCENARIOS: Scenario[] = [
 					patch: { amount: 62_500, note: "Year-end bonus" },
 				},
 				"amount ₺62.500",
-				"edit",
 				"Only this occurrence · note “Year-end bonus”",
 			);
 			s.add(
 				{ type: "deleteOnly", date: s.at(4) },
 				"cancelled",
-				"delete",
 				"Only this occurrence (unpaid leave)",
 			);
 			s.add(
 				{ type: "editFollowing", date: s.at(6), patch: { amount: 55_000 } },
 				"amount ₺55.000",
-				"edit",
 				"This and following occurrences (raise)",
 			);
 			const eighth = s.at(8);
@@ -112,19 +114,16 @@ export const SCENARIOS: Scenario[] = [
 					rule: { freq: "weekly", interval: 2, byWeekday: ["FR"] },
 				},
 				"every 2 weeks on Friday from here",
-				"schedule",
 				"After the 7th payment, paid biweekly",
 			);
 			s.add(
 				{ type: "editFollowing", date: s.at(8), patch: { amount: 27_500 } },
 				"amount ₺27.500",
-				"edit",
 				"This and following occurrences",
 			);
 			s.add(
 				{ type: "editOnly", date: s.at(3), patch: {}, moveTo: "2026-01-23" },
 				`moved to ${formatDate("2026-01-23")}`,
-				"edit",
 				"Only this occurrence",
 			);
 			return s.steps;
@@ -156,12 +155,10 @@ export const SCENARIOS: Scenario[] = [
 			s.add(
 				{ type: "paidUpTo", date: s.at(3) },
 				"and all before marked as paid",
-				"paid",
 			);
 			s.add(
 				{ type: "editFollowing", date: s.at(5), patch: { amount: 28_750 } },
 				"amount ₺28.750",
-				"edit",
 				"This and following occurrences (yearly increase)",
 			);
 			const eighth = s.at(8);
@@ -173,7 +170,6 @@ export const SCENARIOS: Scenario[] = [
 					rule: { freq: "monthly", byMonthDay: [31], skip: "omit" },
 				},
 				"monthly on the 31st, skipping shorter months",
-				"schedule",
 				"A month without a 31st has no payment",
 			);
 			return s.steps;
@@ -206,12 +202,10 @@ export const SCENARIOS: Scenario[] = [
 			s.add(
 				{ type: "paidUpTo", date: s.at(3) },
 				"and all before marked as paid",
-				"paid",
 			);
 			s.add(
 				{ type: "editOnly", date: s.at(4), patch: { amount: 22_340 } },
 				"amount ₺22.340",
-				"edit",
 				"Only this occurrence (a bigger statement)",
 			);
 			const seventh = s.at(7);
@@ -224,7 +218,6 @@ export const SCENARIOS: Scenario[] = [
 					payment: { grace: 10, roll: "modifiedFollowing" },
 				},
 				"due the next business day, unless it changes month",
-				"schedule",
 				"Modified following from here",
 			);
 			return s.steps;
@@ -256,7 +249,6 @@ export const SCENARIOS: Scenario[] = [
 			s.add(
 				{ type: "paidUpTo", date: s.at(5) },
 				"and all before marked as paid",
-				"paid",
 			);
 			s.add(
 				{
@@ -265,13 +257,11 @@ export const SCENARIOS: Scenario[] = [
 					patch: { amount: 30_000, note: "Paid extra" },
 				},
 				"amount ₺30.000",
-				"edit",
 				"Only this occurrence · note “Paid extra”",
 			);
 			s.add(
 				{ type: "deleteFollowing", date: s.at(10) },
 				"and following cancelled",
-				"delete",
 				"Paid off early: the series ends before it",
 			);
 			return s.steps;
@@ -304,18 +294,15 @@ export const SCENARIOS: Scenario[] = [
 			s.add(
 				{ type: "paidUpTo", date: s.at(2) },
 				"and all before marked as paid",
-				"paid",
 			);
 			s.add(
 				{ type: "editFollowing", date: s.at(5), patch: { amount: 5_000 } },
 				"amount ₺5.000",
-				"edit",
 				"This and following occurrences (the price goes up)",
 			);
 			s.add(
 				{ type: "defer", date: s.at(3) },
 				"postponed to the end",
-				"edit",
 				"Cancelled here, one more payment after the last, still ₺4.500",
 			);
 			return s.steps;
@@ -351,13 +338,11 @@ export const SCENARIOS: Scenario[] = [
 					payment: { grace: 3 },
 				},
 				"Three extra days to pay",
-				"schedule",
 				"Can gets three extra days for the last two installments, starting on 15 January.",
 			);
 			s.add(
 				{ type: "editFollowing", date: third, patch: { amount: 200 } },
 				"Course fee rises to ₺200",
-				"edit",
 				"The school raises its price for everyone from 15 January.",
 			);
 			const first = s.at(1);
@@ -369,7 +354,6 @@ export const SCENARIOS: Scenario[] = [
 					rule: { freq: "monthly" },
 				},
 				"First two installments now monthly",
-				"schedule",
 				"Can owes ₺200 on 1 February. The extra three days start with the third installment on 5 February.",
 			);
 			return s.steps;
@@ -400,18 +384,15 @@ export const SCENARIOS: Scenario[] = [
 			s.add(
 				{ type: "paidUpTo", date: s.at(4) },
 				"and all before marked as paid",
-				"paid",
 			);
 			s.add(
 				{ type: "editOnly", date: s.at(9), patch: {}, moveTo: "2026-04-30" },
 				`moved to ${formatDate("2026-04-30")}`,
-				"edit",
 				"Only this occurrence (1 May is a holiday)",
 			);
 			s.add(
 				{ type: "editFollowing", date: s.at(11), patch: { amount: 15_500 } },
 				"amount ₺15.500",
-				"edit",
 				"This and following occurrences",
 			);
 			return s.steps;
@@ -449,12 +430,10 @@ export const SCENARIOS: Scenario[] = [
 			s.add(
 				{ type: "paidUpTo", date: s.at(3) },
 				"and all before marked as paid",
-				"paid",
 			);
 			s.add(
 				{ type: "editFollowing", date: s.at(4), patch: { amount: 13_800 } },
 				"amount ₺13.800",
-				"edit",
 				"This and following occurrences (renewal)",
 			);
 			return s.steps;
@@ -482,12 +461,10 @@ export const SCENARIOS: Scenario[] = [
 			s.add(
 				{ type: "paidUpTo", date: s.at(4) },
 				"and all before marked as paid",
-				"paid",
 			);
 			s.add(
 				{ type: "scheduleFrom", date: s.at(5), start: s.at(5), rule: null },
 				"paused from here",
-				"schedule",
 				"No payments until it's back on",
 			);
 			s.add(
@@ -498,7 +475,6 @@ export const SCENARIOS: Scenario[] = [
 					rule: { freq: "monthly", byMonthDay: [3] },
 				},
 				"back on",
-				"schedule",
 				"Monthly again on the 3rd",
 			);
 			return s.steps;
@@ -530,18 +506,15 @@ export const SCENARIOS: Scenario[] = [
 			s.add(
 				{ type: "paidUpTo", date: s.at(4) },
 				"and all before marked as paid",
-				"paid",
 			);
 			s.add(
 				{ type: "paid", date: s.at(5), paid: true },
 				"marked as paid",
-				"paid",
 				"the last business day of May: the 26th, with the Sacrifice Feast after it",
 			);
 			s.add(
 				{ type: "editFollowing", date: s.at(7), patch: { amount: 41_400 } },
 				"amount ₺41.400",
-				"edit",
 				"This and following occurrences (yearly increase)",
 			);
 			s.add(
@@ -552,7 +525,6 @@ export const SCENARIOS: Scenario[] = [
 					rule: { freq: "monthly", byDayType: "businessDay", bySetPos: [1] },
 				},
 				"first business day from here",
-				"schedule",
 				"Paid in advance; 1 January is a holiday",
 			);
 			return s.steps;
@@ -585,7 +557,6 @@ export const SCENARIOS: Scenario[] = [
 			s.add(
 				{ type: "paidUpTo", date: s.at(2) },
 				"and all before marked as paid",
-				"paid",
 			);
 			s.add(
 				{
@@ -594,7 +565,6 @@ export const SCENARIOS: Scenario[] = [
 					patch: { amount: 52_500, note: "Extra sprint" },
 				},
 				"amount ₺52.500",
-				"edit",
 				"Only this occurrence · note “Extra sprint”",
 			);
 			const seventh = s.at(7);
@@ -607,7 +577,6 @@ export const SCENARIOS: Scenario[] = [
 					payment: { grace: 30, roll: "following" },
 				},
 				"net 30 days, then the next business day",
-				"schedule",
 				"New contract: calendar days from here",
 			);
 			return s.steps;
@@ -640,12 +609,10 @@ export const SCENARIOS: Scenario[] = [
 			s.add(
 				{ type: "paidUpTo", date: s.at(3) },
 				"and all before marked as paid",
-				"paid",
 			);
 			s.add(
 				{ type: "editFollowing", date: s.at(5), patch: { amount: 4_800 } },
 				"amount ₺4.800",
-				"edit",
 				"This and following occurrences (new price)",
 			);
 			const ninth = s.at(9);
@@ -658,7 +625,6 @@ export const SCENARIOS: Scenario[] = [
 					payment: { roll: "preceding" },
 				},
 				"monthly on the first Monday from here",
-				"schedule",
 				"Billed at the start of the month instead",
 			);
 			return s.steps;
@@ -694,12 +660,10 @@ export const SCENARIOS: Scenario[] = [
 			s.add(
 				{ type: "paidUpTo", date: s.at(6) },
 				"and all before marked as paid",
-				"paid",
 			);
 			s.add(
 				{ type: "deleteOnly", date: s.at(24) },
 				"cancelled",
-				"delete",
 				"Only this occurrence (no lesson on 23 April)",
 			);
 			s.add(
@@ -714,13 +678,11 @@ export const SCENARIOS: Scenario[] = [
 					},
 				},
 				"Mon, Wed and Fri from here",
-				"schedule",
 				`Summer course, until ${formatDate("2026-07-31")}`,
 			);
 			s.add(
 				{ type: "editFollowing", date: "2026-06-15", patch: { amount: 750 } },
 				"amount ₺750",
-				"edit",
 				"This and following occurrences (summer price)",
 			);
 			return s.steps;
@@ -749,12 +711,10 @@ export const SCENARIOS: Scenario[] = [
 			s.add(
 				{ type: "paidUpTo", date: s.at(3) },
 				"and all before marked as paid",
-				"paid",
 			);
 			s.add(
 				{ type: "editFollowing", date: s.at(4), patch: {}, days: 5 },
 				`moved to ${formatDate("2026-04-15")}`,
-				"edit",
 				"This and following occurrences, all shifted by the same days (new billing day)",
 			);
 			s.add(
@@ -765,19 +725,16 @@ export const SCENARIOS: Scenario[] = [
 					moveTo: "2026-05-18",
 				},
 				`amount ₺520, moved to ${formatDate("2026-05-18")}`,
-				"edit",
 				"Only this occurrence",
 			);
 			s.add(
 				{ type: "undo", date: s.at(5) },
 				"changes undone",
-				"edit",
 				"Back to the 15th and ₺450, the shift stays",
 			);
 			s.add(
 				{ type: "editFollowing", date: s.at(8), patch: {}, days: -5 },
 				`moved to ${formatDate("2026-08-10")}`,
-				"edit",
 				"This and following occurrences, all shifted by the same days (back to the 10th)",
 			);
 			return s.steps;
@@ -806,12 +763,10 @@ export const SCENARIOS: Scenario[] = [
 			s.add(
 				{ type: "paidUpTo", date: s.at(4) },
 				"and all before marked as paid",
-				"paid",
 			);
 			s.add(
 				{ type: "paid", date: s.at(4), paid: false },
 				"marked as unpaid",
-				"paid",
 				"The card payment bounced",
 			);
 			s.add(
@@ -821,25 +776,21 @@ export const SCENARIOS: Scenario[] = [
 					patch: { note: "Fibre upgrade" },
 				},
 				"note “Fibre upgrade”",
-				"edit",
 				"This and following occurrences",
 			);
 			s.add(
 				{ type: "editFollowing", date: s.at(7), patch: { amount: 750 } },
 				"amount ₺750",
-				"edit",
 				"This and following occurrences (the note carries on)",
 			);
 			s.add(
 				{ type: "deleteFollowing", date: s.at(10) },
 				"and following cancelled",
-				"delete",
 				"Contract cancelled: the series ends before it",
 			);
 			s.add(
 				{ type: "resume" },
 				"Series resumed",
-				"schedule",
 				"Kept the contract after all",
 			);
 			return s.steps;

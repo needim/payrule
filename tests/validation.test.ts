@@ -3,6 +3,7 @@ import {
 	createEngine,
 	PayruleError,
 	type Rule,
+	type Series,
 	SERIES_VERSION,
 	validateRule,
 } from "../src";
@@ -207,6 +208,25 @@ describe("compiling", () => {
 		).toThrow(/Invalid rule: count must be a positive integer, got 0/);
 	});
 
+	it("keeps a failing date accessor inside the adapter diagnostic", () => {
+		const failing = createEngine({
+			adapter: {
+				toParts: (_date: string) => ({
+					get year(): number {
+						throw new Error("year is unavailable");
+					},
+					month: 12,
+					day: 1,
+				}),
+				fromParts: () => "",
+			},
+		});
+		expect(failing.issues({ start: "x" })).toEqual([
+			{ path: "start", code: "date", message: "year is unavailable" },
+		]);
+		expect(() => failing.between([], "x", "y")).toThrow(PayruleError);
+	});
+
 	it("reports what a custom adapter throws or fails to return", () => {
 		const throwing = createEngine({
 			adapter: {
@@ -252,5 +272,270 @@ describe("version", () => {
 				message: "unsupported version 2: this PayRule reads version 1",
 			},
 		]);
+	});
+});
+
+describe("validate", () => {
+	const issues = (series: unknown) => engine.validate(series as Series);
+
+	it("is empty for a series compile accepts", () => {
+		expect(
+			issues({
+				start: "2026-01-01",
+				until: "2026-12-31",
+				rule: { freq: "monthly", until: "2026-06-30" },
+				payment: { roll: "following" },
+				changes: [
+					{
+						from: "2026-03-01",
+						rule: null,
+						payment: null,
+						patch: { a: 1 },
+						shift: 1,
+					},
+					{ from: "2026-04-01", start: "2026-04-05", rule: { freq: "weekly" } },
+				],
+				exceptions: [
+					{
+						date: "2026-02-01",
+						cancelled: true,
+						moveTo: "2026-02-03",
+						dueDate: "2026-02-04",
+						patch: {},
+					},
+				],
+			}),
+		).toEqual([]);
+		expect(issues({ start: "2026-01-01" })).toEqual([]);
+	});
+
+	it("lists every problem, as compile words them", () => {
+		expect(issues(null)).toEqual(["Invalid series: must be an object"]);
+		const bad = {
+			start: "2026-02-30",
+			until: "nope",
+			calendar: "mars",
+			rule: { freq: "monthly", interval: 0, byDay: ["FR"] },
+			payment: { grace: -1 },
+			changes: [
+				null,
+				{
+					from: "2026-13-01",
+					rule: { freq: "monthly", until: "2026-99-99" },
+					start: "x",
+					shift: 1.5,
+					payment: "following",
+					patch: "x",
+				},
+			],
+			exceptions: [
+				7,
+				{ date: "y", cancelled: "no", moveTo: "z", dueDate: "w", patch: [1] },
+			],
+		};
+		const found = issues(bad);
+		expect(found).toHaveLength(18);
+		expect(found[0]).toBe('Unknown calendar "mars"');
+		expect(found[1]).toMatch(/^Invalid start: /);
+		expect(found).toContain(
+			'Invalid rule: unknown field "byDay" (did you mean byWeekday?); interval must be a positive integer, got 0',
+		);
+		expect(found).toContain(
+			"Invalid payment: grace must be a non-negative integer, got -1",
+		);
+		expect(found).toContain("Invalid changes[0]: must be an object");
+		expect(found).toContain("changes[1].shift must be an integer");
+		expect(found).toContain(
+			"Invalid changes[1].payment: payment must be an object",
+		);
+		expect(found).toContain("Invalid changes[1].patch: must be an object");
+		expect(
+			found.some((m) => m.startsWith("Invalid changes[1].rule.until: ")),
+		).toBe(true);
+		expect(found.some((m) => m.startsWith("Invalid changes[1].start: "))).toBe(
+			true,
+		);
+		expect(found).toContain("Invalid exceptions[0]: must be an object");
+		expect(found).toContain(
+			"Invalid exceptions[1].cancelled: must be true or false",
+		);
+		expect(found).toContain("Invalid exceptions[1].patch: must be an object");
+		// compile throws the first of them.
+		expect(() => engine.compile(bad as never)).toThrow(PayruleError);
+	});
+
+	it("reports fields nothing reads, which compile lets through", () => {
+		const typos = {
+			start: "2026-01-01",
+			rule: { freq: "monthly" },
+			unitl: "2026-02-01",
+			id: 7,
+			payment: { rol: "following" },
+			exceptions: [{ date: "2026-02-01", canceled: true, moveto: "x" }],
+			changes: [
+				{ from: "2026-03-01", rules: null, payment: { grace: 1, days: 2 } },
+			],
+		};
+		expect(issues(typos)).toEqual([
+			'Invalid series: unknown field "unitl" (did you mean until?)',
+			'Invalid series: unknown field "id"',
+			'Invalid payment: unknown field "rol" (did you mean roll?)',
+			'Invalid changes[0]: unknown field "rules" (did you mean rule?)',
+			'Invalid changes[0].payment: unknown field "days"',
+			'Invalid exceptions[0]: unknown field "canceled" (did you mean cancelled?)',
+			'Invalid exceptions[0]: unknown field "moveto" (did you mean moveTo?)',
+		]);
+		expect(() => engine.compile(typos as never)).not.toThrow();
+	});
+
+	it("checks a rule's end even when the rule has other problems", () => {
+		expect(
+			issues({
+				start: "2026-01-01",
+				rule: { freq: "monthly", interval: 0, until: "2026-02-30" },
+			}),
+		).toHaveLength(2);
+	});
+
+	it("names lists that aren't lists, and a change before the start", () => {
+		expect(
+			issues({ start: "2026-01-01", changes: {}, exceptions: "x" }),
+		).toEqual([
+			"Invalid changes: must be an array",
+			"Invalid exceptions: must be an array",
+		]);
+		expect(
+			issues({
+				start: "2026-03-01",
+				changes: [{ from: "2026-01-01", shift: 1 }],
+			}),
+		).toEqual(["changes[0].from is before the series start"]);
+	});
+
+	it("reports what only a full compile finds, and what a date type throws", () => {
+		// A date type that reads a date once and fails the second time: only compile sees it.
+		let reads = 0;
+		const flaky = createEngine({
+			adapter: {
+				toParts(date: string) {
+					if (++reads > 1) throw new Error("gone");
+					return { year: 2026, month: 1, day: Number(date) };
+				},
+				fromParts: ({ day }) => String(day),
+			},
+		});
+		expect(flaky.validate({ start: "1" })).toEqual(["Invalid start: gone"]);
+		const picky = createEngine({
+			adapter: {
+				toParts(date: string) {
+					if (date === "boom") throw "not a date";
+					return date === "empty"
+						? (undefined as never)
+						: { year: 2026, month: 1, day: Number(date) };
+				},
+				fromParts: ({ day }) => String(day),
+			},
+		});
+		expect(picky.validate({ start: "boom" })).toEqual([
+			"Invalid start: not a date",
+		]);
+		expect(picky.validate({ start: "empty" })).toEqual([
+			"Invalid start: undefined",
+		]);
+		expect(picky.validate({ start: "1" })).toEqual([]);
+	});
+});
+
+describe("issues", () => {
+	it("gives each problem a path, a kind and a message", () => {
+		expect(
+			engine.issues({
+				start: "2026-01-01",
+				calendar: "mars",
+				until: "nope",
+				rule: { freq: "monthly", interval: 0, count: 0 },
+				payment: { grace: -1, rol: "following" } as never,
+				changes: [{ from: "2025-01-01", shift: 1.5, patch: 3 as never }],
+				exceptions: [
+					{ date: "2026-02-01", cancelled: "x" as never },
+					7 as never,
+				],
+			}),
+		).toEqual([
+			{
+				path: "calendar",
+				code: "unknown-calendar",
+				message: 'unknown calendar "mars"',
+			},
+			{
+				path: "payment.rol",
+				code: "unknown-field",
+				message: 'unknown field "rol" (did you mean roll?)',
+			},
+			{
+				path: "until",
+				code: "date",
+				message: 'Invalid ISO date: "nope". Expected "YYYY-MM-DD".',
+			},
+			{
+				path: "rule",
+				code: "rule",
+				message: "interval must be a positive integer, got 0",
+			},
+			{
+				path: "rule",
+				code: "rule",
+				message: "count must be a positive integer, got 0",
+			},
+			{
+				path: "payment",
+				code: "payment",
+				message: "grace must be a non-negative integer, got -1",
+			},
+			{
+				path: "changes[0].from",
+				code: "before-start",
+				message: "is before the series start",
+			},
+			{
+				path: "changes[0].shift",
+				code: "integer",
+				message: "must be an integer",
+			},
+			{ path: "changes[0].patch", code: "shape", message: "must be an object" },
+			{ path: "exceptions[1]", code: "shape", message: "must be an object" },
+			{
+				path: "exceptions[0].cancelled",
+				code: "boolean",
+				message: "must be true or false",
+			},
+		]);
+		expect(engine.issues(null as never)).toEqual([
+			{ path: "", code: "shape", message: "must be an object" },
+		]);
+		expect(engine.issues({ start: "2026-01-01", id: 1 } as never)).toEqual([
+			{ path: "id", code: "unknown-field", message: 'unknown field "id"' },
+		]);
+		expect(engine.issues([] as never)).toEqual([
+			{ path: "", code: "shape", message: "must be an object" },
+		]);
+		// A field's name may have dots and quotes of its own: the message names its record.
+		expect(
+			engine.validate({
+				start: "2026-01-01",
+				"a.b": 1,
+				payment: { 'my "x.y"': 1, "": 2 },
+			} as never),
+		).toEqual([
+			'Invalid series: unknown field "a.b"',
+			'Invalid payment: unknown field "my \\"x.y\\""',
+			'Invalid payment: unknown field ""',
+		]);
+		expect(() => engine.compile([] as never)).toThrow(
+			"Invalid series: must be an object",
+		);
+		expect(
+			engine.issues({ start: "2026-01-15", rule: { freq: "monthly" } }),
+		).toEqual([]);
 	});
 });

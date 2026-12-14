@@ -4,8 +4,13 @@
  * asked about days.
  */
 
-import { type EpochDay, dayOfWeek, daysInMonth, toEpochDay } from "./calendar";
-import { parseWeekday, type WeekdaySpec } from "./rule";
+import { type EpochDay, daysInMonth, toEpochDay } from "./calendar";
+import {
+	parseWeekday,
+	nthWeekday,
+	type ParsedWeekday,
+	type WeekdaySpec,
+} from "./weekdays";
 
 /**
  * Where a holiday that falls on a weekend is kept as a day off:
@@ -148,18 +153,10 @@ function actualDay(rule: HolidayRule, year: number): EpochDay | null {
 		return day <= daysInMonth(year, month)
 			? toEpochDay(year, month, day)
 			: null;
-	const { weekday: iso, n } = parseWeekday(weekday as string) as {
-		weekday: number;
-		n: number;
-	};
+	const { weekday: iso, n } = parseWeekday(weekday as string) as ParsedWeekday;
 	const first = toEpochDay(year, month, 1);
 	const last = first + daysInMonth(year, month) - 1;
-	if (n > 0) {
-		const found = first + ((iso - dayOfWeek(first) + 7) % 7) + (n - 1) * 7;
-		return found <= last ? found : null;
-	}
-	const found = last - ((dayOfWeek(last) - iso + 7) % 7) + (n + 1) * 7;
-	return found >= first ? found : null;
+	return nthWeekday(first, last, iso, n);
 }
 
 /** How far after its day a holiday's substitute day is looked for. */

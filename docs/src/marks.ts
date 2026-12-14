@@ -64,28 +64,7 @@ export function stepMark(op: Op): { mark: Mark; label: string } {
 	}
 }
 
-/** The composer's actions, by the mark of the step each one adds. */
-export const ACTION_MARK: Record<string, Mark> = {
-	amount: "edited",
-	note: "edited",
-	move: "moved",
-	defer: "moved",
-	paid: "edited",
-	paidUpTo: "edited",
-	unpaid: "edited",
-	schedule: "schedule",
-	delete: "cancelled",
-	undo: "neutral",
-	restore: "neutral",
-};
-
-/**
- * What a ledger row carries, one marker per kind in a fixed order: its own exception (an
- * edit, marked paid included, a move, a cancel), and any "this and following" change that starts at it (its patch
- * edited, a new rule, start or payment policy schedule, a shift moved). The other rows of a
- * change's segment stay unmarked: the change is shown once, where it starts, and its band
- * names it.
- */
+// Show inherited edits where the change begins, in the order used by the row markers.
 export function rowMarks(
 	row: {
 		cancelled: boolean;
@@ -139,15 +118,7 @@ export const MARK_LABEL: Record<Mark, string> = {
 	today: "today",
 };
 
-/**
- * The mark of each line's key in pretty-printed JSON (2-space indent) of PayRule's stored
- * data, by what the key means where it sits: a `patch` and everything in it (`paid` too)
- * edited; an exception's `moveTo` and `dueDate` and a change's `shift` moved, `cancelled`
- * cancelled; a series'
- * `changes` and the schedule fields in them schedule. The entry's own `data` is the baseline:
- * no mark.
- * `root` names the object the text is, when it isn't the whole state ("patch" for a patch).
- */
+// Read the two-space JSON indentation to distinguish stored patches from baseline data.
 export function jsonKeyMarks(
 	lines: readonly string[],
 	root?: string,
