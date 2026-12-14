@@ -36,6 +36,26 @@ describe("RRULE", () => {
 		});
 	});
 
+	it("unfolds calendar lines even inside a name or a value", () => {
+		const source =
+			"RRULE:FREQ=YEARLY;BYDAY=MO,TU,WE,TH,FR;BYMONTH=1,2,3,4,5,6,7,8,9,10,11,12;B\r\n YSETPOS=-1;COUNT=3";
+		const rule = parseRRule(source);
+		const start = "2026-01-01";
+		expect([...engine.compile({ start, rule }).originals()]).toEqual([
+			"2026-12-31",
+			"2027-12-31",
+			"2028-12-29",
+		]);
+		expect(parseRRule("FREQ=MONTHLY;UNTIL=2026\r\n\t1231")).toEqual({
+			freq: "monthly",
+			until: "2026-12-31",
+			skip: "omit",
+		});
+		expect(() => parseRRule("FREQ=MONTHLY;UNTIL=2026\r\n1231")).toThrow(
+			"Invalid UNTIL",
+		);
+	});
+
 	it("refuses what it can't keep the meaning of", () => {
 		const bad: [string, string][] = [
 			[
@@ -61,6 +81,7 @@ describe("RRULE", () => {
 			["FREQ=MONTHLY;UNTIL=20261231T000061", "Invalid UNTIL in RRULE"],
 			["FREQ=YEARLY;freq=DAILY", "Duplicate RRULE part: FREQ"],
 			["FREQ=DAILY;COUNT=3;COUNT=9", "Duplicate RRULE part: COUNT"],
+			["FREQ=MONTHLY;BYSETPOS=2", "bySetPos picks from one day"],
 			[
 				"FREQ=MONTHLY;BYDAY=+MO,+-1FR",
 				"byWeekday has invalid values: +MO, +-1FR",
@@ -83,6 +104,16 @@ describe("RRULE", () => {
 		for (const [text, message] of bad)
 			expect(() => parseRRule(text)).toThrow(message);
 		expect(() => parseRRule(7 as never)).toThrow("An RRULE must be a string");
+	});
+
+	it("preserves a redundant first or last position on the default day", () => {
+		for (const pos of ["1", "-1", "2,-1"]) {
+			const rule = parseRRule(`FREQ=MONTHLY;BYSETPOS=${pos};COUNT=2`);
+			expect(formatRRule(rule)).toBe("FREQ=MONTHLY;COUNT=2");
+			expect([
+				...engine.compile({ start: "2026-01-31", rule }).originals(),
+			]).toEqual(["2026-01-31", "2026-03-31"]);
+		}
 	});
 
 	it("writes a rule so that it means the same", () => {

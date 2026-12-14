@@ -37,6 +37,21 @@ const one = (value: string, part: string): number => {
 		: fail(`Invalid ${part} in RRULE: ${value}`);
 };
 
+// RRULE requires another BY part with BYSETPOS. A lone first or last
+// position is redundant and can be left out when writing the rule.
+function lonePosition(rule: Rule): boolean {
+	const alone =
+		!rule.byWeekday?.length &&
+		!rule.byMonthDay?.length &&
+		!rule.byMonth?.length &&
+		Boolean(rule.bySetPos?.length);
+	if (alone && !rule.bySetPos?.some((p) => Math.abs(p) === 1))
+		fail(
+			"bySetPos picks from one day here, so the rule gives no dates. RRULE has no form for that",
+		);
+	return alone;
+}
+
 /**
  * Reads an iCalendar recurrence rule (RFC 5545 `RRULE`, with `SKIP` from RFC 7529) into a
  * `Rule` with ISO date strings. A leading `RRULE:` is allowed.
@@ -59,7 +74,11 @@ export function parseRRule(text: string): Rule<string> {
 	if (typeof text !== "string") fail("An RRULE must be a string");
 	const rule: { -readonly [K in keyof Rule<string>]?: Rule<string>[K] } = {};
 	let skip: Rule["skip"] = "omit";
-	const body = text.trim().replace(/^RRULE:/i, "");
+	// Unfold a calendar content line before splitting its names and values.
+	const body = text
+		.replace(/\r?\n[ \t]/g, "")
+		.trim()
+		.replace(/^RRULE:/i, "");
 	const seen = new Set<string>();
 	for (const part of body.split(";")) {
 		if (part === "") continue;
@@ -132,6 +151,7 @@ export function parseRRule(text: string): Rule<string> {
 	const result = { ...rule, skip } as Rule<string>;
 	const issues = validateRule(result as Rule<unknown>);
 	if (issues.length) fail(`Invalid RRULE: ${issues.join("; ")}`);
+	lonePosition(result);
 	return result;
 }
 
@@ -180,17 +200,6 @@ export function formatRRule(rule: Rule<string>): string {
 	}
 	const list = (values: readonly (string | number)[] | null | undefined) =>
 		values?.length ? values.join(",") : null;
-	// RRULE allows BYSETPOS only beside another BY part. Without one, a period has a single
-	// day (the start's), which the first or the last position picks and any other doesn't.
-	const alone =
-		!rule.byWeekday?.length &&
-		!rule.byMonthDay?.length &&
-		!rule.byMonth?.length &&
-		Boolean(rule.bySetPos?.length);
-	if (alone && !rule.bySetPos?.some((p) => Math.abs(p) === 1))
-		fail(
-			"bySetPos picks from one day here, so the rule gives no dates; RRULE has no form for that",
-		);
 	const parts: [string, string | number | null | undefined][] = [
 		["RSCALE", skip === "omit" ? null : "GREGORIAN"],
 		["FREQ", rule.freq.toUpperCase()],
@@ -201,7 +210,7 @@ export function formatRRule(rule: Rule<string>): string {
 		["BYMONTH", list(rule.byMonth)],
 		["BYMONTHDAY", list(rule.byMonthDay)],
 		["BYDAY", list(rule.byWeekday)],
-		["BYSETPOS", alone ? null : list(rule.bySetPos)],
+		["BYSETPOS", lonePosition(rule) ? null : list(rule.bySetPos)],
 		["COUNT", rule.count],
 		["UNTIL", until?.replaceAll("-", "")],
 		[

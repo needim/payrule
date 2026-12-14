@@ -134,6 +134,9 @@ describe("formatICS", () => {
 		[1, "1"],
 		["a\rb", "a\nb"],
 		["a\r\nb", "a\nb"],
+		// Cutting a key in the middle of an emoji leaves a surrogate that
+		// the UTF-8 writer encodes as a replacement character.
+		["item-🏠".slice(0, -1), "item-\uFFFD"],
 		["rent", "rent"],
 	] as const)(
 		"rejects keys %j and %j that write the same event UID",
@@ -314,6 +317,25 @@ describe("formatICS", () => {
 		const ics = formatICS(rows, { summary: () => "Rent", stamp: "2026-12-11" });
 		expect(lines(ics)).toContain(`DTSTART;VALUE=DATE:${year}0115`);
 		expect(lines(ics)).toContain(`DTEND;VALUE=DATE:${year}0116`);
+	});
+
+	it("uses a duration when an exclusive end would need a fifth year digit", () => {
+		const start = "9999-12-29";
+		const stamp = "9999-12-31";
+		const series = { start, payment: { grace: 2 } };
+		const rows = engine.between([{ key: "rent", series }], start, stamp);
+		for (const [on, first, days] of [
+			["dueDate", "99991231", 1],
+			["span", "99991229", 3],
+		] as const) {
+			const event = lines(
+				formatICS(rows, { summary: () => "Rent", stamp, on }),
+			);
+			expect(event).toContain("UID:rent-99991229@payrule");
+			expect(event).toContain(`DTSTART;VALUE=DATE:${first}`);
+			expect(event).toContain(`DURATION:P${days}D`);
+			expect(event.some((line) => line.startsWith("DTEND"))).toBe(false);
+		}
 	});
 
 	it("throws on a date it can't read or write", () => {

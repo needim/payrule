@@ -1,5 +1,5 @@
 import { type DateAdapter, dayReader, isoDateAdapter } from "./adapters";
-import { type CivilDate, fromEpochDay } from "./calendar";
+import { type CivilDate, fromEpochDay, toEpochDay } from "./calendar";
 import { PayruleError } from "./errors";
 import type { Occurrence } from "./series";
 
@@ -37,7 +37,11 @@ export interface IcsOptions<K, D = string, P = Record<string, unknown>> {
 
 /** Text as an iCalendar TEXT value: backslash, `;` and `,` escaped, line breaks as `\n`. */
 const text = (value: string): string =>
-	value.replace(/[\\;,]/g, (c) => `\\${c}`).replace(/\r\n?|\n/g, "\\n");
+	value
+		// A UTF-8 writer replaces unpaired surrogates. Do it before comparing UIDs.
+		.replace(/\p{Surrogate}/gu, "\uFFFD")
+		.replace(/[\\;,]/g, (c) => `\\${c}`)
+		.replace(/\r\n?|\n/g, "\\n");
 
 /**
  * A content line folded at 75 octets (RFC 5545 §3.1): each further line starts with a space,
@@ -63,6 +67,7 @@ function fold(line: string): string {
 }
 
 const pad = (n: number, width: number) => String(n).padStart(width, "0");
+const LAST_ICS_DAY = toEpochDay(9999, 12, 31);
 
 /** An iCalendar DATE: `YYYYMMDD`, for years 0 to 9999. */
 function icsDate({ year, month, day }: CivilDate): string {
@@ -150,7 +155,10 @@ export function formatICS<
 			`UID:${uid}`,
 			`DTSTAMP:${stamp}`,
 			`DTSTART;VALUE=DATE:${dateOf(first)}`,
-			`DTEND;VALUE=DATE:${dateOf(last + 1)}`,
+			// DTEND is exclusive. A duration can also cover the final four-digit day.
+			last === LAST_ICS_DAY
+				? `DURATION:P${last - first + 1}D`
+				: `DTEND;VALUE=DATE:${dateOf(last + 1)}`,
 			`SUMMARY:${text(options.summary(occurrence))}`,
 		);
 		const description = options.description?.(occurrence);
