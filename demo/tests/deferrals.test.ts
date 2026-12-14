@@ -822,6 +822,59 @@ describe("a schedule change preserves a loan with or without deferrals", () => {
 			{ ...draftOf(engine, e, today), plan: { ...e.plan, repeat } },
 			today,
 		);
+	const march = "2026-03-05";
+	const raisedReplacement = changeAmount(
+		engine,
+		deferPayment(engine, loan("monthly", jan, 2), jan),
+		march,
+		1500,
+		"following",
+	);
+	it("keeps a replacement discount resettable across a round trip over a dated raise", () => {
+		const third = "2026-01-19";
+		const weekly = change(raisedReplacement, "weekly");
+		// The discount happens to equal the price of the original debt.
+		const edited = only(load(changeAmount(engine, weekly, third, 1000, "one")));
+		const moved = only(load(change(edited, "monthEnd")));
+		const last = "2026-03-31";
+		expect(deferredTo(engine, moved, "2026-01-31")).toBe(last);
+		expect(active(moved)).toEqual([
+			["2026-02-28", 1000, false],
+			[last, 1000, false],
+		]);
+		expect(canResetOccurrence(engine, moved, last)).toBe(true);
+		for (const restored of [
+			change(resetOccurrence(engine, edited, third), "monthEnd"),
+			resetOccurrence(engine, moved, last),
+		]) {
+			const saved = only(load(restored));
+			expect(active(saved)).toEqual([
+				["2026-02-28", 1000, false],
+				[last, 1500, false],
+			]);
+			expect(canResetOccurrence(engine, saved, last)).toBe(false);
+		}
+	});
+	it("frees the replacement date after the discount is reset and the plan ends early", () => {
+		const discounted = changeAmount(
+			engine,
+			raisedReplacement,
+			march,
+			900,
+			"one",
+		);
+		const weekly = change(discounted, "weekly");
+		const restored = resetOccurrence(engine, weekly, "2026-01-19");
+		const monthly = only(load(change(restored, "monthly")));
+		expect(active(monthly)).toEqual([
+			[feb, 1000, false],
+			[march, 1500, false],
+		]);
+		const ended = cancelOccurrence(engine, monthly, march, "following");
+		const saved = only(load(deferPayment(engine, ended, feb)));
+		expect(deferredTo(engine, saved, feb)).toBe(march);
+		expect(active(saved)).toEqual([[march, 1000, false]]);
+	});
 	it("retains a legacy replacement's agreed price through a cadence change, reset and reload", () => {
 		const raised = changeAmount(engine, loan(), feb, 1200, "following");
 		const deferred = deferPayment(engine, raised, jan);

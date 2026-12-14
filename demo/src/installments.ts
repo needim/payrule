@@ -67,7 +67,10 @@ function pairInstallments(
 	const before = compiledOf(beforeEngine, entry.series);
 	const after = compiledOf(afterEngine, series);
 	const size = before.size();
-	const deferred = exceptionsOf(entry.series).some((e) => e.patch?.deferredTo);
+	const replacements = new Set<string>();
+	for (const { patch } of exceptionsOf(entry.series))
+		if (patch?.deferredTo) replacements.add(patch.deferredTo);
+	const deferred = replacements.size > 0;
 	const flexible =
 		mode.kind === "schedule" &&
 		!deferred &&
@@ -134,7 +137,7 @@ function pairInstallments(
 		series,
 		exceptions,
 		pairs,
-		deferred,
+		replacements,
 		agreed,
 		hasRaise,
 	};
@@ -147,7 +150,7 @@ function moveHistory(
 	beforeEngine: Engine<string>,
 	entry: Entry,
 	mode: Change,
-	{ pairs, exceptions, deferred, flexible, before, from }: Pairing,
+	{ pairs, exceptions, replacements, flexible, before, from }: Pairing,
 ) {
 	const records = new Map<string, Exception<string, Patch>>();
 	for (const e of exceptions) {
@@ -171,7 +174,7 @@ function moveHistory(
 		// Old ledgers only store an amount and a link. Resolve the protected
 		// price before moving those links or changing the underlying rates.
 		const legacy =
-			deferred &&
+			replacements.has(e.date) &&
 			e.patch?.amount !== undefined &&
 			e.patch.deferredAmount === undefined &&
 			e.patch.carriedAmount === undefined &&
@@ -251,8 +254,11 @@ export function carryInstallments(
 			const scheduled =
 				schedule.occurrence(date)?.patch?.amount ?? entry.amount;
 			if (row?.patch?.carriedAmount === scheduled) {
-				// A round trip back across the raise should not leave a personal override.
-				const personal = withoutCarriedPrice(row);
+				// The installment has crossed back to its agreed rate.
+				const personal = withoutCarriedPrice(
+					row,
+					pairing.replacements.has(old),
+				);
 				if (personal) records.set(date, personal);
 				else records.delete(date);
 				continue;

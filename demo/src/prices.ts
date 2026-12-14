@@ -145,14 +145,27 @@ export const CARRIED_FIELDS = [
 
 function carriedFields(patch: Patch | null | undefined): (keyof Patch)[] {
 	const fields: (keyof Patch)[] = [...CARRIED_FIELDS];
-	if (patch?.paidAmount === undefined && !hasPersonalAmount(patch))
+	if (patch?.paidAmount === undefined && !hasPersonalAmount(patch)) {
 		fields.push("amount");
+		// An empty price marker would reserve the date for a non-existent edit.
+		if (patch?.deferredAmount === null) fields.push("deferredAmount");
+	}
 	return fields;
 }
 
-export function withoutCarriedPrice(row: Exception<string, Patch>) {
+export function withoutCarriedPrice(
+	row: Exception<string, Patch>,
+	replacement = false,
+) {
 	return mergeException<string, Patch>(row.date, row, {
 		unset: carriedFields(row.patch),
+		// A replacement's surviving personal price can match the original
+		// debt. Distinguish it from an older ledger's agreed price.
+		...(replacement &&
+			hasPersonalAmount(row.patch) &&
+			row.patch?.deferredAmount === undefined && {
+				patch: { deferredAmount: null },
+			}),
 	});
 }
 
