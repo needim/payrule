@@ -3,6 +3,7 @@ import { createEngine, type Rule } from "../../src";
 import { derive } from "./explain";
 import {
 	type PlaygroundState,
+	canUndoOccurrence,
 	initialState,
 	setPaid,
 	scheduleAt,
@@ -49,6 +50,37 @@ describe("editing a schedule", () => {
 			["Grace", "2026-02-23"],
 			["Due", "2026-02-23"],
 		]);
+	});
+
+	it("keeps the date card and Undo in sync with edits split across exception records", () => {
+		const entry: PlaygroundState = {
+			...initialState,
+			series: {
+				start,
+				payment: { grace: 2 },
+				exceptions: [
+					{ date: start, cancelled: false },
+					{ date: start, moveTo: "2026-02-02" },
+					{ date: start, dueDate: "2026-02-03" },
+				],
+			},
+		};
+		const state = applyOp(initialState, { type: "create", entry }, engine);
+		const { rows } = buildRows(state, engine.compile(state.series), 1);
+		expect(
+			derive(rows[0], state, engine).map(({ label, date }) => [label, date]),
+		).toEqual([
+			["Rule", start],
+			["Moved", "2026-02-02"],
+			["Due", "2026-02-03"],
+		]);
+		expect(canUndoOccurrence(state, start)).toBe(true);
+		const undone = applyOp(state, { type: "undo", date: start }, engine);
+		expect(engine.compile(undone.series).occurrence(start)).toMatchObject({
+			date: start,
+			dueDate: "2026-02-02",
+		});
+		expect(entry.series.exceptions).toHaveLength(3);
 	});
 
 	it.each([5, 25])(

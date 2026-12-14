@@ -388,10 +388,10 @@ function applyResolved(
 	switch (op.type) {
 		case "create": {
 			const entry = op.entry ?? initialState;
-			if (!entry.series.changes?.length) return entry;
-			// Shared entries can arrive unsorted or with several rows of either kind.
-			const { changes } = engine.compact(entry.series);
-			return { ...entry, series: { ...entry.series, changes } };
+			if (!entry.series.changes?.length && !entry.series.exceptions?.length)
+				return entry;
+			// A shared story can split a change or an exception across several rows.
+			return { ...entry, series: engine.compact(entry.series) };
 		}
 		case "paid":
 			return setPaid(engine, state, op.date, op.paid);
@@ -447,7 +447,7 @@ function applyResolved(
 		case "setSchedule":
 			return keepPostponements(
 				engine,
-				setSchedule(state, op.start, op.rule, op.payment, op.change),
+				setSchedule(engine, state, op.start, op.rule, op.payment, op.change),
 			);
 		case "scheduleFrom":
 			if (op.date < state.series.start)

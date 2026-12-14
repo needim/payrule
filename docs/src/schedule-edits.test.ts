@@ -164,6 +164,129 @@ describe("replaying schedule edits without an earlier postponement", () => {
 	);
 });
 
+describe("changing a recurrence without choosing a new end", () => {
+	it("moves the last spring lesson to Friday before the summer price starts", async () => {
+		const story = steps("lessons");
+		const before = await reopen(story);
+		const edit = scheduleStep(before, { weekdays: ["FR"] }, "2026-06-11");
+		if (edit.op.type !== "scheduleFrom")
+			throw new Error("missing schedule change");
+		const preview = previewSchedule(before, edit.op, engine);
+		expect(preview.dates.map((o) => o.due)).toEqual([
+			"2026-06-12",
+			"2026-06-15",
+			"2026-06-17",
+		]);
+		const saved = await reopen([...story, edit]);
+		const plan = engine.compile(saved.series);
+		expect(plan.size()).toBe(59);
+		expect(plan.occurrence("2026-06-11")).toBeNull();
+		const friday = plan.occurrence("2026-06-12");
+		expect(friday?.cancelled).toBe(false);
+		expect(friday?.patch?.amount ?? saved.data.amount).toBe(650);
+		expect(plan.occurrence("2026-06-15")?.patch?.amount).toBe(750);
+		expect(balances(saved)).toEqual({ paid: 3_900, outstanding: 35_900 });
+	});
+
+	it.each(["2026-01-15", "2026-01-21"])(
+		"moves an inherited end and respects an explicit end for a start on %s",
+		(start) => {
+			const date = "2026-01-15";
+			const entry: PlaygroundState = {
+				data: initialState.data,
+				series: { start: date, rule: { freq: "weekly", until: "2026-01-22" } },
+			};
+			const edit = (changes: Partial<ScheduleForm>) =>
+				apply(
+					entry,
+					scheduleStep(entry, { start, weekdays: ["FR"], ...changes }, date).op,
+				);
+			const first = start === date ? "2026-01-16" : "2026-01-23";
+			const saved = edit({});
+			expect([...engine.compile(saved.series).originals()]).toEqual([first]);
+			expect([
+				...engine.compile(edit({ until: start }).series).originals(),
+			]).toEqual([]);
+		},
+	);
+
+	it.each([
+		{ start: "2026-01-01", date: undefined, expected: 4 },
+		{ start: "2026-02-01", date: "2026-02-01", expected: 3 },
+		{ start: "2026-02-02", date: "2026-02-01", expected: 3 },
+	])(
+		"rejects a recurrence starting on $start that cannot keep $expected installments",
+		({ start, date, expected }) => {
+			const noWeekend = createEngine({
+				calendars: { default: { weekendDays: [] } },
+			});
+			const entry: PlaygroundState = {
+				data: initialState.data,
+				series: { start: "2026-01-01", rule: { freq: "monthly", count: 4 } },
+			};
+			const edit = scheduleStep(
+				entry,
+				{ start, dayMode: "position", target: "weekend" },
+				date,
+			);
+			if (edit.op.type !== "scheduleFrom" && edit.op.type !== "setSchedule")
+				throw new Error("missing schedule change");
+			expect(previewSchedule(entry, edit.op, noWeekend).error).toContain(
+				`expected ${expected}, found 0`,
+			);
+			const [, saved] = replay(
+				[{ op: { type: "create", entry }, text: "start" }, edit],
+				noWeekend,
+			);
+			expect(saved.skipped).toMatch(/cannot preserve installments/i);
+			expect(saved.state.series).toEqual(entry.series);
+		},
+	);
+
+	it("allows an inherited base count to be cut short by a later schedule or a temporary end", () => {
+		for (const limit of [
+			{ until: "2026-02-15" },
+			{ changes: [{ from: "2026-02-15", rule: null }] },
+		]) {
+			const entry: PlaygroundState = {
+				data: initialState.data,
+				series: {
+					start: "2026-01-01",
+					rule: { freq: "monthly", count: 4 },
+					...limit,
+				},
+			};
+			const edit = scheduleStep(entry, { monthDay: 5 });
+			const saved = apply(entry, edit.op);
+			expect([...engine.compile(saved.series).originals()]).toEqual([
+				"2026-01-05",
+				"2026-02-05",
+			]);
+			expect(saved.series.rule?.count).toBe(4);
+		}
+	});
+
+	it("keeps the full remaining count when a later start nearly reaches the next phase", () => {
+		const entry: PlaygroundState = {
+			data: initialState.data,
+			series: {
+				start: "2026-01-01",
+				rule: { freq: "weekly", count: 3 },
+				changes: [{ from: "2026-01-22", rule: { freq: "weekly", count: 2 } }],
+			},
+		};
+		const edit = scheduleStep(entry, { start: "2026-01-21" }, "2026-01-08");
+		const saved = apply(entry, edit.op);
+		expect([...engine.compile(saved.series).originals()]).toEqual([
+			"2026-01-01",
+			"2026-01-22",
+			"2026-01-29",
+			"2026-02-05",
+			"2026-02-12",
+		]);
+	});
+});
+
 describe("editing only the end of a phase", () => {
 	it.each([undefined, "2026-01-08"])(
 		"does not replay a removed grace step when changing the count from %s",

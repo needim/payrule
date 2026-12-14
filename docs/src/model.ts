@@ -495,8 +495,19 @@ function checkScheduleDates(
 	if (issue) throw new Error(issue);
 }
 
+function checkInheritedCount(
+	expected: number,
+	found: number | null | undefined,
+) {
+	if (found !== expected)
+		throw new Error(
+			`This schedule cannot preserve installments (expected ${expected}, found ${found ?? 0}).`,
+		);
+}
+
 /** Changes the schedule of the whole series. */
 export function setSchedule(
+	engine: Engine<string>,
 	state: PlaygroundState,
 	start: string,
 	rule: Rule | null,
@@ -515,7 +526,7 @@ export function setSchedule(
 		start = state.series.start;
 	}
 	if (change) checkScheduleDates(start, rule);
-	return withSeries(state, {
+	const saved = withSeries(state, {
 		...state.series,
 		start,
 		rule: rule ?? undefined,
@@ -526,6 +537,18 @@ export function setSchedule(
 		// Changes before the new start no longer apply.
 		changes: state.series.changes?.filter((c) => c.from >= start),
 	});
+	// A later phase can intentionally cut the base count short. A temporary
+	// stop only hides payments, so count them as they would appear on Resume.
+	if (
+		change === "repeat" &&
+		rule?.count != null &&
+		!saved.series.changes?.some((c) => c.rule !== undefined)
+	)
+		checkInheritedCount(
+			rule.count,
+			engine.compile(fullSchedule(saved.series)).size(),
+		);
+	return saved;
 }
 
 /** A due date edit leaves the rule, its anchor, shifts and later policies alone. */
@@ -681,7 +704,7 @@ export function scheduleFrom(
 		}
 		rule = withEnd(rule, current.rule);
 		// Never may have been inherited from a step which is gone now.
-		if (rule.count != null || rule.until != null) end = undefined;
+		end = undefined;
 	}
 	if (change) checkScheduleDates(start, rule, original);
 	// A null rule in a stored change is a pause. The editor's Once still gives one payment.
@@ -704,16 +727,27 @@ export function scheduleFrom(
 			);
 		// Reschedule just the tail. Its first original is the chosen start, so
 		// the engine can push later phases without moving this payment earlier.
+		// Put an inherited end date on the old schedule, where the engine can
+		// extend it if the new rule's first match would fall after it.
+		const inheritDate = change === "repeat" && rule.until != null;
 		const tail = real.rescheduleFrom(
 			{
 				start,
+				rule: inheritDate ? { freq: "daily", until: rule.until } : undefined,
 				calendar: state.series.calendar,
 				changes: changes.filter((c) => c.from >= start),
 			},
 			start,
-			rule,
+			inheritDate ? withEnd(rule) : rule,
 			policy,
 		);
+		// A later start can leave fewer days than installments before the next
+		// phase. Pass the original remaining count and check it after the push.
+		if (change === "repeat" && rule.count != null)
+			checkInheritedCount(
+				rule.count,
+				scheduleAt(tail, real, start).rule?.count,
+			);
 		return withSeries(paused, {
 			...paused.series,
 			changes: [
@@ -751,6 +785,7 @@ export function scheduleFrom(
 	}
 	// An omitted end inherits the old count or date. For Never, let the engine place the
 	// first payment and adjust later boundaries, then leave this new phase open.
+	if (change === "repeat") rule = withEnd(rule);
 	const changed = real.rescheduleFrom(
 		fullSchedule(state.series),
 		original,
