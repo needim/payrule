@@ -21,6 +21,25 @@ const rent: Series<string, Bill> = {
 };
 
 describe("upcoming", () => {
+	it("respects a replacement between on a copy of a compiled plan", () => {
+		const start = "2026-01-01";
+		const plan = engine.compile<Bill>({
+			start,
+			rule: { freq: "monthly", count: 2 },
+			exceptions: [{ date: start, patch: { paid: true } }],
+		});
+		const unpaid: typeof plan.between = (...args) =>
+			plan.between(...args).filter((o) => !o.patch?.paid);
+		const items = [{ key: "rent", series: { ...plan, between: unpaid } }];
+		expect(
+			engine.between(items, start, "2026-02-01").map((o) => o.date),
+		).toEqual(["2026-02-01"]);
+		expect(
+			engine.upcoming(items, start, 1, { by: "dueDate" }).map((o) => o.date),
+		).toEqual(["2026-02-01"]);
+		expect(plan.next(start, { inclusive: true })?.date).toBe(start);
+	});
+
 	it("reports an invalid count even when a JSON value shadows toString", () => {
 		const count = { toString: null } as never;
 		for (const read of [

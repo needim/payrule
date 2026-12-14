@@ -204,7 +204,8 @@ export function planEdits<D>(context: EditContext<D>): Edits<D> {
 			requireOriginal(open, originalDate);
 			const before = open.previousOriginal(originalDate);
 			// Nothing before it: the series ends before it starts.
-			const until = before ?? dateOf(day - 1);
+			const until =
+				before ?? dateOf(context.skipped(day - 1) ? day - 2 : day - 1);
 			const current = series.until;
 			if (current != null && toDay(current, "until") < toDay(until, "until"))
 				return { ...series };

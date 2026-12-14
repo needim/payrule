@@ -1,4 +1,9 @@
-import { type DateAdapter, dayReader, isoDateAdapter } from "./adapters";
+import {
+	type DateAdapter,
+	dayReader,
+	isoDateAdapter,
+	skippedLocalDay,
+} from "./adapters";
 import type { Engine, EngineOptions } from "./api";
 import { type EpochDay, fromEpochDay, MAX_CIVIL_YEAR } from "./calendar";
 import { PayruleError } from "./errors";
@@ -70,6 +75,7 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 			compile,
 			toDay,
 			dateOf,
+			skipped: (day) => skippedLocalDay(adapter, day),
 			iso: (date) => isoDateAdapter.fromParts(adapter.toParts(date)),
 			copy: (date) => adapter.fromParts(adapter.toParts(date)),
 		}),

@@ -199,7 +199,11 @@ export interface CompiledSeries<D = string, P = Record<string, unknown>> {
 export const DAYS: unique symbol = Symbol("payrule.days");
 
 export interface InternalSeries<D, P> extends CompiledSeries<D, P> {
-	[DAYS]: {
+	[DAYS]: Pick<CompiledSeries<D, P>, "between" | "reminders"> & {
+		view(
+			adapter: DateAdapter<D>,
+			write: (day: EpochDay) => D,
+		): InternalSeries<D, P>;
 		collect: RangeIndex<P>["collect"];
 		build: (hit: Found<P>) => Occurrence<D, P>;
 		at(original: EpochDay): Found<P> | null;
@@ -210,22 +214,40 @@ export interface InternalSeries<D, P> extends CompiledSeries<D, P> {
 	};
 }
 
+function seriesReader<D>(adapter: DateAdapter<D>) {
+	return (date: D, field: string) => {
+		const day = readDay(adapter, date);
+		if (typeof day === "string")
+			throw new PayruleError(`Invalid ${field}: ${day}`);
+		return day;
+	};
+}
+
 export function compileSeries<D, P>(
 	series: Series<D, P>,
 	adapter: DateAdapter<D>,
 	calendars: ReadonlyMap<string, BusinessCalendar>,
 	writeDate?: (day: EpochDay) => D,
 ): InternalSeries<D, P> {
-	const read = (date: D, field: string) => {
-		const day = readDay(adapter, date);
-		if (typeof day === "string")
-			throw new PayruleError(`Invalid ${field}: ${day}`);
-		return day;
-	};
-	const write =
-		writeDate ?? ((day: EpochDay): D => adapter.fromParts(fromEpochDay(day)));
-
+	const read = seriesReader(adapter);
 	const timeline = compileTimeline(series, calendars, read);
+	return seriesView(
+		timeline,
+		indexRanges(timeline),
+		adapter,
+		writeDate ?? ((day: EpochDay): D => adapter.fromParts(fromEpochDay(day))),
+	);
+}
+
+// The timeline and range index are civil days. Only the public boundary
+// depends on the adapter of the engine making the query.
+function seriesView<D, P>(
+	timeline: Timeline<P>,
+	index: RangeIndex<P>,
+	adapter: DateAdapter<D>,
+	write: (day: EpochDay) => D,
+): InternalSeries<D, P> {
+	const read = seriesReader(adapter);
 	const {
 		start,
 		calendar,
@@ -235,7 +257,7 @@ export function compileSeries<D, P>(
 		previousOriginalDay,
 		originalDays,
 	} = timeline;
-	const { collect, searchFrom, searchTo, bounds } = indexRanges(timeline);
+	const { collect, searchFrom, searchTo, bounds } = index;
 	const occurrenceOf = (
 		original: EpochDay,
 		segment: Segment<P>,
@@ -268,25 +290,7 @@ export function compileSeries<D, P>(
 		);
 	}
 
-	const compiled: InternalSeries<D, P> = {
-		[DAYS]: {
-			collect,
-			build,
-			originals: originalDays,
-			phaseCounts: timeline.phaseCounts,
-			tail: timeline.tail,
-			continues: timeline.continues,
-			at(original) {
-				const segment = originalSegment(original);
-				return segment
-					? {
-							original,
-							segment,
-							day: exceptions.get(original)?.moveTo ?? original + segment.shift,
-						}
-					: null;
-			},
-		},
+	const methods: Pick<CompiledSeries<D, P>, "between" | "reminders"> = {
 		between(from, to, options) {
 			const lo = read(from, "from");
 			const hi = read(to, "to");
@@ -327,7 +331,33 @@ export function compileSeries<D, P>(
 				},
 			};
 		},
-
+	};
+	const compiled: InternalSeries<D, P> = {
+		...methods,
+		[DAYS]: {
+			...methods,
+			view(target, writer) {
+				return target === adapter
+					? compiled
+					: seriesView(timeline, index, target, writer);
+			},
+			collect,
+			build,
+			originals: originalDays,
+			phaseCounts: timeline.phaseCounts,
+			tail: timeline.tail,
+			continues: timeline.continues,
+			at(original) {
+				const segment = originalSegment(original);
+				return segment
+					? {
+							original,
+							segment,
+							day: exceptions.get(original)?.moveTo ?? original + segment.shift,
+						}
+					: null;
+			},
+		},
 		next(date, options) {
 			const byDue = options?.by === "dueDate";
 			const after = read(date, "date") + (options?.inclusive ? 0 : 1);

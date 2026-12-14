@@ -131,6 +131,16 @@ describe("reminders counted back from the final due date", () => {
 		).toEqual(["2023-12-31"]);
 	});
 
+	it("respects custom reminders on a copy of a compiled series", () => {
+		const series = {
+			...engine.compile({ start: due }),
+			reminders: () => ({ between: () => [] }),
+		};
+		expect(engine.remindersBetween([{ key: "off", series }], due, due)).toEqual(
+			[],
+		);
+	});
+
 	it("merges definitions and compiled series with their own calendars, defaults and overrides", () => {
 		const items = [
 			{ key: "first", series: engine.compile({ start: due, calendar: "tr" }) },

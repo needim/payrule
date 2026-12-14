@@ -31,6 +31,47 @@ afterEach(() => {
 	else process.env.TZ = original;
 });
 
+it.each(["Europe/Istanbul", "America/New_York"])(
+	"keeps civil days, source holidays and reminder dates when combining Date adapters in %s",
+	(zone) => {
+		process.env.TZ = zone;
+		for (const [source, target] of [
+			[utcDateAdapter, localDateAdapter],
+			[localDateAdapter, utcDateAdapter],
+		] as const) {
+			const first = source.fromParts({ year: 2026, month: 1, day: 1 });
+			const closed = source.fromParts({ year: 2026, month: 1, day: 2 });
+			const series = createEngine({
+				adapter: source,
+				calendars: { default: { holidays: [closed] } },
+			}).compile({
+				start: first,
+				rule: { freq: "daily", count: 2 },
+				payment: { roll: "following" },
+			});
+			const engine = createEngine({ adapter: target });
+			const fri = target.fromParts({ year: 2026, month: 1, day: 2 });
+			const mon = target.fromParts({ year: 2026, month: 1, day: 5 });
+			const items = [{ key: 1, series }];
+			const due = { by: "dueDate" } as const;
+			const expected = { originalDate: fri, date: fri, dueDate: mon };
+			expect(engine.between(items, mon, mon, due)).toMatchObject([expected]);
+			expect(engine.upcoming(items, fri, 1, due)).toMatchObject([expected]);
+			expect(engine.remindersBetween(items, mon, mon)).toMatchObject([
+				{ ...expected, reminderDate: mon },
+			]);
+			const thu = target.fromParts({ year: 2026, month: 1, day: 1 });
+			expect(
+				engine.remindersBetween(items, thu, thu, {
+					before: [1],
+					unit: "businessDays",
+				}),
+			).toMatchObject([{ ...expected, reminderDate: thu }]);
+			expect(series.occurrence(closed)?.date).toEqual(closed);
+		}
+	},
+);
+
 const pad = (n: number) => String(n).padStart(2, "0");
 const iso = (year: number, month: number, day: number) =>
 	`${year}-${pad(month)}-${pad(day)}`;
@@ -118,6 +159,57 @@ describe.each(ZONES)("in %s", (zone) => {
 describe("the skipped day in Pacific/Apia", () => {
 	beforeEach(() => {
 		process.env.TZ = "Pacific/Apia";
+	});
+
+	it("keeps skipped days out of edit boundaries without dropping actual dates", () => {
+		const e = createEngine({ adapter: localDateAdapter });
+		const start = new Date(2011, 11, 29),
+			last = new Date(2011, 11, 31);
+		const plan: Series<Date> = {
+			start,
+			rule: { freq: "monthly", byMonthDay: [29, 31], count: 3 },
+		};
+		const moved = e.rescheduleFrom(plan, last, {
+			freq: "monthly",
+			byMonthDay: [31],
+		});
+		expect([...e.compile(moved).originals()]).toEqual([
+			start,
+			last,
+			new Date(2012, 0, 31),
+		]);
+		expect(() =>
+			e.rescheduleFrom(plan, last, { freq: "monthly", byMonthDay: [30] }),
+		).toThrow(/2011-12-30/);
+		const ended = e.endBefore(
+			{ start: last, rule: { freq: "monthly", count: 2 } },
+			last,
+		);
+		expect(ended.until).toEqual(start);
+		expect(e.compile(ended).size()).toBe(0);
+	});
+
+	it("pushes a phase across a missing boundary without silently skipping an installment", () => {
+		const engine = createEngine({ adapter: localDateAdapter });
+		const start = new Date(2011, 11, 28);
+		const day = new Date(2011, 11, 29);
+		const later = new Date(2011, 11, 31);
+		const push = (n: number, count: number | null = 1) =>
+			engine.rescheduleFrom(
+				{
+					start,
+					rule: { freq: "monthly", count: 1 },
+					changes: [
+						{ from: day, rule: { freq: "monthly", byMonthDay: [n], count } },
+					],
+				},
+				start,
+				{ freq: "monthly", byMonthDay: [29] },
+			);
+		const moved = push(31);
+		expect([...engine.compile(moved).originals()]).toEqual([day, later]);
+		expect(engine.compile(push(31, null)).nextOriginal(day)).toEqual(later);
+		expect(() => push(30)).toThrow(/2011-12-30/);
 	});
 
 	it("rejects the missing date only when it is in the result", () => {

@@ -35,10 +35,17 @@ export function queries<D>(
 	adapter: DateAdapter<D>,
 ): Pick<Engine<D>, "between" | "remindersBetween" | "upcoming"> {
 	const prepare = <K, P>(items: Iterable<KeyedSeries<K, D, P>>) =>
-		Array.from(items, ({ key, series }) => ({
-			key,
-			series: isCompiled(series) ? series : compile(series),
-		}));
+		Array.from(items, ({ key, series }) => {
+			const plan = isCompiled(series) ? series : compile(series);
+			const internal = (plan as Partial<InternalSeries<D, P>>)[DAYS];
+			// Spreading a compiled series copies its symbol even when the caller
+			// replaces between to filter the payments that should be visible.
+			const days =
+				internal && internal.between === plan.between
+					? internal.view(adapter, dateOf)[DAYS]
+					: undefined;
+			return { key, series: plan, days };
+		});
 
 	return {
 		between(items, from, to, options) {
@@ -56,7 +63,12 @@ export function queries<D>(
 			const found: { day: EpochDay; key: K; reminder: Reminder<D, P> }[] = [];
 			for (const { key, series, reminders } of items) {
 				const compiled = isCompiled(series) ? series : compile(series);
-				const schedule = compiled.reminders(reminders ?? options);
+				const internal = (compiled as Partial<InternalSeries<D, P>>)[DAYS];
+				const plan =
+					internal && internal.reminders === compiled.reminders
+						? internal.view(adapter, dateOf)
+						: compiled;
+				const schedule = plan.reminders(reminders ?? options);
 				for (const reminder of schedule.between(from, to))
 					found.push({
 						day: toDay(reminder.reminderDate, "reminderDate"),
@@ -90,6 +102,7 @@ export function queries<D>(
 		list: readonly {
 			key: K;
 			series: Pick<CompiledSeries<D, P>, "between">;
+			days: InternalSeries<D, P>[typeof DAYS] | undefined;
 		}[],
 		lo: EpochDay,
 		hi: EpochDay,
@@ -102,8 +115,7 @@ export function queries<D>(
 			key: K;
 		}[] = [];
 		const byDue = options?.by === "dueDate";
-		for (const { key, series } of list) {
-			const days = (series as Partial<InternalSeries<D, P>>)[DAYS];
+		for (const { key, series, days } of list) {
 			if (days) {
 				for (const hit of days.collect(
 					lo,
