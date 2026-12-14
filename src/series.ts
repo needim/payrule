@@ -230,7 +230,7 @@ export function compileSeries<D, P>(
 		previousOriginalDay,
 		originalDays,
 	} = timeline;
-	const { collect, firstPossibleDay, lastPossibleDay } = indexRanges(timeline);
+	const { collect, searchFrom, searchTo, bounds } = indexRanges(timeline);
 	const occurrenceOf = (
 		original: EpochDay,
 		segment: Segment<P>,
@@ -257,7 +257,7 @@ export function compileSeries<D, P>(
 	const build = (f: Found<P>) => occurrenceOf(f.original, f.segment, f.due);
 
 	function upcomingHits(first: EpochDay, count: number, byDue: boolean) {
-		const end = Math.min(lastPossibleDay(byDue), first + MAX_SEARCH_DAYS);
+		const end = Math.min(searchTo, first + MAX_SEARCH_DAYS);
 		return upcomingRows(first, count, end, (lo, hi, remaining) =>
 			collect(lo, hi, byDue, false, remaining),
 		);
@@ -333,7 +333,7 @@ export function compileSeries<D, P>(
 		previous(date, options) {
 			const byDue = options?.by === "dueDate";
 			const before = read(date, "date") - (options?.inclusive ? 0 : 1);
-			const end = Math.max(firstPossibleDay(byDue), before - MAX_SEARCH_DAYS);
+			const end = Math.max(searchFrom, before - MAX_SEARCH_DAYS);
 			for (let span = 64, hi = before; hi >= end; hi -= span, span *= 2) {
 				const found = collect(Math.max(hi - span + 1, end), hi, byDue);
 				const hit = found.at(-1);
@@ -351,16 +351,7 @@ export function compileSeries<D, P>(
 		},
 
 		bounds() {
-			const from = Math.min(
-				firstPossibleDay(false, true),
-				firstPossibleDay(true, true),
-			);
-			// A series that ends before it begins still gets a range, an empty-looking one.
-			const to = Math.max(
-				from,
-				lastPossibleDay(false, true),
-				lastPossibleDay(true, true),
-			);
+			const { from, to } = bounds();
 			return {
 				from: write(from),
 				to: Number.isFinite(to) ? write(to) : null,

@@ -9,6 +9,7 @@ import { PayruleError } from "./errors";
 import { compiledPatch } from "./patch";
 import {
 	type Series,
+	shiftIssue,
 	versionIssue,
 	isRecord,
 	storedRows,
@@ -192,8 +193,8 @@ export function compileTimeline<D, P>(
 			anchor = read(change.start, `${field}.start`);
 		}
 		if (change.shift != null) {
-			if (!Number.isInteger(change.shift))
-				fail(`${field}.shift must be an integer`);
+			const problem = shiftIssue(change.shift);
+			if (problem) fail(`${field}.shift ${problem}`);
 			shift = change.shift;
 		}
 		if (change.payment !== undefined) {

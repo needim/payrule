@@ -31,7 +31,22 @@ export interface DateAdapter<D> {
 	readonly immutable?: boolean;
 }
 
-const ISO_DATE = /^([+-]\d{6}|\d{4})-(\d{2})-(\d{2})(?:$|T)/;
+const ISO_DATE = /^([+-]\d{6}|\d{4})-(\d{2})-(\d{2})(?:T(.+))?$/;
+// Hours and minutes, optional seconds and zone. The backreference keeps
+// separators consistent within a time, e.g. 12:34:56 or 123456.
+const ISO_TIME =
+	/^(?:[01]\d|2[0-3])(:?)[0-5]\d(?:\1[0-5]\d(?:[.,]\d+)?)?(?:Z|[+-](?:[01]\d|2[0-3])(?::?[0-5]\d)?)?$/;
+
+/** A description can omit an invalid start. The adapter reports it instead. */
+export function isoParts(date: unknown): CivilDate | null {
+	const match = typeof date === "string" ? ISO_DATE.exec(date) : null;
+	if (!match || (match[4] !== undefined && !ISO_TIME.test(match[4])))
+		return null;
+	const year = Number(match[1]);
+	const month = Number(match[2]);
+	const day = Number(match[3]);
+	return isValidCivil(year, month, day) ? { year, month, day } : null;
+}
 
 function pad(value: number, length: number): string {
 	return String(value).padStart(length, "0");
@@ -40,24 +55,24 @@ function pad(value: number, length: number): string {
 /**
  * ISO 8601 calendar date strings: `"2024-01-31"`. This is the default adapter.
  *
- * Parsing also accepts a trailing time (`"2024-01-31T10:00:00Z"`), whose time
- * part is ignored, and extended years (`"+012024-01-31"`). Output is
- * `YYYY-MM-DD`, with ISO's six-digit form for years outside 0000–9999.
+ * A trailing time like `T10:00:00Z` is validated and ignored, including its
+ * offset. Use `HH:mm` or `HHmm`, optionally with seconds, fractional seconds
+ * and a zone (`Z`, `±HH`, `±HHMM` or `±HH:MM`).
+ * Extended years like `"+012024-01-31"` are supported. Output is `YYYY-MM-DD`
+ * with signed six-digit years outside 0000–9999. Years outside the range
+ * −999999 to +999999 throw a `PayruleError`.
  */
 export const isoDateAdapter: DateAdapter<string> = {
 	toParts(date) {
-		const match = typeof date === "string" ? ISO_DATE.exec(date) : null;
-		if (match) {
-			const year = Number(match[1]);
-			const month = Number(match[2]);
-			const day = Number(match[3]);
-			if (isValidCivil(year, month, day)) return { year, month, day };
-		}
+		const parts = isoParts(date);
+		if (parts) return parts;
 		throw new PayruleError(
 			`Invalid ISO date: ${JSON.stringify(date)}. Expected "YYYY-MM-DD".`,
 		);
 	},
 	fromParts({ year, month, day }) {
+		if (!(year >= -999_999 && year <= 999_999))
+			throw new PayruleError(`ISO year out of range: ${year}`);
 		const yearText =
 			year >= 1000 && year <= 9999
 				? String(year)
@@ -124,6 +139,7 @@ function assertValidDate(date: Date): void {
 /**
  * Adapter for JavaScript `Date`s that represent a calendar day at UTC midnight,
  * such as `new Date("2024-01-31")`. Reads and writes the UTC fields.
+ * A result outside the range of `Date` throws a `PayruleError`.
  */
 export const utcDateAdapter: DateAdapter<Date> = {
 	toParts(date) {
@@ -136,7 +152,8 @@ export const utcDateAdapter: DateAdapter<Date> = {
 	},
 	fromParts({ year, month, day }) {
 		const date = new Date(Date.UTC(2000, month - 1, day));
-		date.setUTCFullYear(year);
+		if (Number.isNaN(date.setUTCFullYear(year)))
+			throw new PayruleError(`UTC date out of range: ${year}-${month}-${day}`);
 		return date;
 	},
 };

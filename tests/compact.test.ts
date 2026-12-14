@@ -135,6 +135,38 @@ describe("compact", () => {
 		}
 	});
 
+	it("does not revive an empty active flag when pricing a later merge target", () => {
+		const date = "2026-01-15";
+		const target = "2026-02-01";
+		for (const rows of [
+			[{ date: target, cancelled: false }],
+			[
+				{ date: target, cancelled: true },
+				{ date: target, cancelled: false, patch: {} },
+			],
+		]) {
+			const plan: Series<string, Bill> = {
+				start: "2026-01-01",
+				rule: { freq: "monthly", count: 2 },
+				exceptions: [{ date, cancelled: true }, ...rows],
+			};
+			for (const input of [plan, engine.compact(plan)]) {
+				const priced = engine.editOccurrence(input, target, {
+					patch: { amount: 100 },
+				});
+				const merged = engine.moveException(priced, date, target, {
+					onCollision: "merge",
+				});
+				const compiled = engine.compile(merged);
+				expect(compiled.occurrence(target)).toMatchObject({
+					cancelled: true,
+					patch: { amount: 100 },
+				});
+				expect(compiled.between(target, target)).toEqual([]);
+			}
+		}
+	});
+
 	it("folds records for one date and drops what says nothing", () => {
 		const series: Series<string, Bill> = {
 			start: "2026-01-01",

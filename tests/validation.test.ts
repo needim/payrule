@@ -134,6 +134,41 @@ describe("dates", () => {
 });
 
 describe("changes", () => {
+	it.each([
+		Number.MAX_SAFE_INTEGER,
+		-Number.MAX_SAFE_INTEGER,
+		1e20,
+		-1e20,
+		730_484_634,
+		-730_484_634,
+	])("rejects shift %s before a period index can stop advancing", (shift) => {
+		const start = "1970-01-01";
+		const series: Series = {
+			start,
+			rule: { freq: "daily" },
+			changes: [{ from: start, shift }],
+		};
+		expect(engine.issues(series)).toMatchObject([
+			{ code: "integer", path: "changes[0].shift" },
+		]);
+		expect(() => engine.compile(series)).toThrow(/shift.*730484633/);
+	});
+
+	it("can shift between the two ends of the ISO date range", () => {
+		const first = "-999999-01-01";
+		const last = "+999999-12-31";
+		for (const [from, to, shift] of [
+			[first, last, 730_484_633],
+			[last, first, -730_484_633],
+		] as const) {
+			const series: Series = { start: from, changes: [{ from, shift }] };
+			expect(engine.validate(series)).toEqual([]);
+			expect(engine.compile(series).between(to, to)).toMatchObject([
+				{ originalDate: from, date: to, dueDate: to },
+			]);
+		}
+	});
+
 	it("reject a fractional shift", () => {
 		expect(() =>
 			engine.compile({
@@ -156,6 +191,68 @@ describe("changes", () => {
 });
 
 describe("validateRule", () => {
+	const sparse: never[] = [];
+	sparse.length = 1;
+
+	it.each(["byMonthDay", "byWeekday", "byMonth", "bySetPos"])(
+		"rejects holes in %s before generating payments",
+		(field) => {
+			const rule: Rule = { freq: "monthly", [field]: sparse };
+			const series = { start: "2026-01-15", rule };
+			expect(validateRule(rule)).toEqual([expect.stringContaining(field)]);
+			expect(engine.issues(series)).toMatchObject([
+				{ code: "rule", path: "rule" },
+			]);
+			expect(() => engine.compile(series)).toThrow(PayruleError);
+		},
+	);
+
+	it("reports malformed JSON values even when they cannot be converted to strings", () => {
+		const value = { toString: null };
+		const rule = bad({
+			freq: "weekly",
+			byWeekday: [value],
+			interval: value,
+			count: value,
+		});
+		expect(validateRule(rule)).toHaveLength(3);
+		const series = bad({
+			start: "2026-01-01",
+			rule: { freq: "monthly", byMonthDay: [value] },
+			payment: { grace: value },
+		});
+		expect(engine.issues(series)).toMatchObject([
+			{
+				path: "rule",
+				code: "rule",
+				message: expect.stringContaining("byMonthDay"),
+			},
+			{
+				path: "payment",
+				code: "payment",
+				message: expect.stringContaining("grace"),
+			},
+		]);
+		expect(engine.validate(series)).toHaveLength(2);
+		expect(() => engine.compile(series)).toThrow(PayruleError);
+	});
+
+	it("can report even a cyclic value in a rule list", () => {
+		const cycle: unknown[] = [];
+		cycle.push(cycle);
+		expect(validateRule({ freq: "monthly", byMonthDay: bad(cycle) })).toEqual([
+			"byMonthDay has invalid values: [unserializable value]",
+		]);
+	});
+
+	it.each(["changes", "exceptions"])("names missing rows in %s", (field) => {
+		const series = { start: "2026-01-01", [field]: sparse };
+		expect(engine.issues(series)).toMatchObject([
+			{ code: "shape", path: field + "[0]" },
+		]);
+		expect(() => engine.compile(series)).toThrow(PayruleError);
+	});
+
 	it("lists problems instead of throwing", () => {
 		expect(validateRule(bad(null))).toEqual(["rule must be an object"]);
 		const rule = (extra: Partial<Rule>): Rule => ({

@@ -21,8 +21,17 @@ export interface RangeIndex<P> {
 		limit?: number,
 	) => Found<P>[];
 
-	firstPossibleDay: (byDue: boolean, includeCancelled?: boolean) => EpochDay;
-	lastPossibleDay: (byDue: boolean, includeCancelled?: boolean) => EpochDay;
+	searchFrom: EpochDay;
+	searchTo: EpochDay;
+	bounds: () => { from: EpochDay; to: EpochDay };
+}
+
+interface Placement<P> {
+	original: EpochDay;
+	day: EpochDay;
+	cancelled: boolean;
+	applyPolicy: boolean;
+	hit?: Found<P> | null;
 }
 
 export function indexRanges<P>({
@@ -37,9 +46,28 @@ export function indexRanges<P>({
 	// policy. A move or an exact due date is looked up separately.
 	let earliestOffset = 0;
 	let latestOffset = 0;
+	let earliestMove = 0;
+	let latestMove = 0;
+	// Navigation needs only conservative limits. Resolving the exact due date
+	// at the far end could fail before the first window has even been read.
+	let searchFrom = Number.POSITIVE_INFINITY;
+	let searchTo = Number.NEGATIVE_INFINITY;
 
 	for (const segment of segments) {
 		const offsets = dueWindow(0, 0, segment.policy);
+		earliestMove = Math.min(earliestMove, offsets.first);
+		latestMove = Math.max(latestMove, offsets.last);
+		searchFrom = Math.min(
+			searchFrom,
+			segment.from + segment.shift - Math.max(0, offsets.last),
+		);
+		if (segment.single !== null || segment.rule)
+			searchTo = Math.max(
+				searchTo,
+				Math.min(segment.to, segment.single ?? segment.to) +
+					segment.shift -
+					offsets.first,
+			);
 		earliestOffset = Math.min(earliestOffset, offsets.first - segment.shift);
 		latestOffset = Math.max(
 			latestOffset,
@@ -53,31 +81,65 @@ export function indexRanges<P>({
 		([, e]) => e.moveTo !== null || e.dueDate !== null,
 	);
 
-	// An excluded cancellation must never run a payment policy. Keep active-only indexes
-	// separate from the ones used for bounds and queries that include cancellations.
-	const placedIndexes = new Map<string, Found<P>[]>();
-	const placedIndex = (byDue: boolean, includeCancelled: boolean) => {
-		if (!placing.length) return [];
-		const key = `${byDue} ${includeCancelled}`;
-		let index = placedIndexes.get(key);
+	for (const [, e] of placing) {
+		if (e.moveTo !== null) {
+			searchFrom = Math.min(searchFrom, e.moveTo - latestMove);
+			searchTo = Math.max(searchTo, e.moveTo - earliestMove);
+		}
+		if (e.dueDate !== null) {
+			searchFrom = Math.min(searchFrom, e.dueDate);
+			searchTo = Math.max(searchTo, e.dueDate);
+		}
+	}
+
+	// Index the stored target day. Defer rule membership and payment policy
+	// to the windows a move could reach, and cache only completed lookups.
+	const placedIndexes = new Map<boolean, Placement<P>[]>();
+	const placedIndex = (byDue: boolean) => {
+		let index = placedIndexes.get(byDue);
 		if (!index) {
 			index = [];
-			for (const [original, exception] of placing) {
-				if (exception.cancelled && !includeCancelled) continue;
-				if (exception.moveTo === null && !byDue) continue;
-				const segment = originalSegment(original);
-				// An exception whose original is missing places nothing.
-				if (!segment) continue;
-				const date = exception.moveTo ?? original + segment.shift;
-				const day = byDue
-					? (exception.dueDate ?? dueDay(date, segment.policy, calendar))
-					: date;
-				index.push({ day, original, segment, due: byDue ? day : undefined });
+			for (const [original, e] of placing) {
+				const day = byDue ? (e.dueDate ?? e.moveTo) : e.moveTo;
+				if (day === null) continue;
+				index.push({
+					day,
+					original,
+					cancelled: e.cancelled,
+					applyPolicy: byDue && e.dueDate === null,
+				});
 			}
 			index.sort((a, b) => a.day - b.day || a.original - b.original);
-			placedIndexes.set(key, index);
+			placedIndexes.set(byDue, index);
 		}
 		return index;
+	};
+	const resolvePlacement = (
+		p: Placement<P>,
+		byDue: boolean,
+		lo: EpochDay,
+		hi: EpochDay,
+	) => {
+		if (p.hit !== undefined) return p.hit;
+		if (!p.applyPolicy && (p.day < lo || p.day > hi)) return null;
+		const segment = originalSegment(p.original);
+		if (!segment) {
+			p.hit = null;
+			return null;
+		}
+		let day = p.day;
+		if (p.applyPolicy) {
+			const window = dueWindow(lo, hi, segment.policy);
+			if (day < window.first || day > window.last) return null;
+			day = dueDay(day, segment.policy, calendar);
+		}
+		p.hit = {
+			day,
+			original: p.original,
+			segment,
+			due: byDue ? day : undefined,
+		};
+		return p.hit;
 	};
 
 	/** Originals whose match day comes from the segment, without an exception placing them. */
@@ -116,6 +178,11 @@ export function indexRanges<P>({
 		}
 	}
 
+	// A business-day grace can make the conservative limit many years too
+	// late. Once a query reaches the final original, later windows need no
+	// calendar lookups for ordinary payments in that segment.
+	const finalDues = new Map<Segment<P>, EpochDay>();
+
 	/** Occurrences with the match day (date or due date) in `[lo, hi]`, sorted by it. */
 	const collect = (
 		lo: EpochDay,
@@ -129,6 +196,7 @@ export function indexRanges<P>({
 		for (let i = first; ; i++) {
 			const segment = segments[i];
 			if (!segment || segment.from > hi + latestOffset) break;
+			if (byDue && (finalDues.get(segment) ?? Infinity) < lo) continue;
 			const window = byDue
 				? dueWindow(lo, hi, segment.policy)
 				: { first: lo, last: hi };
@@ -163,6 +231,7 @@ export function indexRanges<P>({
 			for (const original of originals) {
 				const date = original + segment.shift;
 				const day = byDue ? dueDay(date, segment.policy, calendar) : date;
+				if (byDue && original === segment.to) finalDues.set(segment, day);
 				if (day < lo || day > hi) continue;
 				found.push({ day, original, segment, due: byDue ? day : undefined });
 				if (--remaining === 0) break;
@@ -171,16 +240,23 @@ export function indexRanges<P>({
 		// One ordinary stream is already in date order and limited.
 		if (!byDue && segments.length === 1 && !placing.length)
 			return uniqueOriginals(found);
-		// Occurrences an exception places (a move, or a due date set exactly when matching by
-		// due date) are found by their exception: they can be any distance from their original.
-		// The index is sorted by match day, so only those in the range are visited.
-		const index = placedIndex(byDue, includeCancelled);
-		let k = boundary(index, (hit) => hit.day < lo);
-		const stop = Math.min(index.length, k + limit);
-		for (; k < stop; k++) {
-			const hit = index[k] as Found<P>;
-			if (hit.day > hi) break;
-			found.push(hit);
+		// A policy can change the order of moves. Include every candidate
+		// in the inverse window before sorting and limiting the merged rows.
+		if (placing.length) {
+			const index = placedIndex(byDue);
+			const low = byDue ? lo + earliestMove : lo;
+			const high = byDue ? hi + latestMove : hi;
+			let k = boundary(index, (p) => p.day < low);
+			let remaining = limit;
+			for (; k < index.length; k++) {
+				const p = index[k] as Placement<P>;
+				if (p.day > high) break;
+				if (p.cancelled && !includeCancelled) continue;
+				const hit = resolvePlacement(p, byDue, lo, hi);
+				if (!hit || hit.day < lo || hit.day > hi) continue;
+				found.push(hit);
+				if (!byDue && --remaining === 0) break;
+			}
 		}
 		// By the match day: the date, or the due date when selecting by it.
 		found.sort((a, b) => a.day - b.day || a.original - b.original);
@@ -190,12 +266,7 @@ export function indexRanges<P>({
 
 	// Only an ordinary payment near a segment's edge can put a due date beyond that edge.
 	// Roll and grace preserve order. The closest such payment bounds every one farther in.
-	const dueBound = (
-		segment: Segment<P>,
-		edge: EpochDay,
-		upper: boolean,
-		includeCancelled: boolean,
-	) => {
+	const dueBound = (segment: Segment<P>, edge: EpochDay, upper: boolean) => {
 		const offsets = dueWindow(0, 0, segment.policy);
 		const reach = upper ? -offsets.first : offsets.last;
 		for (let offset = 0, span = 32; offset < reach; offset += span, span *= 2) {
@@ -203,13 +274,7 @@ export function indexRanges<P>({
 			const first = upper ? edge - far : edge + offset;
 			const last = upper ? edge - offset : edge + far;
 			let closest: EpochDay | undefined;
-			for (const original of ordinary(
-				segment,
-				first,
-				last,
-				true,
-				includeCancelled,
-			)) {
+			for (const original of ordinary(segment, first, last, true, true)) {
 				closest = original;
 				if (!upper) break;
 			}
@@ -220,70 +285,34 @@ export function indexRanges<P>({
 		}
 		return edge;
 	};
-	const findLastPossibleDay = (
-		byDue: boolean,
-		includeCancelled: boolean,
-	): EpochDay => {
-		let last =
-			placedIndex(byDue, includeCancelled).at(-1)?.day ??
-			Number.NEGATIVE_INFINITY;
+	// Only bounds() needs the full calendar at both ends, including
+	// cancellations. A series that ends before it starts still gets a range.
+	let cached: { from: EpochDay; to: EpochDay } | undefined;
+	const bounds = () => {
+		if (cached) return cached;
+		let from = Number.POSITIVE_INFINITY;
+		let to = Number.NEGATIVE_INFINITY;
 		for (const segment of segments) {
+			const start = segment.from + Math.min(segment.shift, 0);
+			from = Math.min(from, dueBound(segment, start, false));
 			if (segment.single === null && !segment.rule) continue;
-			// A single occurrence is its segment's last, however long the segment runs.
-			const day =
+			const end =
 				Math.min(segment.to, segment.single ?? segment.to) + segment.shift;
-			last = Math.max(
-				last,
-				byDue && Number.isFinite(day)
-					? dueBound(segment, day, true, includeCancelled)
-					: day,
+			to = Math.max(
+				to,
+				Number.isFinite(end) ? dueBound(segment, end, true) : end,
 			);
 		}
-		return last;
-	};
-
-	const findFirstPossibleDay = (
-		byDue: boolean,
-		includeCancelled: boolean,
-	): EpochDay => {
-		let first =
-			placedIndex(byDue, includeCancelled).at(0)?.day ??
-			Number.POSITIVE_INFINITY;
-		for (const segment of segments) {
-			const day = segment.from + Math.min(segment.shift, 0);
-			first = Math.min(
-				first,
-				byDue ? dueBound(segment, day, false, includeCancelled) : day,
-			);
+		for (const byDue of [false, true]) {
+			for (const p of placedIndex(byDue)) {
+				const hit = resolvePlacement(p, byDue, -Infinity, Infinity);
+				if (!hit) continue;
+				from = Math.min(from, hit.day);
+				to = Math.max(to, hit.day);
+			}
 		}
-		return first;
+		cached = { from, to: Math.max(from, to) };
+		return cached;
 	};
-
-	// Found once, on first use: they read every moved occurrence and exact due date, and a
-	// compiled series never changes.
-	const spans = new Map<string, EpochDay>();
-	const once = (key: string, find: () => EpochDay): EpochDay => {
-		let day = spans.get(key);
-		if (day === undefined) {
-			day = find();
-			spans.set(key, day);
-		}
-		return day;
-	};
-	const lastPossibleDay = (
-		byDue: boolean,
-		includeCancelled = false,
-	): EpochDay =>
-		once(`last ${byDue} ${includeCancelled}`, () =>
-			findLastPossibleDay(byDue, includeCancelled),
-		);
-	const firstPossibleDay = (
-		byDue: boolean,
-		includeCancelled = false,
-	): EpochDay =>
-		once(`first ${byDue} ${includeCancelled}`, () =>
-			findFirstPossibleDay(byDue, includeCancelled),
-		);
-
-	return { collect, firstPossibleDay, lastPossibleDay };
+	return { collect, searchFrom, searchTo, bounds };
 }

@@ -1,6 +1,6 @@
 import { isoDateAdapter } from "./adapters";
 import { dayOfWeek, type EpochDay, fromEpochDay, toEpochDay } from "./calendar";
-import { PayruleError } from "./errors";
+import { invalidValue, PayruleError } from "./errors";
 import {
 	type HolidayRule,
 	MAX_SUBSTITUTE,
@@ -272,7 +272,9 @@ export function validatePolicy(policy: PaymentPolicy): string[] {
 	const issues: string[] = [];
 	const { grace, graceUnit, roll } = policy;
 	if (grace != null && !(Number.isInteger(grace) && grace >= 0)) {
-		issues.push(`grace must be a non-negative integer, got ${String(grace)}`);
+		issues.push(
+			`grace must be a non-negative integer, got ${invalidValue(grace)}`,
+		);
 	} else if (grace != null && grace > MAX_PAYMENT_OFFSET) {
 		issues.push(`grace must be at most ${MAX_PAYMENT_OFFSET}, got ${grace}`);
 	}

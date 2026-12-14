@@ -78,6 +78,11 @@ exports[`corpus > A February deferral still has a replacement after the March sc
 2026-05-05 → 2026-05-05 due 2026-05-05"
 `;
 
+exports[`corpus > A cancellation merged after a price edit keeps the price on the cancelled payment 1`] = `
+"2026-01-01 → 2026-01-01 due 2026-01-01
+2026-02-01 → 2026-02-01 due 2026-02-01 cancelled {"amount":100}"
+`;
+
 exports[`corpus > A counted middle phase keeps all three payments after both neighbours move 1`] = `
 "2026-01-14 → 2026-01-14 due 2026-01-14
 2026-02-14 → 2026-02-14 due 2026-02-14
@@ -103,6 +108,11 @@ exports[`corpus > A deferred leap-day installment keeps its price while the occu
 2028-05-05 → 2028-05-05 due 2028-05-08
 2028-06-05 → 2028-06-05 due 2028-06-06
 2028-07-05 → 2028-07-05 due 2028-07-06 {"amount":240}"
+`;
+
+exports[`corpus > A displaced rule with an end date keeps its installment on the next working 2 January 1`] = `
+"2026-01-03 → 2026-01-03 due 2026-01-03
+2029-01-02 → 2029-01-02 due 2029-01-02"
 `;
 
 exports[`corpus > A later anchor keeps February's payment on 1 March 1`] = `

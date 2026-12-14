@@ -42,12 +42,49 @@ describe("isoDateAdapter", () => {
 		);
 	});
 
-	it("ignores a time part", () => {
-		expect(isoDateAdapter.toParts("2024-01-31T23:00:00.000Z")).toEqual({
+	it.each([
+		"23:00:00.000Z",
+		"23:59",
+		"23:59:59",
+		"00:01:12.123456789+03:00",
+		"23:59-05:30",
+		"2359+03",
+		"235959,1-0530",
+	])("ignores a valid time %s without shifting the day", (time) => {
+		expect(isoDateAdapter.toParts(`2024-01-31T${time}`)).toEqual({
 			year: 2024,
 			month: 1,
 			day: 31,
 		});
+	});
+
+	it.each([
+		"",
+		"garbage",
+		"24:01",
+		"12:60",
+		"12:20:60",
+		"12:2059",
+		"12:20:01.Z",
+		"12:20+24:00",
+		"12:20+00:60",
+		"12:20:00Zextra",
+	])("rejects an invalid time suffix T%s", (time) => {
+		expect(() => isoDateAdapter.toParts(`2026-01-01T${time}`)).toThrow(
+			PayruleError,
+		);
+	});
+
+	it("rejects a malformed cancellation key before it can cancel a payment", () => {
+		const engine = createEngine();
+		const plan = {
+			start: "2026-01-01",
+			exceptions: [{ date: "2026-01-01Tgarbage", cancelled: true }],
+		};
+		expect(engine.issues(plan)).toMatchObject([
+			{ path: "exceptions[0].date", code: "date" },
+		]);
+		expect(() => engine.compile(plan)).toThrow(PayruleError);
 	});
 
 	it("handles extended years", () => {
@@ -149,6 +186,17 @@ describe("Date adapters", () => {
 		).toBe(50);
 	});
 
+	it("rejects UTC dates outside the range of Date at the point of writing", () => {
+		const calendar = createEngine({ adapter: utcDateAdapter }).calendar();
+		for (const direction of [-1, 1]) {
+			const edge = new Date(direction * 8_640_000_000_000_000);
+			expect(calendar.addBusinessDays(edge, 0)).toEqual(edge);
+			expect(() => calendar.addBusinessDays(edge, direction)).toThrow(
+				PayruleError,
+			);
+		}
+	});
+
 	it("localDateAdapter writes midnight whatever the hour it starts from", () => {
 		for (const month of [1, 3, 10, 11]) {
 			const date = localDateAdapter.fromParts({ year: 2024, month, day: 8 });
@@ -204,6 +252,21 @@ describe("custom adapters", () => {
 });
 
 describe("ISO years outside 0–9999", () => {
+	it("never writes a key that the ISO adapter cannot read", () => {
+		const start = "+999999-12-31";
+		const series = createEngine().compile({
+			start,
+			rule: { freq: "daily", count: 2 },
+		});
+		expect(series.occurrence(start)?.originalDate).toBe(start);
+		expect(() => series.nextOriginal(start)).toThrow(PayruleError);
+		const calendar = createEngine().calendar();
+		expect(calendar.addBusinessDays("-999999-01-01", 0)).toBe("-999999-01-01");
+		expect(() => calendar.addBusinessDays("-999999-01-01", -1)).toThrow(
+			PayruleError,
+		);
+	});
+
 	it("are written with a sign and six digits, and read back", () => {
 		for (const [parts, text] of [
 			[{ year: -1, month: 3, day: 4 }, "-000001-03-04"],

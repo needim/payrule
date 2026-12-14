@@ -1743,6 +1743,50 @@
 					}
 				]
 			}
+		},
+		{
+			"name": "A displaced rule with an end date keeps its installment on the next working 2 January",
+			"calendar": {},
+			"series": {
+				"start": "2026-01-01",
+				"rule": { "freq": "daily", "count": 1 },
+				"changes": [
+					{
+						"from": "2026-01-01",
+						"rule": { "freq": "monthly", "byMonthDay": [3], "count": 1 }
+					},
+					{
+						"from": "2026-01-04",
+						"start": "2026-01-02",
+						"rule": {
+							"freq": "yearly",
+							"byMonth": [1],
+							"byMonthDay": [2],
+							"byDayType": "businessDay",
+							"until": "2029-01-02"
+						}
+					}
+				]
+			}
+		},
+		{
+			"name": "A cancellation merged after a price edit keeps the price on the cancelled payment",
+			"series": {
+				"start": "2026-01-01",
+				"rule": { "freq": "monthly", "count": 2 },
+				"exceptions": [
+					{
+						"date": "2026-02-01",
+						"cancelled": true,
+						"patch": { "amount": 100 }
+					}
+				]
+			},
+			"query": {
+				"from": "2026-01-01",
+				"to": "2026-02-01",
+				"includeCancelled": true
+			}
 		}
 	]
 }

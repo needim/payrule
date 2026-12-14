@@ -4,6 +4,7 @@
  */
 
 import type { BusinessCalendar } from "./business";
+import { invalidValue } from "./errors";
 import {
 	addMonthsToYearMonth,
 	type CivilDate,
@@ -113,16 +114,16 @@ export function validateRule(rule: Rule<unknown>): string[] {
 		if (value == null) return;
 		if (!Array.isArray(value)) issues.push(`${name} must be an array`);
 		else {
-			const bad = value.filter((v) => !ok(v));
+			// Iteration visits empty slots too, just as the expander does.
+			const bad: string[] = [];
+			for (const item of value) if (!ok(item)) bad.push(invalidValue(item));
 			if (bad.length)
-				issues.push(
-					`${name} has invalid values: ${bad.map(String).join(", ")}`,
-				);
+				issues.push(`${name} has invalid values: ${bad.join(", ")}`);
 		}
 	};
 	if (rule.interval != null && !isInt(rule.interval, 1, 10_000)) {
 		issues.push(
-			`interval must be a positive integer, got ${String(rule.interval)}`,
+			`interval must be a positive integer, got ${invalidValue(rule.interval)}`,
 		);
 	}
 	list("byMonth", rule.byMonth, (v) => isInt(v, 1, 12));
@@ -136,7 +137,7 @@ export function validateRule(rule: Rule<unknown>): string[] {
 	if (
 		(freq === "daily" || freq === "weekly") &&
 		Array.isArray(rule.byWeekday) &&
-		rule.byWeekday.some((v) => parseWeekday(v)?.n)
+		rule.byWeekday.some((v) => typeof v === "string" && parseWeekday(v)?.n)
 	) {
 		issues.push("positioned weekdays (like 1MO) need a monthly or yearly rule");
 	}
@@ -183,7 +184,9 @@ export function validateRule(rule: Rule<unknown>): string[] {
 		);
 	}
 	if (rule.count != null && !isInt(rule.count, 1, 1_000_000)) {
-		issues.push(`count must be a positive integer, got ${String(rule.count)}`);
+		issues.push(
+			`count must be a positive integer, got ${invalidValue(rule.count)}`,
+		);
 	}
 	if (rule.count != null && rule.until != null)
 		issues.push("count and until cannot both be set");

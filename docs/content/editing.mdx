@@ -181,6 +181,7 @@ A change applies from a date on:
 
 - It covers the original dates from its `from` **until the next change**.
 - Fields it leaves out (`rule`, `start`, `shift`, `payment`) **carry over** from the change before.
+- A `shift` moves payments by a whole number of days. Its limit in either direction is 730,484,633 days, the span of the ISO adapter's date range.
 - Its `patch` **accumulates** over the earlier ones: a field set by a change holds until a later change sets it again.
 - A new `rule` is anchored at `start`, which defaults to `from`.
 
@@ -246,7 +247,7 @@ engine.compile(saved).next(june); // => { date: "2026-06-25", dueDate: "2026-06-
 
 When a later rule moves past a change to its own `start`, it keeps the last anchor in effect for that rule. The dated change stays on its original day. When two later rules land on the same boundary, PayRule stores one schedule there and keeps any independent dated terms separate.
 
-PayRule checks the saved installments before returning the edit. If the new rule or calendar cannot supply an inherited count, `rescheduleFrom` throws a `PayruleError` and the original series stays intact. Supply a new `count` or `until` when the length is meant to change.
+PayRule checks the saved installments before returning the edit. This includes installments in a later schedule pushed forward by the edit, even when an end date or the next change determined how many payments it had. If the new rule or calendar cannot supply those installments, `rescheduleFrom` throws a `PayruleError` and the original series stays intact. Supply a new `count` or `until` when the length is meant to change.
 
 ```ts twoslash
 import { createEngine, type Series } from "payrule";
@@ -344,7 +345,7 @@ engine.compact({
 // => { exceptions: [{ date: "2026-03-01", patch: { paid: true, amount: 90 } }] }
 ```
 
-An exception with only `cancelled: false` drops out. If it also has an amount, a move or another edit, `compact` keeps the explicit `false`. When you merge a cancelled payment into that date with `moveException`, the payment there stays active.
+An exception with only `cancelled: false` drops out. Adding a price later leaves that empty flag out, whether or not you ran `compact` first. If the stored exception already has an amount, a move or another edit alongside `cancelled: false`, `compact` keeps the explicit `false`. When you merge a cancelled payment into that date with `moveException`, the payment there stays active.
 
 For each `from`, `compact` keeps up to two records. It folds schedules together and dated changes together, each in stored order. The two kinds stay separate through later edits.
 

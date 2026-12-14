@@ -24,6 +24,20 @@ describe("describeRule", () => {
 		],
 		[
 			{ freq: "monthly" },
+			"+002026-01-31",
+			"Monthly on the 31st (or the month's last day)",
+			"Her ayın 31. günü (yoksa ayın son günü)",
+		],
+		[
+			{ freq: "weekly" },
+			"+002026-01-08T00:01+03:00",
+			"Weekly on Thursday",
+			"Her hafta perşembe günü",
+		],
+		[{ freq: "monthly" }, "2026-01-31oops", "Monthly", "Her ay"],
+		[{ freq: "monthly" }, "2026-01-31Tgarbage", "Monthly", "Her ay"],
+		[
+			{ freq: "monthly" },
 			"2026-01-15",
 			"Monthly on the 15th",
 			"Her ayın 15. günü",

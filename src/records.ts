@@ -1,4 +1,5 @@
 import type { PaymentPolicy } from "./business";
+import { toEpochDay } from "./calendar";
 import type { Rule } from "./rule";
 
 /**
@@ -14,12 +15,23 @@ export interface Change<D = string, P = Record<string, unknown>> {
 	rule?: Rule<D> | null;
 	/** Anchor of the new rule (its phase and default day). Defaults to `from`. */
 	start?: D | null;
-	/** Days added to every later occurrence. Inherited when left out. */
+	/** Days added to every later occurrence, up to 730,484,633 in either direction. Inherited when left out. */
 	shift?: number | null;
 	/** New due date policy. Inherited when left out. */
 	payment?: PaymentPolicy | null;
 	/** Data for this and later occurrences, merged over earlier patches. */
 	patch?: P | null;
+}
+
+// No two supported ISO dates are farther apart. Even a safe integer shift
+// could otherwise make the period index too large to advance by one.
+const MAX_SHIFT = toEpochDay(999_999, 12, 31) - toEpochDay(-999_999, 1, 1);
+
+export function shiftIssue(shift: number): string | null {
+	if (!Number.isInteger(shift)) return "must be an integer";
+	return Math.abs(shift) > MAX_SHIFT
+		? `must be between -${MAX_SHIFT} and ${MAX_SHIFT} days`
+		: null;
 }
 
 /** Stable within a kind. An independent dated value takes precedence on a tie. */
@@ -115,11 +127,11 @@ export function storedRows<T>(
 		return [];
 	}
 	const result: [T, string][] = [];
-	rows.forEach((item: T, k) => {
+	for (let k = 0; k < rows.length; k++) {
+		const item: T | undefined = rows[k];
 		const path = `${field}[${k}]`;
-		if (item === null || typeof item !== "object")
-			invalid(path, "must be an object");
+		if (!isRecord(item)) invalid(path, "must be an object");
 		else result.push([item, path]);
-	});
+	}
 	return result;
 }

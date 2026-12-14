@@ -191,6 +191,9 @@ it("rejects trailing garbage in an RRULE end date", () => {
 	expect(() =>
 		formatRRule({ freq: "daily", until: "2026-01-01oops" }),
 	).toThrow();
+	expect(() =>
+		formatRRule({ freq: "daily", until: "2026-01-01Tgarbage" }),
+	).toThrow("Invalid until: 2026-01-01Tgarbage");
 	expect(() => formatRRule({ freq: "daily", until: "+010000-01-01" })).toThrow(
 		/four-digit/,
 	);

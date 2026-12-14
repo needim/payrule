@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { createEngine, type Rule, type Series } from "../src";
+import { createEngine, PayruleError, type Rule, type Series } from "../src";
 
 const engine = createEngine();
 const start = "2026-01-01";
@@ -73,6 +73,79 @@ describe("rescheduling past a later rule", () => {
 			byMonthDay: [25],
 		});
 		expect(dates(after)).toEqual(["2026-01-25", "2026-01-29", "2026-02-05"]);
+	});
+
+	it.each(["count", "rule end", "series end", "next phase"])(
+		"rejects a displaced payment with no eligible date, limited by %s",
+		(limit) => {
+			const e = createEngine({
+				calendars: {
+					default: { holidayRules: [{ month: 1, day: 2, fromYear: 2027 }] },
+				},
+			});
+			const from = "2026-01-02";
+			const plan: Series = {
+				start,
+				rule: { freq: "daily", count: 1 },
+				...(limit === "series end" && { until: from }),
+				changes: [
+					{
+						from,
+						rule: {
+							freq: "yearly",
+							byMonth: [1],
+							byMonthDay: [2],
+							byDayType: "businessDay",
+							...(limit === "count" && { count: 1 }),
+							...(limit === "rule end" && { until: from }),
+						},
+					},
+					...(limit === "next phase"
+						? [{ from: "2026-01-03", rule: null }]
+						: []),
+				],
+			};
+			const replacement: Rule = { freq: "monthly", byMonthDay: [3] };
+			const move = () => e.rescheduleFrom(plan, start, replacement);
+			expect(move).toThrow(PayruleError);
+			expect(move).toThrow("expected 1, found 0");
+			expect([...e.compile(plan).originals()]).toEqual([start, from]);
+			// Without the new holiday, the next January 2 on a weekday is in 2029.
+			const moved = engine.compile(
+				engine.rescheduleFrom(plan, start, replacement),
+			);
+			expect(moved.size()).toBe(2);
+			expect([...moved.originals()]).toEqual(["2026-01-03", "2029-01-02"]);
+		},
+	);
+
+	it("rejects a partial replacement of a later phase ending by date", () => {
+		const plan: Series = {
+			start,
+			rule: { freq: "weekly", count: 2 },
+			changes: [
+				{
+					from: "2026-01-15",
+					rule: {
+						freq: "daily",
+						interval: 7,
+						byDayType: "weekday",
+						until: "2026-01-22",
+					},
+				},
+				// After February 5 the anchor selects Saturdays, all filtered out.
+				{ from: "2026-02-06", start: "2026-02-07" },
+			],
+		};
+		expect([...engine.compile(plan).originals()]).toEqual([
+			start,
+			"2026-01-08",
+			"2026-01-15",
+			"2026-01-22",
+		]);
+		expect(() =>
+			engine.rescheduleFrom(plan, start, { freq: "monthly" }),
+		).toThrow("expected 2, found 1");
 	});
 });
 

@@ -60,6 +60,19 @@ describe("upcoming", () => {
 });
 
 describe("bounds", () => {
+	it("keeps the bounds of a paused plan after the caller edits a returned range", () => {
+		const s = createEngine().compile({
+			start: "2026-01-01",
+			rule: { freq: "daily" },
+			payment: { roll: "following" },
+			changes: [{ from: "2026-01-05", rule: null }],
+		});
+		const bounds = s.bounds();
+		// The final Saturday and Sunday both roll into the pause.
+		expect(bounds).toEqual({ from: "2026-01-01", to: "2026-01-05" });
+		bounds.to = null;
+		expect(s.bounds()).toEqual({ from: "2026-01-01", to: "2026-01-05" });
+	});
 	it("holds every date and due date, open for a series without an end", () => {
 		expect(engine.compile(rent).bounds()).toEqual({
 			from: "2026-01-15",
@@ -207,6 +220,96 @@ const iso = (offset: number) =>
 describe("materializing only the payments selected", () => {
 	const closed = Array.from({ length: 397 }, (_, i) =>
 		new Date(Date.UTC(2025, 0, 1 + i)).toISOString().slice(0, 10),
+	);
+	it("stops consulting distant calendars once the final due date is known", () => {
+		const years: number[] = [];
+		const s = createEngine({
+			calendars: {
+				default: {
+					holidays: (year) => {
+						years.push(year);
+						return [];
+					},
+				},
+			},
+		}).compile({
+			start,
+			rule: { freq: "daily", count: 2 },
+			payment: { grace: 90, graceUnit: "businessDays" },
+			exceptions: [{ date: start, dueDate: "2030-05-01" }],
+		});
+		const due = { by: "dueDate" } as const;
+		// Ninety weekdays from Friday 2 January is Friday 8 May.
+		expect(s.upcoming(start, 3, due).map((o) => o.dueDate)).toEqual([
+			"2026-05-08",
+			"2030-05-01",
+		]);
+		expect(Math.max(...years)).toBeLessThan(2030);
+		expect(s.between("2026-05-08", "2026-05-08", due)).toEqual([
+			s.occurrence("2026-01-02"),
+		]);
+	});
+	it("selects the earliest due move after applying each policy and breaking ties", () => {
+		const s = createEngine().compile({
+			start,
+			rule: { freq: "daily", count: 3 },
+			payment: { grace: 14 },
+			changes: [{ from: "2026-01-02", payment: { roll: "following" } }],
+			exceptions: [
+				{ date: start, moveTo: "2026-05-01" },
+				{ date: "2026-01-02", moveTo: "2026-05-03" },
+				{ date: "2026-01-03", moveTo: "2026-05-02" },
+			],
+		});
+		const due = { by: "dueDate" } as const;
+		// The earlier Friday move has grace. Both weekend moves are due Monday.
+		for (let attempt = 0; attempt < 2; attempt++) {
+			expect(s.upcoming("2026-05-01", 1, due)).toMatchObject([
+				{ originalDate: "2026-01-02", dueDate: "2026-05-04" },
+			]);
+			expect(s.between("2026-05-04", "2026-05-04", due)).toEqual([
+				s.occurrence("2026-01-02"),
+				s.occurrence("2026-01-03"),
+			]);
+			expect(s.previous("2026-05-16", due)).toMatchObject({
+				originalDate: start,
+				dueDate: "2026-05-15",
+			});
+		}
+	});
+	it.each([false, true])(
+		"searches from either end without rolling a distant payment (moved: %s)",
+		(moved) => {
+			const local = createEngine({
+				calendars: { default: { holidays: closed } },
+			});
+			const byDue = { by: "dueDate", inclusive: true } as const;
+			for (const forward of [true, false]) {
+				const near = forward ? "2021-01-01" : "2030-01-01";
+				const remote = forward ? "2025-01-01" : "2026-01-01";
+				const shifted = forward ? "2025-01-02" : "2026-01-02";
+				const plan = local.compile({
+					start: forward ? near : remote,
+					rule: { freq: "yearly", interval: 4, count: 2 },
+					payment: { roll: forward ? "following" : "preceding" },
+					exceptions: moved ? [{ date: remote, moveTo: shifted }] : [],
+				});
+				const expected = plan.occurrence(near);
+				expect(expected?.dueDate).toBe(near);
+				const search = () =>
+					forward ? plan.next(near, byDue) : plan.previous(near, byDue);
+				expect(search()).toEqual(expected);
+				expect(plan.between(near, near, byDue)).toEqual([expected]);
+				if (forward) {
+					expect(plan.upcoming(near, 1, byDue)).toEqual([expected]);
+					expect(
+						local.upcoming([{ key: 1, series: plan }], near, 1, byDue),
+					).toEqual([{ ...expected, key: 1 }]);
+				}
+				expect(() => plan.bounds()).toThrow(/No business day within 366 days/);
+				expect(search()).toEqual(expected);
+			}
+		},
 	);
 	it("does not run an exception's policy for empty requests", () => {
 		const engine = createEngine({

@@ -8,6 +8,7 @@ import type { EpochDay } from "./calendar";
 import { type Rule, validateRule } from "./rule";
 import {
 	type Series,
+	shiftIssue,
 	versionIssue,
 	isRecord,
 	storedRows,
@@ -70,7 +71,7 @@ export type IssueCode =
 	| "payment"
 	/** A change that starts before the series does. */
 	| "before-start"
-	/** A shift that isn't a whole number of days. */
+	/** A shift outside the supported range of whole days. */
 	| "integer"
 	/** `cancelled` that isn't true or false. */
 	| "boolean"
@@ -198,8 +199,10 @@ export function inspectSeries<D, P>(
 			add(`${field}.from`, "before-start", "is before the series start");
 		rule(change.rule, `${field}.rule`);
 		optional(change.start, `${field}.start`);
-		if (change.shift != null && !Number.isInteger(change.shift))
-			add(`${field}.shift`, "integer", "must be an integer");
+		if (change.shift != null) {
+			const problem = shiftIssue(change.shift);
+			if (problem) add(`${field}.shift`, "integer", problem);
+		}
 		policy(change.payment, `${field}.payment`);
 		patch(change.patch, `${field}.patch`);
 	}

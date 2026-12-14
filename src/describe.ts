@@ -1,4 +1,5 @@
-import { dayOfWeek, isValidCivil, toEpochDay } from "./calendar";
+import { isoParts } from "./adapters";
+import { dayOfWeek, toEpochDay } from "./calendar";
 import { PayruleError } from "./errors";
 import { enLocale } from "./locales/en";
 import { type Frequency, type Rule, validateRule } from "./rule";
@@ -151,16 +152,7 @@ export function describeRule(
 	if (problems.length)
 		throw new PayruleError(`Invalid rule: ${problems.join("; ")}`);
 	// The start, when it is a date: the day, weekday and month a rule takes from it.
-	const [, y, m, d] = (
-		/^(\d{4})-(\d{2})-(\d{2})/.exec(options?.start ?? "") ?? []
-	).map(Number);
-	const start =
-		y !== undefined &&
-		m !== undefined &&
-		d !== undefined &&
-		isValidCivil(y, m, d)
-			? { year: y, month: m, day: d }
-			: null;
+	const start = isoParts(options?.start);
 	const startDay = start?.day ?? null;
 	const startMonth = start?.month ?? null;
 	const { freq } = rule;

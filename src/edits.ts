@@ -109,6 +109,10 @@ export function mergeException<D = string, P = Record<string, unknown>>(
 		(current, record) => fold(current, record),
 		{ date } as Exception<D, P>,
 	);
+	// A bare false would disappear in compact(). Adding a field later must
+	// not revive it and override a cancellation carried onto this date.
+	if (folded.cancelled === false && !says(tidy(folded, null), EXCEPTION_FIELDS))
+		delete folded.cancelled;
 	const next = tidy(merge(folded, edit), edit.unset);
 	next.date = date;
 	// Restoring a payment clears the flag. A stored false on a retained row

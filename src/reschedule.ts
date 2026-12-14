@@ -5,6 +5,7 @@ import {
 	startOfWeek,
 	toEpochDay,
 } from "./calendar";
+import { requireCount } from "./invariants";
 import type { Change, Series } from "./records";
 import { type Rule, weekStartOf } from "./rule";
 import { DAYS, type InternalSeries } from "./series";
@@ -26,14 +27,19 @@ function countBefore<D, P>(
 	return count;
 }
 // Stop on the k-th original. An irregular calendar may never give another.
-function kth(originals: Generator<EpochDay>, k: number, none: EpochDay) {
+function takeOriginals(
+	originals: Generator<EpochDay>,
+	k: number,
+	none: EpochDay,
+) {
 	let last = none;
-	for (let i = 0; i < k; i++) {
+	let found = 0;
+	for (; found < k; found++) {
 		const original = originals.next();
 		if (original.done) break;
 		last = original.value;
 	}
-	return last;
+	return { last, found };
 }
 
 // Compute the replacement and its displaced boundaries against the unedited series.
@@ -131,7 +137,7 @@ export function placeSchedule<D, P>(
 		firstDay !== null &&
 		next.count != null &&
 		(later.length > 0 || series.until != null)
-			? kth(probe[DAYS].originals(firstDay), next.count, day)
+			? takeOriginals(probe[DAYS].originals(firstDay), next.count, day).last
 			: (firstDay ?? day);
 	const { reach, retained, pushed } = pushPhases(
 		series,
@@ -208,8 +214,14 @@ export function placeSchedule<D, P>(
 					...anchors.filter((c) => toDay(c.from, "from") >= start),
 				],
 			});
-			const last = kth(moved[DAYS].originals(start), held, start - 1);
-			// A rule ending by date must still cover the installments it held.
+			const { last, found } = takeOriginals(
+				moved[DAYS].originals(start),
+				held,
+				start - 1,
+			);
+			// An end date or the next phase can limit a schedule without a count.
+			// Never turn a partial search into the new end of that schedule.
+			requireCount("rescheduleFrom", held, found);
 			if (ends) replacement.rule = { ...change.rule, until: dateOf(last) };
 			reach = Math.max(reach, last);
 		}
