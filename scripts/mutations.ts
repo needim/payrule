@@ -16,22 +16,6 @@ const faults = [
 		after: "",
 	},
 	{
-		name: "moved phase survives twice",
-		test: "tests/sync.tear.ts",
-		assertion: "PayruleError: A moved schedule survived at its old boundary",
-		file: "src/engine.ts",
-		before: "if (!winner || moved.has(day)) continue;",
-		after: "if (!winner) continue;",
-	},
-	{
-		name: "a new schedule hides the other device's change of length",
-		test: "tests/sync.tear.ts",
-		assertion: "merged-payments",
-		file: "src/engine.ts",
-		before: "merged = reconcileLimits(merged, originalPlan, left, right);",
-		after: "merged = aligned;",
-	},
-	{
 		name: "unmarking paid leaves the patch in place",
 		test: "tests/exceptions.tear.ts",
 		assertion: "exception-payments",
@@ -94,7 +78,7 @@ function run(test: string, assertion?: string) {
 	const data = JSON.parse(readFileSync(report, "utf8")) as {
 		passed: number;
 		status: string;
-		failure?: { kind: { kind: string; name?: string; message?: string } };
+		failure?: { kind: { kind: string; name?: string } };
 	};
 	if (
 		!assertion &&
@@ -107,10 +91,8 @@ function run(test: string, assertion?: string) {
 	if (
 		assertion &&
 		result.status === 1 &&
-		((failure?.kind === "assert" && failure.name === assertion) ||
-			(assertion.startsWith("PayruleError: ") &&
-				failure?.kind === "error" &&
-				failure.message?.endsWith(assertion)))
+		failure?.kind === "assert" &&
+		failure.name === assertion
 	)
 		return;
 	throw new Error(

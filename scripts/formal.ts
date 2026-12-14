@@ -1,5 +1,5 @@
 // TLC explores the finite model. Its actual states supply the expectations for
-// the public TypeScript API, including the preference and both sides of a fork.
+// the public TypeScript API after rescheduling, compaction and deferral.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
@@ -55,9 +55,7 @@ const date = (month: number, day: number) =>
 	`2028-0${month}-${String(day).padStart(2, "0")}`;
 const key = (day: string) => Number(day.slice(5).replace("-", ""));
 
-function checkScenario([base, month, left, right, prefer, grace, stored]: [
-	number,
-	number,
+function checkScenario([base, month, day, grace, stored]: [
 	number,
 	number,
 	number,
@@ -78,63 +76,43 @@ function checkScenario([base, month, left, right, prefer, grace, stored]: [
 		],
 		exceptions: [{ date: start, patch: { paid: true } }],
 	};
-	const replace = (day: number) =>
-		engine.rescheduleFrom(
-			original,
-			from,
-			{ freq: "monthly", byMonthDay: [day] },
-			{ payment: { grace } },
-		);
-	const phone = replace(left),
-		laptop = replace(right);
-	const merged = engine.merge(original, phone, laptop, {
-		prefer: prefer === 1 ? "mine" : "theirs",
-	});
-	assert.deepEqual(merged.issues, []);
-	assert.deepEqual(merged.orphans, []);
+	const moved = engine.rescheduleFrom(
+		original,
+		from,
+		{ freq: "monthly", byMonthDay: [day] },
+		{ payment: { grace } },
+	);
+	assert.equal(
+		engine.compile(moved).nextOriginal(date(month, 1), { inclusive: true }),
+		date(month, day),
+	);
 	const compact = engine.compact({
-		...merged.series,
-		changes: [
-			{ from, patch: { amount: 125 } },
-			...(merged.series.changes ?? []),
-		],
+		...moved,
+		changes: [{ from, patch: { amount: 125 } }, ...(moved.changes ?? [])],
 	});
-	const winner = compact.changes?.find((c) => c.rule)?.rule?.byMonthDay?.[0];
-	assert.ok(winner);
-	const later = engine.deferOccurrence(compact, date(month, winner), {
+	const later = engine.deferOccurrence(compact, date(month, day), {
 		carry: ["amount"],
 		defaults: { amount: 100 },
 	});
-	const offers = [phone, laptop].map((side) => {
-		const day = engine
-			.compile(side)
-			.nextOriginal(date(month, 1), { inclusive: true });
-		assert.ok(day);
-		return key(day) % 100;
-	});
-	return [original, original, merged.series, compact, later].map(
-		(series, phase) => ({
-			phase,
-			offers: phase ? offers : [],
-			plans: (series.changes ?? [])
-				.filter((c) => c.rule !== undefined)
-				.map((c) => [
-					key(c.from),
-					c.rule?.byMonthDay?.[0] ?? key(c.start ?? c.from) % 100,
-				]),
-			conflicts: phase >= 2 ? merged.conflicts.length : 0,
-			rows: engine
-				.compile(series)
-				.between(start, "2028-12-31", { includeCancelled: true })
-				.map((o) => [
-					key(o.originalDate),
-					key(o.dueDate),
-					o.patch?.amount ?? 100,
-					Number(!!o.patch?.paid),
-					Number(o.cancelled),
-				]),
-		}),
-	);
+	return [original, moved, compact, later].map((series, phase) => ({
+		phase,
+		plans: (series.changes ?? [])
+			.filter((c) => c.rule !== undefined)
+			.map((c) => [
+				key(c.from),
+				c.rule?.byMonthDay?.[0] ?? key(c.start ?? c.from) % 100,
+			]),
+		rows: engine
+			.compile(series)
+			.between(start, "2028-12-31", { includeCancelled: true })
+			.map((o) => [
+				key(o.originalDate),
+				key(o.dueDate),
+				o.patch?.amount ?? 100,
+				Number(!!o.patch?.paid),
+				Number(o.cancelled),
+			]),
+	}));
 }
 
 function verify(dump: string) {
@@ -170,10 +148,8 @@ function verify(dump: string) {
 		const actual = cases.get(id)?.[phase];
 		const expected = {
 			phase,
-			offers: field("offers"),
 			plans: field("plans"),
 			rows: field("rows"),
-			conflicts: field("conflicts"),
 		};
 		assert.deepEqual(
 			actual,
@@ -182,8 +158,8 @@ function verify(dump: string) {
 		);
 		seen.add(id + "/" + phase);
 	}
-	assert.equal(cases.size, 432);
-	assert.equal(seen.size, cases.size * 5);
+	assert.equal(cases.size, 72);
+	assert.equal(seen.size, cases.size * 4);
 	console.log(
 		`TLC and PayRule agree on ${seen.size} states across ${cases.size} scenarios`,
 	);

@@ -4,7 +4,6 @@ import { it, expect } from "vite-plus/test";
 import { createEngine, type Series } from "../src";
 import edits from "./edits.tear";
 import exceptions from "./exceptions.tear";
-import sync from "./sync.tear";
 
 it("replaces an old anchor before it can hide the first of two installments", async () => {
 	const date = "2026-01-19";
@@ -33,20 +32,6 @@ it("replaces an old anchor before it can hide the first of two installments", as
 		},
 	]);
 });
-
-it("keeps the pushed phase once after the other device changes its grace", () =>
-	sync.replay([
-		{ op: "push", anchor: null, grace: 5 },
-		{ op: "sync", prefer: "mine", reverse: false },
-	]));
-
-it("keeps a dated raise through competing plan changes and a second sync", () =>
-	sync.replay([
-		{ op: "reschedule", phone: 5, laptop: 25 },
-		{ op: "sync", prefer: "theirs", reverse: true },
-		{ op: "bill", date: "2026-07-05", amount: 300, other: 200 },
-		{ op: "sync", prefer: "theirs", reverse: false },
-	]));
 
 it("carries a leap-day payment into an occupied target, then defers only its amount", () =>
 	exceptions.replay([

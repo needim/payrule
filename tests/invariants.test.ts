@@ -70,15 +70,11 @@ it("permits ties but rejects duplicate originals, even separated by other moves"
 	);
 });
 
-it("guards normalized schedule keys and keeps independent dated prices at moved boundaries", () => {
+it("guards normalized schedule keys and puts a schedule before a dated price", () => {
 	const read = (n: number) => n;
 	const pause = { from: 2, rule: null };
 	const price = { from: 2, patch: { amount: 5 } };
 	checkChanges([pause, price], read);
-	checkChanges([price], read, new Set([2]));
-	expect(() => checkChanges([pause], read, new Set([2]))).toThrow(
-		"old boundary",
-	);
 	for (const changes of [
 		[price, price],
 		[pause, pause],

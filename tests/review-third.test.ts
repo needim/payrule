@@ -333,17 +333,6 @@ describe("patch values compare by type", () => {
 		expect(changes({ a: 1, b: 2 }, { b: 2, a: 1 })).toBe(0);
 		expect(changes(null, undefined)).toBe(1);
 	});
-
-	it("are merged as different values", () => {
-		const base: Series<string, Bill> = { start: "2026-01-01" };
-		const mine = engine.editOccurrence(base, "2026-01-01", {
-			patch: { amount: 100n },
-		});
-		const theirs = engine.editOccurrence(base, "2026-01-01", {
-			patch: { amount: { bigint: "100" } },
-		});
-		expect(engine.merge(base, mine, theirs).conflicts).toHaveLength(1);
-	});
 });
 
 describe("describeRule", () => {

@@ -11,23 +11,12 @@ const stored = (value: unknown): Series => ({
 it.each([
 	["Temporal.PlainDate", (n: number) => new Temporal.PlainDate(2026, 1, n)],
 	["Map", (n: number) => new Map([["day", n]])],
-] as const)(
-	"compares %s patch values in diffs and three-way merges",
-	(_, make) => {
-		const [a, b, c] = [
-			stored(make(1)),
-			stored(make(2)),
-			stored(make(3)),
-		] as const;
-		expect(engine.diff(a, b, start, start).changed).toHaveLength(1);
-		expect(engine.diff(a, stored(make(1)), start, start).changed).toHaveLength(
-			0,
-		);
-		expect(engine.merge(a, b, c).conflicts.map((c) => c.path)).toEqual([
-			"exceptions[2026-01-01].patch.value",
-		]);
-	},
-);
+] as const)("compares %s patch values in diffs", (_, make) => {
+	const a = stored(make(1));
+	const b = stored(make(2));
+	expect(engine.diff(a, b, start, start).changed).toHaveLength(1);
+	expect(engine.diff(a, stored(make(1)), start, start).changed).toHaveLength(0);
+});
 it("compares maps by their entries and reports unsupported objects", () => {
 	expect(
 		engine.diff(

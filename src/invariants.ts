@@ -34,7 +34,6 @@ export function uniqueOriginals<T extends { original: number }>(
 export function checkChanges<D>(
 	changes: readonly Change<D, unknown>[],
 	read: (date: D, field: string) => number,
-	moved?: ReadonlySet<number>,
 ): void {
 	let previous = -Infinity;
 	let dated = false;
@@ -45,8 +44,6 @@ export function checkChanges<D>(
 			throw new PayruleError(
 				"Invalid order or duplicate changes on the same day",
 			);
-		if (schedule && moved?.has(day))
-			throw new PayruleError("A moved schedule survived at its old boundary");
 		previous = day;
 		dated = !schedule;
 	}

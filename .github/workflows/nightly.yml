@@ -27,7 +27,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: "1.4.5"
-      # Four shards x five models x 2,000 histories x 100 actions.
+      # Four shards x four models x 2,000 histories x 100 actions.
       - run: pnpm test:fuzz --runs 2000 --steps 100 --seed "$((4 * GITHUB_RUN_NUMBER + SHARD))"
         env:
           SHARD: ${{ matrix.shard }}

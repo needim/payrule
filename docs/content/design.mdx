@@ -68,7 +68,7 @@ Next month, last year or a ten-year forecast are the same call, and nothing has 
 </Feature>
 <Feature label="Pure" title="The same answer everywhere">
 
-No clock, no I/O, no dependencies: the same series gives the same dates on the server, in the browser and in a test, so devices never disagree ([below](#sync-across-devices)).
+Given the [same records, calendar and rules](#sync-across-devices), PayRule computes the same dates on the server, in the browser and in a test.
 
 </Feature>
 <Feature label="Data" title="Small, readable data">
@@ -104,11 +104,11 @@ A common plan for several devices: generate twelve months locally, extend the wi
 
 ### Keys that need no coordination
 
-An exception's key, entry id plus original date, is the same on every device without asking anyone. Two devices editing different payments never conflict; two editing the same payment conflict on one small record, which last-write-wins or a field merge settles ([`engine.merge`](/editing#two-versions-of-one-series) does that merge for a whole series). Store exceptions as their own rows and assemble `exceptions` when you compile; [`mergeException`](/editing#making-an-edit) turns an edit into the one row to insert, update or delete.
+Your app handles sync and decides how to resolve concurrent edits. Store each exception in its own row keyed by entry ID and original date. That way, marking March paid and moving April's payment affect separate rows. Use [`mergeException`](/editing#edits-stored-as-rows) to update one row and assemble `exceptions` when you compile the series.
 
-For changes, key each row by entry id, `from` and whether `rule` is present. A pause (`rule: null`) is a schedule. A change with no `rule` stays on its date. Pass only rows with the same key to `mergeChange`. This lets a price rise and a schedule [start together and move independently](/editing#a-price-rise-and-a-new-schedule-on-the-same-day).
+For changes, key each row by entry ID, `from` and whether `rule` is present. A pause (`rule: null`) is a schedule. A change with no `rule` stays on its date. Pass only rows with the same key to `mergeChange`. This lets a price rise and a schedule [start together and move independently](/editing#a-price-rise-and-a-new-schedule-on-the-same-day).
 
-A stale device shows exactly what its records say, and catches up the moment they sync. An edit made offline stays on its payment, because it names the payment's date, not a row.
+After sync, check the series with `engine.issues` before compiling it. If a schedule change removed the date of an offline edit, [`orphans()`](#edits-outlive-their-dates) lists the affected exception.
 
 ### What still has to match
 

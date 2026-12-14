@@ -25,9 +25,7 @@ export {
 	type EngineOptions,
 	type KeyedReminderSeries,
 	type KeyedSeries,
-	type MergeConflict,
 	type SeriesDiff,
-	type SeriesMerge,
 } from "./engine";
 export {
 	type ChangeEdit,
