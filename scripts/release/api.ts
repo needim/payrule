@@ -16,9 +16,11 @@ export function readApi(file: string): {
 	declarations: Map<string, string>;
 	allowedIdentifiers: string[];
 	allowedLiterals: string[];
+	allowedMembers: string[];
 } {
 	const names = new Set<string>();
 	const literals = new Set(["null", "undefined", "true", "false"]);
+	const members = new Set<string>();
 	const program = ts.createProgram([file], {
 		noEmit: true,
 		skipLibCheck: true,
@@ -31,6 +33,30 @@ export function readApi(file: string): {
 	const moduleSymbol = source && checker.getSymbolAtLocation(source);
 	if (!moduleSymbol) throw new Error(`No module in ${file}`);
 	const declarations = new Map<string, string>();
+	// Follow fields, including inherited and optional ones, so a full path
+	// like Series.rule.count has to exist in a single build. Each variant
+	// of a union can contribute its own fields (HolidayRule.day, for one).
+	function collectMembers(owner: string, type: ts.Type, path: ts.Type[]) {
+		if (path.includes(type)) return;
+		if (type.isUnion()) {
+			for (const part of type.types) collectMembers(owner, part, path);
+			return;
+		}
+		if (!type.isIntersection() && !(type.flags & ts.TypeFlags.Object)) return;
+		for (const field of type.getProperties()) {
+			if (
+				!field.declarations?.some(
+					(d) => !program.isSourceFileDefaultLibrary(d.getSourceFile()),
+				)
+			)
+				continue;
+			const name = `${owner}.${field.getName()}`;
+			const value = checker.getTypeOfSymbol(field).getNonNullableType();
+			members.add(name);
+			if (value.getCallSignatures().length) members.add(`${name}()`);
+			else collectMembers(name, value, [...path, type]);
+		}
+	}
 	function collect(node: ts.Node) {
 		if (
 			(ts.isMethodSignature(node) ||
@@ -52,6 +78,15 @@ export function readApi(file: string): {
 				? checker.getAliasedSymbol(symbol)
 				: symbol;
 		names.add(symbol.getName());
+		const type =
+			target.flags & ts.SymbolFlags.Type
+				? checker.getDeclaredTypeOfSymbol(target)
+				: checker.getTypeOfSymbol(target);
+		// Package-qualified references such as payrule.createEngine().
+		members.add(symbol.getName());
+		if (target.flags & ts.SymbolFlags.Value && type.getCallSignatures().length)
+			members.add(`${symbol.getName()}()`);
+		collectMembers(symbol.getName(), type, []);
 		for (const d of target.declarations ?? []) collect(d);
 		const text = (target.declarations ?? [])
 			.map((d) => normalize(d.getText()))
@@ -62,5 +97,6 @@ export function readApi(file: string): {
 		declarations,
 		allowedIdentifiers: [...names],
 		allowedLiterals: [...literals],
+		allowedMembers: [...members],
 	};
 }

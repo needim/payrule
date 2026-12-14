@@ -15,13 +15,23 @@ writeFileSync(
  /** The old replace method was retired. */
  export interface Engine {
    moveException(onCollision: "merge" | "replace", date: Date): void;
+   calendar(): Calendar;
    includeCancelled?: boolean;
-   payment?: null | undefined;
+   payment?: PaymentPolicy | null;
  }
+ export interface Calendar { reminderDates(): string[] }
+ export interface PaymentPolicy { roll: "none" | "following" }
+ export interface Series { rule?: Rule }
+ export interface CompiledSeries { next(): string; ordinal(): number }
+ export interface Occurrence { date: string }
+ export interface Reminder extends Occurrence { before: number }
+ export type HolidayRule = { day: number } | { weekday: string }
  export interface Rule { freq: "monthly" }
+ export declare const sample: Series;
+ export declare function createEngine(): Engine;
 `,
 );
-const { allowedIdentifiers, allowedLiterals } = readApi(types);
+const { allowedIdentifiers, allowedLiterals, allowedMembers } = readApi(types);
 const facts = join(dir, "facts.json"),
 	notes = join(dir, "notes.md");
 function check(
@@ -39,8 +49,9 @@ function check(
 			api: { removed: [], changed: changedNames.map((name) => ({ name })) },
 			behaviour: { changed: changed.map((series) => ({ series })), errors },
 			minimumBump: "patch",
-			allowedIdentifiers,
+			allowedIdentifiers: ["payrule", ...allowedIdentifiers],
 			allowedLiterals,
+			allowedMembers,
 		}),
 	);
 	writeFileSync(notes, text);
@@ -141,4 +152,31 @@ it("allows literal options without treating them as methods", () => {
 	const method = check("1.2.4", "Call `engine.replace()`.");
 	expect(method.status).toBe(1);
 	expect(method.stderr).toContain("names replace");
+});
+
+it("checks the owner of each member, including whether a field can be called", () => {
+	const wrong = [
+		"freq()",
+		"includeCancelled()",
+		"PaymentPolicy()",
+		"engine.ordinal()",
+		"engine.reminderDates()",
+		"Engine.freq",
+		"Series.next",
+		"engine.payment()",
+		"series.rule.roll",
+		"sample.next()",
+		"payrule.ordinal()",
+	];
+	const rejected = check(
+		"1.2.4",
+		wrong.map((name) => `\`${name}\``).join(", "),
+	);
+	expect(rejected.status).toBe(1);
+	for (const name of wrong) expect(rejected.stderr).toContain(`\`${name}\``);
+	const accepted = check(
+		"1.2.4",
+		"Use `createEngine()`, `payrule.createEngine()`, `Engine.calendar`, `calendar.reminderDates()`, `ordinal()`, `series.next()`, `series.rule.freq`, `CompiledSeries.ordinal`, `payment.roll`, `Reminder.date`, `HolidayRule.day` or `sample.rule`.",
+	);
+	expect(accepted.status, accepted.stderr).toBe(0);
 });

@@ -83,6 +83,28 @@ if (facts.behaviour.changed.length > 0) {
 // one of the two builds declares.
 const allowed = new Set(facts.allowedIdentifiers);
 const literals = new Set(facts.allowedLiterals);
+const members = new Set(facts.allowedMembers);
+const calls = new Set(
+	facts.allowedMembers
+		.filter((name) => name.endsWith("()"))
+		.map((name) => name.slice(name.lastIndexOf(".") + 1)),
+);
+// Release notes often use a variable name. In particular "series" can
+// refer either to the stored definition or the result of compile().
+function declaredMember(span: string) {
+	const dot = span.indexOf(".");
+	if (dot < 0) return !span.endsWith("()") || calls.has(span);
+	const receiver = span.slice(0, dot);
+	if (receiver === facts.package) return members.has(span.slice(dot + 1));
+	const owners = [
+		receiver,
+		receiver.charAt(0).toUpperCase() + receiver.slice(1),
+	];
+	if (receiver === "series") owners.push("CompiledSeries");
+	if (receiver === "payment") owners.push("PaymentPolicy");
+	if (receiver === "adapter") owners.push("DateAdapter");
+	return owners.some((name) => members.has(name + span.slice(dot)));
+}
 const NAME = /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*(?:\(\))?$/;
 for (const [, span = ""] of notes.matchAll(/`([^`\n]+)`/g)) {
 	if (!NAME.test(span) || literals.has(span)) continue;
@@ -102,6 +124,8 @@ for (const [, span = ""] of notes.matchAll(/`([^`\n]+)`/g)) {
 		problems.push(
 			`\`${span}\` names ${unknown.join(", ")}, which neither build declares.`,
 		);
+	else if (!declaredMember(span))
+		problems.push(`Neither build declares \`${span}\`.`);
 }
 
 if (problems.length > 0) {

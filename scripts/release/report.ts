@@ -33,6 +33,7 @@ export interface ReleaseFacts {
 	minimumBump: Bump;
 	allowedIdentifiers: string[];
 	allowedLiterals: string[];
+	allowedMembers: string[];
 }
 
 function apiChanges(
@@ -136,6 +137,10 @@ export async function releaseReport(
 		...after.allowedLiterals,
 		...(before?.allowedLiterals ?? []),
 	]);
+	const members = new Set([
+		...after.allowedMembers,
+		...(before?.allowedMembers ?? []),
+	]);
 	const load = async (file: string) =>
 		(await import(pathToFileURL(file).href)) as CorpusBuild;
 	const behaviour = compareCorpus(
@@ -162,5 +167,6 @@ export async function releaseReport(
 		minimumBump,
 		allowedIdentifiers: [...identifiers].sort(),
 		allowedLiterals: [...literals].sort(),
+		allowedMembers: [...members].sort(),
 	};
 }
