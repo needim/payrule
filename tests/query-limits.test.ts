@@ -1,0 +1,389 @@
+import { describe, expect, it } from "vite-plus/test";
+
+import fc from "fast-check";
+import { isoDate } from "./date-fixtures";
+
+import { createEngine, type Series, isoDateAdapter } from "../src";
+
+const engine = createEngine({
+	calendars: { default: { holidays: ["2026-01-01", "2026-05-01"] } },
+});
+type Bill = { amount?: number; paid?: boolean };
+const rent: Series<string, Bill> = {
+	start: "2026-01-15",
+	rule: { freq: "monthly" },
+};
+
+describe("upcoming", () => {
+	const series = engine.compile<Bill>({
+		...rent,
+		payment: { roll: "following" },
+		rule: { freq: "monthly", count: 5 },
+		exceptions: [{ date: "2026-03-15", cancelled: true }],
+	});
+
+	it("gives the next occurrences from a date on, that date included", () => {
+		expect(series.upcoming("2026-02-15", 2).map((o) => o.date)).toEqual([
+			"2026-02-15",
+			"2026-04-15",
+		]);
+		expect(series.upcoming("2026-02-16", 10).map((o) => o.date)).toEqual([
+			"2026-04-15",
+			"2026-05-15",
+		]);
+		expect(series.upcoming("2026-01-01", 0)).toEqual([]);
+		expect(series.upcoming("2027-01-01", 3)).toEqual([]);
+	});
+
+	it("by due date too", () => {
+		// 15 February 2026 is a Sunday: due on the 16th.
+		expect(
+			series.upcoming("2026-02-16", 1, { by: "dueDate" }).map((o) => o.date),
+		).toEqual(["2026-02-15"]);
+	});
+
+	it("far apart, and with a count that makes no sense", () => {
+		const yearly = engine.compile({
+			start: "2026-01-15",
+			rule: { freq: "yearly" },
+		});
+		expect(yearly.upcoming("2026-01-01", 3).map((o) => o.date)).toEqual([
+			"2026-01-15",
+			"2027-01-15",
+			"2028-01-15",
+		]);
+		expect(() => yearly.upcoming("2026-01-01", -1)).toThrow(
+			"count must be a non-negative integer, got -1",
+		);
+		expect(() => yearly.upcoming("2026-01-01", 1.5)).toThrow("count must be");
+	});
+});
+
+describe("bounds", () => {
+	it("holds every date and due date, open for a series without an end", () => {
+		expect(engine.compile(rent).bounds()).toEqual({
+			from: "2026-01-15",
+			to: null,
+		});
+		expect(
+			engine
+				.compile({
+					start: "2026-01-31", // a Saturday
+					rule: { freq: "monthly", count: 3 },
+					payment: { roll: "preceding" },
+					exceptions: [{ date: "2026-02-28", dueDate: "2026-06-01" }],
+				})
+				.bounds(),
+		).toEqual({ from: "2026-01-30", to: "2026-06-01" });
+		expect(
+			engine
+				.compile({
+					start: "2026-03-10",
+					exceptions: [{ date: "2026-03-10", moveTo: "2026-02-01" }],
+					changes: [{ from: "2026-03-10", shift: -3 }],
+				})
+				.bounds(),
+		).toEqual({ from: "2026-02-01", to: "2026-03-09" });
+		// An exception for a date the rule doesn't give places nothing; a cancelled one that
+		// was moved still does (queries can ask for cancelled occurrences).
+		expect(
+			engine
+				.compile({
+					...rent,
+					until: "2026-03-31",
+					exceptions: [
+						{ date: "2026-02-16", moveTo: "2030-01-01" },
+						{ date: "2026-02-15", cancelled: true, moveTo: "2026-05-20" },
+					],
+				})
+				.bounds(),
+		).toEqual({ from: "2026-01-15", to: "2026-05-20" });
+		// Ended before it began: still a range.
+		expect(engine.compile({ ...rent, until: "2025-01-01" }).bounds()).toEqual({
+			from: "2026-01-15",
+			to: "2026-01-15",
+		});
+	});
+
+	it("is never too narrow", () => {
+		fc.assert(
+			fc.property(
+				fc.record({
+					start: isoDate("2026-01-01", "2026-12-31"),
+					rule: fc.record(
+						{
+							freq: fc.constantFrom("weekly" as const, "monthly" as const),
+							count: fc.integer({ min: 1, max: 20 }),
+						},
+						{ requiredKeys: ["freq"] },
+					),
+					payment: fc.record(
+						{
+							grace: fc.integer({ min: 0, max: 20 }),
+							roll: fc.constantFrom("following" as const, "preceding" as const),
+						},
+						{ requiredKeys: [] },
+					),
+					shift: fc.integer({ min: -20, max: 20 }),
+					moveTo: isoDate("2025-06-01", "2028-06-30"),
+					dueDate: isoDate("2025-06-01", "2028-06-30"),
+				}),
+				({ start, rule, payment, shift, moveTo, dueDate }) => {
+					const base = { start, rule, payment };
+					const originals = engine
+						.compile(base)
+						.upcoming(start, 3)
+						.map((o) => o.originalDate);
+					const compiled = engine.compile({
+						...base,
+						changes: [{ from: originals[1] ?? start, shift }],
+						exceptions: [
+							{ date: originals[0] ?? start, moveTo },
+							{ date: originals[2] ?? start, dueDate },
+						],
+					});
+					const { from, to } = compiled.bounds();
+					for (const o of compiled.between("2020-01-01", "2029-12-31")) {
+						expect(o.date >= from && o.dueDate >= from).toBe(true);
+						if (to !== null) expect(o.date <= to && o.dueDate <= to).toBe(true);
+					}
+				},
+			),
+			{ numRuns: 300 },
+		);
+	});
+});
+
+it("takes one from thousands of series without spreading them", () => {
+	const items = Array.from({ length: 2200 }, (_, k) => ({
+		key: k,
+		series: { start: "2026-01-01", rule: { freq: "daily" as const } },
+	}));
+	expect(engine.upcoming(items, "2026-01-01", 1)).toHaveLength(1);
+	const daily = engine.compile({
+		start: "2026-01-01",
+		rule: { freq: "daily" },
+	});
+	expect(daily.upcoming("2026-01-01", 150_000)).toHaveLength(150_000);
+});
+
+it("a bounded range never returns more payments than COUNT", () => {
+	const count = 2;
+	const series = createEngine().compile({
+		start: "2000-05-01",
+		rule: { freq: "yearly", interval: 500, count },
+	});
+
+	// Both dates must survive the gap. A third one would exceed COUNT.
+	const dates = series
+		.between("2000-01-01", "4001-01-01")
+		.map((o) => o.originalDate);
+	expect(dates).toEqual(["2000-05-01", "2500-05-01"]);
+});
+
+it("modifiedFollowing stays in the original year-month and is queryable by due date", () => {
+	const holidays: string[] = [];
+	const end = Date.UTC(2026, 0, 31);
+	for (let day = Date.UTC(2025, 1, 27); day <= end; day += 86_400_000) {
+		holidays.push(new Date(day).toISOString().slice(0, 10));
+	}
+	const series = createEngine({
+		calendars: { default: { weekendDays: [], holidays } },
+	}).compile({
+		start: "2025-02-28",
+		payment: { roll: "modifiedFollowing" },
+	});
+	const occurrence = series.occurrence("2025-02-28");
+	expect.assert(occurrence);
+	expect.soft(occurrence.dueDate).toBe("2025-02-26");
+	expect(
+		series.between(occurrence.dueDate, occurrence.dueDate, { by: "dueDate" }),
+	).toEqual([occurrence]);
+});
+
+const start = "2026-01-01";
+const iso = (offset: number) =>
+	new Date(Date.UTC(2026, 0, 1 + offset)).toISOString().slice(0, 10);
+describe("materializing only the payments selected", () => {
+	const closed = Array.from({ length: 397 }, (_, i) =>
+		new Date(Date.UTC(2025, 0, 1 + i)).toISOString().slice(0, 10),
+	);
+	it("does not run an exception's policy for empty requests", () => {
+		const engine = createEngine({
+			calendars: {
+				default: {
+					holidays: () => {
+						throw new Error("empty query asked for holidays");
+					},
+				},
+			},
+		});
+		const s = engine.compile({
+			start,
+			payment: { roll: "following" },
+			exceptions: [{ date: start, moveTo: "2026-01-02" }],
+		});
+		expect(s.upcoming(start, 0, { by: "dueDate" })).toEqual([]);
+		expect(s.between("2026-01-02", start, { by: "dueDate" })).toEqual([]);
+	});
+	it.each([false, true])(
+		"skips cancelled payments in long closures (moved: %s)",
+		(moved) => {
+			const active = "2024-01-01";
+			const s = createEngine({
+				calendars: { default: { holidays: closed } },
+			}).compile({
+				start: active,
+				rule: { freq: "yearly", count: 2 },
+				payment: { roll: "following" },
+				exceptions: [
+					{
+						date: "2025-01-01",
+						cancelled: true,
+						...(moved && { moveTo: "2025-01-02" }),
+					},
+				],
+			});
+			const options = { by: "dueDate", inclusive: true } as const;
+			const expected = s.occurrence(active);
+			expect(s.between(active, start, options)).toEqual([expected]);
+			expect(s.next(active, options)).toEqual(expected);
+			expect(s.previous(start, options)).toEqual(expected);
+			expect(s.upcoming(active, 2, options)).toEqual([expected]);
+			expect(() =>
+				s.between(active, start, { ...options, includeCancelled: true }),
+			).toThrow(/No business day within 366 days/);
+			expect(s.next(active, options)).toEqual(expected);
+		},
+	);
+	it("keeps cancelled moves and ordinary due dates in bounds after active-only searches", () => {
+		const s = createEngine().compile({
+			start,
+			rule: { freq: "daily", count: 3 },
+			payment: { grace: 5 },
+			exceptions: [
+				{ date: start, cancelled: true, moveTo: "2025-01-01" },
+				{ date: "2026-01-03", cancelled: true },
+			],
+		});
+		const options = { by: "dueDate" } as const;
+		expect(s.upcoming(start, 3, options).map((o) => o.dueDate)).toEqual([
+			"2026-01-07",
+		]);
+		expect(s.previous(start, options)).toBeNull();
+		expect(s.bounds()).toEqual({ from: "2025-01-01", to: "2026-01-08" });
+		expect(
+			s
+				.between("2025-01-01", "2026-01-09", {
+					...options,
+					includeCancelled: true,
+				})
+				.map((o) => o.dueDate),
+		).toEqual(["2025-01-06", "2026-01-07", "2026-01-08"]);
+		expect(s.previous(start, options)).toBeNull();
+	});
+	it("finds an exact due date inside a closure longer than 366 days", () => {
+		const dueDate = "2025-01-01";
+		const s = createEngine({
+			calendars: { default: { holidays: closed } },
+		}).compile({
+			start: "2024-01-01",
+			payment: { roll: "following" },
+			exceptions: [{ date: "2024-01-01", dueDate }],
+		});
+		expect(s.between(dueDate, dueDate, { by: "dueDate" })).toEqual([
+			s.occurrence("2024-01-01"),
+		]);
+	});
+	it("finds a payment whose original and exact due date both fall inside a long closure", () => {
+		const original = "2025-01-01";
+		const dueDate = "2025-01-06";
+		const s = createEngine({
+			calendars: { default: { holidays: closed } },
+		}).compile({
+			start: original,
+			rule: { freq: "daily", count: 1 },
+			payment: { roll: "modifiedFollowing" },
+			exceptions: [{ date: original, dueDate }],
+		});
+		const expected = s.occurrence(original);
+		const options = { by: "dueDate", inclusive: true } as const;
+		expect(s.next(dueDate, options)).toEqual(expected);
+		expect(s.previous(dueDate, options)).toEqual(expected);
+		expect(s.upcoming(dueDate, 1, options)).toEqual([expected]);
+		expect(s.bounds()).toEqual({ from: original, to: dueDate });
+	});
+	it("builds only the first of a hundred daily series", () => {
+		let built = 0;
+		const e = createEngine({
+			adapter: {
+				toParts: (date: string) => isoDateAdapter.toParts(date),
+				fromParts(parts) {
+					built++;
+					return isoDateAdapter.fromParts(parts);
+				},
+			},
+		});
+		const items = Array.from({ length: 100 }, (_, key) => ({
+			key,
+			series: { start, rule: { freq: "daily" as const } },
+		}));
+		expect(e.upcoming(items, start, 1).map((o) => o.key)).toEqual([0]);
+		expect(built).toBe(3);
+	});
+
+	it("diffs 150,000 payments without spreading the candidates", () => {
+		const e = createEngine();
+		expect(
+			e.diff(
+				{ start, rule: { freq: "daily" }, until: iso(149999) },
+				{ start },
+				start,
+				iso(149999),
+			).removed,
+		).toHaveLength(149999);
+	}, 30000);
+	it("sizes a series with 150,000 changes", () => {
+		const series: Series = {
+			start,
+			rule: { freq: "daily" },
+			until: iso(149999),
+			changes: Array.from({ length: 150000 }, (_, i) => ({
+				from: iso(i),
+				shift: 1,
+			})),
+		};
+		expect(createEngine().compile(series).size()).toBe(150000);
+	}, 30000);
+});
+
+it("queries exact overrides without asking a holiday provider about an unused roll", () => {
+	const asked: number[] = [];
+	const e = createEngine({
+		calendars: {
+			default: {
+				holidays: (year) => {
+					asked.push(year);
+					return [];
+				},
+			},
+		},
+	});
+	const series = e.compile({
+		start,
+		rule: { freq: "daily", count: 2 },
+		payment: {
+			graceUnit: "businessDays",
+			grace: 80,
+			roll: "modifiedFollowing",
+		},
+		exceptions: [
+			{ date: start, dueDate: "2026-01-03" },
+			{ date: "2026-01-02", dueDate: "2026-01-03" },
+		],
+	});
+	expect(
+		series.between("2026-01-03", "2026-01-03", { by: "dueDate" }),
+	).toHaveLength(2);
+	expect(asked).toEqual([]);
+});

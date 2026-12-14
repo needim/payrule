@@ -1,5 +1,4 @@
-// The API reference: every export of payrule, read from the source at build time
-// (scripts/api-model.ts), grouped by the file that declares it.
+import { MODULES } from "./api-sections";
 import entries, { popups } from "virtual:payrule-api";
 import { Fragment, type ReactNode } from "react";
 import { popupHandler } from "./CodeBlock";
@@ -14,29 +13,6 @@ function Code({ html }: { html: string }) {
 		<div className="code-block" dangerouslySetInnerHTML={{ __html: html }} />
 	);
 }
-
-const MODULES: Record<string, string> = {
-	engine: "Engine",
-	series: "Series",
-	edits: "Edits to one record",
-	rule: "Rules",
-	rrule: "RRULE text",
-	ics: "Calendar files",
-	describe: "Describing a rule",
-	validate: "Validation",
-	business: "Business days",
-	adapters: "Date adapters",
-	calendar: "Calendar dates",
-	errors: "Errors",
-};
-
-// "Every export": one whose source file has no section here would be left off the page
-// without a word, so the build stops instead.
-const untitled = entries.filter((e) => !(e.module in MODULES));
-if (untitled.length > 0)
-	throw new Error(
-		`API page: no section for ${untitled.map((e) => `${e.name} (src/${e.module}.ts)`).join(", ")}; add the module to MODULES in ApiPage.tsx and to the order in scripts/api-model.ts`,
-	);
 
 /** TSDoc prose: paragraphs, and `code` spans as code. */
 function Doc({ text }: { text: string }) {

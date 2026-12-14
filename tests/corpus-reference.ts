@@ -2,7 +2,6 @@ import { Temporal } from "temporal-polyfill";
 import type { CorpusCase } from "../scripts/release/corpus";
 import data from "../scripts/release/corpus.json";
 import { referencePlan } from "./reference-engine";
-export { referenceDueDate } from "./reference-engine";
 
 /** Release snapshots and random plans share one independent civil calendar. */
 export function referenceLines(entry: CorpusCase): string[] {

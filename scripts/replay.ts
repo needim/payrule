@@ -13,7 +13,7 @@ for (const file of cases) {
 		model: string;
 		actions: unknown[];
 	};
-	const path = models.get(record.model);
+	const path = models.get(record.model)?.target;
 	assert.ok(path, "Unknown model in " + file);
 	assert.ok(
 		Array.isArray(record.actions) && record.actions.length > 0,

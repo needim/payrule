@@ -1,9 +1,25 @@
-// Shared allowlist for generated histories and replay of saved JSON.
-// A failure artifact must never decide which module to import.
+import { spawnSync } from "node:child_process";
+import { resolveTearBinaryPath } from "@anomaly/tear";
+
+// Failure reports may name a model, but must never supply the module to import.
 export const models = new Map([
-	["payrule-edits", "tests/edits.tear.ts"],
-	["payrule-sync", "tests/sync.tear.ts"],
-	["payrule-exceptions", "tests/exceptions.tear.ts"],
-	["mini-wageso", "demo/tests/wageso.tear.ts"],
-	["playground", "docs/src/playground.tear.ts"],
+	["payrule-edits", { target: "tests/edits.tear.ts", source: "src" }],
+	["payrule-exceptions", { target: "tests/exceptions.tear.ts", source: "src" }],
+	["mini-wageso", { target: "demo/tests/wageso.tear.ts", source: "demo/src" }],
+	["playground", { target: "docs/src/playground.tear.ts", source: "docs/src" }],
 ]);
+
+export function runModels(args: string[]) {
+	const targets = Array.from(models.values(), (model) => model.target);
+	const result = spawnSync(
+		resolveTearBinaryPath(),
+		["test", ...targets, ...args],
+		{
+			stdio: "inherit",
+		},
+	);
+	if (result.error) throw result.error;
+	return result.status;
+}
+
+if (import.meta.main) process.exit(runModels(process.argv.slice(2)) ?? 1);

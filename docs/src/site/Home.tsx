@@ -1,26 +1,17 @@
-// The home page's parts (the look is in styles.css's top comment): a left-set hero whose second
-// sentence goes grey, then sections split by a hairline, each a 22px title, a line of grey body
-// and its content, and cells that share their borders on one grid. index.mdx composes the page
-// from them; Layout.tsx (variant "home") frames it.
+import { useCopy } from "./useCopy";
 import { ArrowRight, ArrowUpRight, Check, Copy } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { type ReactNode } from "react";
 import { PLAYGROUND_PATH } from "./pages";
 
-/** `npm install payrule` as the hero's dashed button: a click copies it. */
 function Install() {
 	const command = "npm install payrule";
-	const [copied, setCopied] = useState(false);
+	const { copied, copy, label } = useCopy();
 	return (
 		<button
 			type="button"
 			className="btn btn-dashed home-install"
-			onClick={() => {
-				void navigator.clipboard.writeText(command).then(() => {
-					setCopied(true);
-					setTimeout(() => setCopied(false), 1500);
-				});
-			}}
-			aria-label={copied ? "Copied" : `Copy "${command}"`}
+			onClick={() => void copy(command)}
+			aria-label={label ?? `Copy "${command}"`}
 		>
 			<span className="home-install-prompt" aria-hidden="true">
 				$

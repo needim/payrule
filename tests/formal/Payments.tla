@@ -2,16 +2,14 @@
 EXTENDS Naturals, Sequences, FiniteSets
 \* One three-installment loan. Each date is month * 100 + day. Even the
 \* latest day plus grace fits in February. An exception marks January paid.
-VARIABLES scenario, phase, offers, plans, terms, rows, conflicts
-vars == <<scenario, phase, offers, plans, terms, rows, conflicts>>
+VARIABLES scenario, phase, plans, terms, rows
+vars == <<scenario, phase, plans, terms, rows>>
 Days == {5, 15, 25}
 Base == scenario[1]
 Cut == scenario[2]
-Left == scenario[3]
-Right == scenario[4]
-Prefer == scenario[5]
-Grace == scenario[6]
-Stored == scenario[7]
+NewDay == scenario[3]
+Grace == scenario[4]
+Stored == scenario[5]
 Key == Cut * 100 + Base
 \* A schedule has both a stored boundary and a payment day. Moving
 \* earlier changes both, while a later day retains the selected boundary.
@@ -27,46 +25,38 @@ Ledger(day, history, defer) ==
           IF m = 1 THEN 1 ELSE 0, IF defer /\ m = Cut THEN 1 ELSE 0>>]
 
 Init ==
-  /\ scenario \in Days \X {2,3} \X Days \X Days \X {1,2} \X {0,2} \X {0,1}
-  /\ phase = 0 /\ offers = <<>> /\ plans = (IF Stored = 1 THEN {Plan(Base)} ELSE {})
-  /\ terms = <<125,200>> /\ conflicts = 0
+  /\ scenario \in Days \X {2,3} \X Days \X {0,2} \X {0,1}
+  /\ phase = 0 /\ plans = (IF Stored = 1 THEN {Plan(Base)} ELSE {})
+  /\ terms = <<125,200>>
   /\ rows = [m \in 1..3 |-> <<m * 100 + Base, m * 100 + Base,
        IF m < Cut THEN 100 ELSE 200, IF m = 1 THEN 1 ELSE 0, 0>>]
 
-Fork ==
+Reschedule ==
   /\ phase = 0 /\ phase' = 1
-  /\ offers' = <<Left,Right>>
-  /\ UNCHANGED <<scenario, plans, terms, rows, conflicts>>
-Sync ==
-  /\ phase = 1 /\ phase' = 2
-  /\ LET proposed == {offers[i] : i \in 1..Len(offers)}
-         rejected == IF Cardinality(proposed) = 1 THEN {} ELSE {offers[3 - Prefer]}
-     IN /\ plans' = {Plan(d) : d \in (proposed \ rejected)}
-        /\ conflicts' = Cardinality(rejected)
-        /\ rows' = Ledger((CHOOSE x \in plans' : TRUE)[2], terms, FALSE)
-  /\ UNCHANGED <<scenario, offers, terms>>
+  /\ plans' = {Plan(NewDay)}
+  /\ rows' = Ledger(NewDay, terms, FALSE)
+  /\ UNCHANGED <<scenario, terms>>
 Compact ==
-  /\ phase = 2 /\ phase' = 3
+  /\ phase = 1 /\ phase' = 2
   /\ terms' = <<terms[Len(terms)]>>
   /\ rows' = Ledger((CHOOSE x \in plans : TRUE)[2], terms', FALSE)
-  /\ UNCHANGED <<scenario, offers, plans, conflicts>>
+  /\ UNCHANGED <<scenario, plans>>
 Defer ==
-  /\ phase = 3 /\ phase' = 4
+  /\ phase = 2 /\ phase' = 3
   /\ rows' = Ledger((CHOOSE x \in plans : TRUE)[2], terms, TRUE)
-  /\ UNCHANGED <<scenario, offers, plans, terms, conflicts>>
-Next == Fork \/ Sync \/ Compact \/ Defer \/ (phase = 4 /\ UNCHANGED vars)
+  /\ UNCHANGED <<scenario, plans, terms>>
+Next == Reschedule \/ Compact \/ Defer \/ (phase = 3 /\ UNCHANGED vars)
 
 UniqueOriginals == Cardinality({rows[m][1] : m \in DOMAIN rows}) = Len(rows)
 ActiveCount == Cardinality({m \in DOMAIN rows : rows[m][5] = 0}) = 3
 PastUnchanged == \A m \in 1..(Cut-1) :
   rows[m] = <<m * 100 + Base,m * 100 + Base,100,IF m = 1 THEN 1 ELSE 0,0>>
-SingleWinner == phase < 2 \/
-  (plans = {Plan(IF Prefer = 1 THEN Left ELSE Right)} /\
-   conflicts = (IF Left = Right THEN 0 ELSE 1) /\
-   \A m \in Cut..Len(rows) : rows[m][1] = m * 100 + offers[Prefer])
-NoResurrection == phase < 2 \/ Stored = 0 \/ offers[Prefer] >= Base \/
+ScheduleApplied == phase = 0 \/
+  (plans = {Plan(NewDay)} /\
+   \A m \in Cut..Len(rows) : rows[m][1] = m * 100 + NewDay)
+NoResurrection == phase = 0 \/ Stored = 0 \/ NewDay >= Base \/
   (\A p \in plans : p[1] # Key)
-CompactionStable == phase # 3 \/ rows = Ledger(offers[Prefer], <<125,200>>, FALSE)
-DeferralStable == phase # 4 \/
+CompactionStable == phase # 2 \/ rows = Ledger(NewDay, <<125,200>>, FALSE)
+DeferralStable == phase # 3 \/
   (rows[4][3] = rows[Cut][3] /\ rows[Cut][5] = 1 /\ rows[4][5] = 0)
 =============================================================================

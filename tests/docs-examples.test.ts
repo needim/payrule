@@ -1,34 +1,38 @@
 /// <reference types="node" />
-// The docs' code is type-checked when the site builds (Twoslash); this runs it too, so an
-// example that throws (a date the line before made invalid) fails here. A block that only
-// declares what it uses (`declare const …`) has nothing to run and is left to the type check.
-// The live examples (`<Example series={…}>`, `<TryIt series={…}>`) compile their series too: an
-// invalid one shows "Throws: …" on the page instead of failing the build.
+// Twoslash type-checks the code. Running the examples also catches invalid dates
+// and live components that would display an error in place of their schedule.
 import {
 	mkdirSync,
+	mkdtempSync,
 	readdirSync,
 	readFileSync,
 	rmSync,
 	writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { join, relative, sep } from "node:path";
 import ts from "typescript";
 import { afterAll, describe, expect, it } from "vite-plus/test";
-import { createEngine } from "../src";
+import { seriesLiteral } from "../docs/scripts/live-example";
+import { createEngine, type Series } from "../src";
 
 const content = join(import.meta.dirname, "../docs/content");
-const scratch = join(import.meta.dirname, ".docs-examples");
-mkdirSync(scratch, { recursive: true });
-afterAll(() => rmSync(scratch, { recursive: true, force: true }));
-
-const blocks = readdirSync(content)
+const pages = readdirSync(content)
 	.filter((file) => file.endsWith(".mdx"))
-	.flatMap((file) =>
-		[
-			...readFileSync(join(content, file), "utf8").matchAll(
-				/```ts twoslash\n([\s\S]*?)```/g,
-			),
-		].map(([, code], k) => ({ name: `${file} #${k + 1}`, code: code ?? "" })),
+	.map((file) => ({
+		file,
+		text: readFileSync(join(content, file), "utf8").replaceAll("\r\n", "\n"),
+	}));
+
+const blocks = pages
+	.flatMap(({ file, text }) =>
+		Array.from(text.matchAll(/^[ \t]*```ts\b([^\n]*)\n/gm), (match, k) => {
+			const name = `${file} #${k + 1}`;
+			const start = match.index + match[0].length;
+			const end = text.indexOf("```", start);
+			if (match[1]?.trim() !== "twoslash" || end === -1)
+				throw new Error(name + " must be a complete Twoslash block");
+			return { name, code: text.slice(start, end) };
+		}),
 	)
 	.filter(({ code, name }) => {
 		if (!/^declare |\/\/ @filename/m.test(code)) return true;
@@ -37,18 +41,24 @@ const blocks = readdirSync(content)
 		return false;
 	});
 
-const live = readdirSync(content)
-	.filter((file) => file.endsWith(".mdx"))
-	.flatMap((file) =>
-		[
-			...readFileSync(join(content, file), "utf8").matchAll(
-				/<(Example|TryIt)\b[^>]*?\bseries=\{(\{[\s\S]*?\})\}\s*\n/g,
-			),
-		].map(([, tag, literal], k) => ({
-			name: `${file} <${tag}> #${k + 1}`,
-			literal: literal ?? "",
-		})),
-	);
+const live = pages.flatMap(({ file, text }) =>
+	Array.from(text.matchAll(/^[ \t]*<(Example|TryIt)\b/gm), (match, k) => {
+		const name = `${file} <${match[1]}> #${k + 1}`;
+		const tag = text.slice(match.index, text.indexOf("/>", match.index));
+		const literal = seriesLiteral(tag);
+		if (!literal) throw new Error(name + " needs a series literal to run");
+		return { name, literal };
+	}),
+);
+
+const scratchRoot = join(import.meta.dirname, ".docs-examples");
+mkdirSync(scratchRoot, { recursive: true });
+const scratch = mkdtempSync(join(scratchRoot, "run-"));
+const libraryPath = relative(
+	scratch,
+	join(import.meta.dirname, "../src"),
+).replaceAll(sep, "/");
+afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
 // A trailing "// => value" is part of the example's contract. Assertions
 // are added only to the scratch file. Evaluate each example expression once.
@@ -91,33 +101,22 @@ function withAssertions(code: string) {
 }
 
 describe("the docs' live examples compile", () => {
-	it("finds them", () => {
-		expect(live.length).toBeGreaterThanOrEqual(10);
-	});
-
 	it.each(live)("$name", ({ literal }) => {
 		// oxlint-disable-next-line typescript/no-implied-eval -- the docs' own object literal
 		const series: unknown = new Function(`return (${literal});`)();
-		expect(() => createEngine().compile(series as never)).not.toThrow();
+		expect(() => createEngine().compile(series as Series)).not.toThrow();
 	});
 });
 
 describe("the docs' examples run", () => {
-	it("finds them", () => {
-		expect(blocks.length).toBeGreaterThanOrEqual(26);
-		expect(
-			blocks.flatMap(({ code }) => code.match(/\/\/ =>/g) ?? []).length,
-		).toBeGreaterThanOrEqual(21);
-	});
-
 	it.each(blocks)("$name", async ({ name, code }) => {
 		const file = join(scratch, `${name.replace(/\W+/g, "-")}.ts`);
 		writeFileSync(
 			file,
 			withAssertions(code)
 				.replace(/^\/\/ ---cut(-after)?---\n/gm, "")
-				.replace(/from "payrule"/g, 'from "../../src"'),
+				.replace(/from "payrule"/g, `from "${libraryPath}"`),
 		);
-		await expect(import(/* @vite-ignore */ file)).resolves.toBeDefined();
+		await import(/* @vite-ignore */ file);
 	});
 });

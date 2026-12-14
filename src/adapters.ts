@@ -1,4 +1,9 @@
-import { type CivilDate, isValidCivil } from "./calendar";
+import {
+	type CivilDate,
+	type EpochDay,
+	toEpochDay,
+	isValidCivil,
+} from "./calendar";
 import { PayruleError } from "./errors";
 
 /**
@@ -167,3 +172,31 @@ export const localDateAdapter: DateAdapter<Date> = {
 		return date;
 	},
 };
+
+// Stored dates need the adapter's diagnostic. Standalone arguments name the offending value.
+export function readDay<D>(
+	adapter: DateAdapter<D>,
+	date: D,
+): EpochDay | string {
+	try {
+		const parts = adapter.toParts(date);
+		if (parts) {
+			const { year, month, day } = parts;
+			if (isValidCivil(year, month, day)) return toEpochDay(year, month, day);
+		}
+		return String(JSON.stringify(parts));
+	} catch (error) {
+		return error instanceof Error ? error.message : String(error);
+	}
+}
+
+export type ReadDay<D> = (date: D, field: string) => EpochDay;
+
+export function dayReader<D>(adapter: DateAdapter<D>): ReadDay<D> {
+	return (date, field) => {
+		const day = readDay(adapter, date);
+		if (typeof day === "string")
+			throw new PayruleError(`Invalid ${field}: ${String(date)}`);
+		return day;
+	};
+}

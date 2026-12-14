@@ -1,0 +1,112 @@
+import { Temporal } from "temporal-polyfill";
+import { describe, expect, it } from "vite-plus/test";
+import { createEngine, type Series } from "../src";
+
+const engine = createEngine();
+const start = "2026-01-01";
+const stored = (value: unknown): Series => ({
+	start,
+	exceptions: [{ date: start, patch: { value } }],
+});
+it.each([
+	["Temporal.PlainDate", (n: number) => new Temporal.PlainDate(2026, 1, n)],
+	["Map", (n: number) => new Map([["day", n]])],
+] as const)("compares %s patch values in diffs", (_, make) => {
+	const a = stored(make(1));
+	const b = stored(make(2));
+	expect(engine.diff(a, b, start, start).changed).toHaveLength(1);
+	expect(engine.diff(a, stored(make(1)), start, start).changed).toHaveLength(0);
+});
+it("compares maps by their entries and reports unsupported objects", () => {
+	expect(
+		engine.diff(
+			stored(
+				new Map([
+					["a", 1],
+					["b", 2],
+				]),
+			),
+			stored(
+				new Map([
+					["b", 2],
+					["a", 1],
+				]),
+			),
+			start,
+			start,
+		).changed,
+	).toEqual([]);
+	const cyclic = new Map<string, unknown>();
+	cyclic.set("self", cyclic);
+	for (const value of [new WeakMap(), cyclic, Symbol("a"), () => true])
+		expect(() => engine.diff(stored(value), stored({}), start, start)).toThrow(
+			/compare/i,
+		);
+});
+it.each([
+	{ exceptions: [{ date: start, patch: {} }] },
+	{ changes: [{ from: start, patch: { missing: undefined } }] },
+])("compiles and compacts an empty patch the same way", (record) => {
+	const before: Series = { start, ...record };
+	expect(
+		engine.diff(before, engine.compact(before), start, start).changed,
+	).toEqual([]);
+	expect(engine.compile(before).occurrence(start)?.patch).toBeUndefined();
+});
+
+describe("diff of an amount stored in minor units", () => {
+	it.each([
+		{ type: "number", oldAmount: 100, newAmount: 110 },
+		{ type: "bigint", oldAmount: 100n, newAmount: 110n },
+	])("reports the change for a $type patch", ({ oldAmount, newAmount }) => {
+		const date = "2026-01-01";
+		const before = {
+			start: date,
+			exceptions: [{ date, patch: { minorUnits: oldAmount } }],
+		};
+		const after = engine.editOccurrence(before, date, {
+			patch: { minorUnits: newAmount },
+		});
+
+		expect(engine.issues(after)).toEqual([]);
+		expect(engine.compile(after).occurrence(date)?.patch?.minorUnits).toBe(
+			newAmount,
+		);
+		const diff = engine.diff(before, after, date, date);
+		expect(diff.changed).toMatchObject([
+			{
+				before: { patch: { minorUnits: oldAmount } },
+				after: { patch: { minorUnits: newAmount } },
+			},
+		]);
+	});
+});
+
+describe("patch values compare by type", () => {
+	const changes = (a: unknown, b: unknown) => {
+		const before: Series = {
+			start: "2026-01-01",
+			exceptions: [{ date: "2026-01-01", patch: { flag: a } }],
+		};
+		const after: Series = {
+			start: "2026-01-01",
+			exceptions: [{ date: "2026-01-01", patch: { flag: b } }],
+		};
+		return engine.diff(before, after, "2026-01-01", "2026-01-01").changed
+			.length;
+	};
+
+	it("tells values of different types apart, and equal ones together", () => {
+		expect(changes(100n, { bigint: "100" })).toBe(1);
+		expect(changes(100n, 100)).toBe(1);
+		expect(changes(100, "100")).toBe(1);
+		expect(changes(0, -0)).toBe(1);
+		expect(changes(true, "true")).toBe(1);
+		expect(changes(new Date(0), new Date(1))).toBe(1);
+		expect(changes(new Date(5), new Date(5))).toBe(0);
+		expect(changes(Number.NaN, Number.NaN)).toBe(0);
+		expect(changes([1, { a: 1, b: undefined }], [1, { a: 1 }])).toBe(0);
+		expect(changes({ a: 1, b: 2 }, { b: 2, a: 1 })).toBe(0);
+		expect(changes(null, undefined)).toBe(1);
+	});
+});

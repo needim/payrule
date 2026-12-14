@@ -16,11 +16,17 @@ import {
 	Check,
 	ChevronLeft,
 	ChevronRight,
-	Infinity as InfinityIcon,
 	SlidersHorizontal,
 } from "lucide-react";
-import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
-import { useApp } from "./App.tsx";
+import {
+	type CSSProperties,
+	type RefObject,
+	useEffect,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
+import { useApp } from "./context.ts";
 import {
 	addDays,
 	addMonths,
@@ -29,29 +35,34 @@ import {
 	monthOf,
 	monthStart,
 } from "./dates.ts";
+import { sign } from "./i18n.ts";
 import { holidayOn } from "./holidays.ts";
-import { STATUS_LABELS } from "./i18n.ts";
 import {
-	calendarOf,
-	type Entry,
 	installment,
 	forecast,
 	type ForecastMonth,
-	markPaid,
 	monthRows,
 	nextDue,
 	overdueBefore,
 	remindersDue,
-	PEOPLE,
 	type Row,
 	rowsBetween,
 	totals,
-} from "./model.ts";
+} from "./ledger.ts";
+import { calendarOf, compiledOf, type Entry, PEOPLE } from "./model.ts";
+import { markPaid } from "./prices.ts";
 import { ledgerOf } from "./store.ts";
-import { ActionRow, Avatar, Choice, fit, Group, Segmented } from "./ui.tsx";
-
-const avatar = (person: string) =>
-	`${import.meta.env.BASE_URL}avatars/${person.toLowerCase()}.svg`;
+import {
+	ActionRow,
+	Count,
+	personOption,
+	useScrolledPast,
+	Avatar,
+	Choice,
+	fit,
+	Group,
+	Segmented,
+} from "./ui.tsx";
 
 function usePeople(): Entry[] {
 	const { state, person } = useApp();
@@ -73,11 +84,7 @@ function PersonFilter() {
 			onChange={setPerson}
 			options={[
 				{ value: "all", label: f.t.everyone },
-				...PEOPLE.map((name) => ({
-					value: name,
-					label: name,
-					image: avatar(name),
-				})),
+				...PEOPLE.map(personOption),
 			]}
 		/>
 	);
@@ -118,7 +125,6 @@ function MonthNav() {
 	);
 }
 
-/** How much of a planned total is done, as a thin bar under its figures. */
 function Progress({
 	label,
 	done,
@@ -151,37 +157,6 @@ function Progress({
 	);
 }
 
-/** Whether an element has scrolled out above the top of the view it scrolls in. */
-export function useScrolledPast(
-	ref: RefObject<HTMLElement | null>,
-	scroller = ".mw-main",
-): boolean {
-	const [past, setPast] = useState(false);
-	useEffect(() => {
-		const node = ref.current;
-		if (!node) return;
-		const watch = new IntersectionObserver(
-			([entry]) => {
-				// A hidden tab's panel has no box: that isn't "scrolled past".
-				if (!entry || entry.boundingClientRect.height === 0) return;
-				setPast(
-					!entry.isIntersecting &&
-						entry.boundingClientRect.bottom <= (entry.rootBounds?.top ?? 0),
-				);
-			},
-			{ root: node.closest(scroller) },
-		);
-		watch.observe(node);
-		return () => watch.disconnect();
-	}, [ref, scroller]);
-	return past;
-}
-
-/**
- * The month and what is left of it on one line, held at the top of the list once the title
- * and the summary have scrolled away (a large title becoming a small one). Pressing it goes
- * back to the top.
- */
 function Pinned({
 	shown,
 	month,
@@ -209,7 +184,6 @@ function Pinned({
 	);
 }
 
-/** The month at a glance: what is left over, and how far income and expenses have come. */
 function Summary({
 	rows,
 	ref,
@@ -247,27 +221,24 @@ function Summary({
 	);
 }
 
-// A row's height and the "show earlier" row's, as `demo.css` sets them (`--mw-row`, `.mw-more`).
 const ROW = 66;
 const MORE = 48;
-/** Lists up to this long are rendered whole. */
-const WHOLE = 40;
+const heights = {
+	"--mw-row-height": `${ROW}px`,
+	"--mw-more-height": `${MORE}px`,
+} as CSSProperties;
+const WINDOW_THRESHOLD = 40;
 /** Rows kept ready beyond each edge of the window. */
 const SPARE = 8;
 
-/**
- * Which rows of a long list are on screen: the list's ref and the range to render. Rows have
- * one height, so the range comes from where the list sits in the window; whatever scrolls it
- * (the page on a phone, the app's frame on a wide window) is heard through one capturing
- * listener. A short list is rendered whole.
- */
+// A capturing listener catches scrolling both in the page and inside the desktop frame.
 function useWindow(
 	count: number,
 	lead: number,
 ): [RefObject<HTMLUListElement | null>, number, number] {
 	const list = useRef<HTMLUListElement>(null);
-	const [range, setRange] = useState<[number, number]>([0, WHOLE]);
-	const windowed = count > WHOLE;
+	const [range, setRange] = useState<[number, number]>([0, WINDOW_THRESHOLD]);
+	const windowed = count > WINDOW_THRESHOLD;
 	useEffect(() => {
 		if (!windowed) return;
 		let frame = 0;
@@ -300,11 +271,7 @@ function useWindow(
 		: [list, 0, count];
 }
 
-/**
- * Occurrences as rows of a group: a round check that marks one paid, and the rest of the
- * row opens its sheet.
- */
-export function RowList({
+function RowList({
 	rows,
 	title,
 	reminders,
@@ -316,7 +283,6 @@ export function RowList({
 	title?: string;
 	reminders?: ReadonlyMap<string, string>;
 	showTotal?: boolean;
-	/** The title's colour, as a mark. */
 	mark?: string;
 	/** Rows left out above these (the title's sum counts them), and the way to them. */
 	more?: { rows: readonly Row[]; onPress: () => void };
@@ -324,13 +290,8 @@ export function RowList({
 	const { engine, today, f, apply, openRow } = useApp();
 	const { t } = f;
 	const [list, first, last] = useWindow(rows.length, more ? MORE : 0);
-	const sum = [...(more?.rows ?? []), ...rows].reduce(
-		(total, row) =>
-			row.status === "cancelled"
-				? total
-				: total + (row.entry.kind === "income" ? row.amount : -row.amount),
-		0,
-	);
+	const sum =
+		title && showTotal ? totals(more ? [...more.rows, ...rows] : rows).net : 0;
 	return (
 		<section className="mw-group">
 			{title && (
@@ -344,7 +305,7 @@ export function RowList({
 					)}
 				</h3>
 			)}
-			<ul ref={list} className="mw-group-body mw-rows">
+			<ul ref={list} className="mw-group-body mw-rows" style={heights}>
 				{more && (
 					<li>
 						<Button className="mw-more" onClick={more.onPress}>
@@ -358,7 +319,7 @@ export function RowList({
 					const { entry, occurrence } = row;
 					const reminder = reminders?.get(row.id);
 					const paid = row.status === "paid";
-					const signed = `${entry.kind === "income" ? "+" : "−"}${f.money(row.amount)}`;
+					const signed = `${sign(entry.kind)}${f.money(row.amount)}`;
 					return (
 						<li key={row.id} className="mw-row" data-status={row.status}>
 							<Checkbox
@@ -417,7 +378,13 @@ export function RowList({
 										{signed}
 									</span>
 									<span className="mw-row-count">
-										<Count entry={entry} date={occurrence.originalDate} />
+										<Count
+											count={installment(
+												engine,
+												entry,
+												occurrence.originalDate,
+											)}
+										/>
 									</span>
 								</span>
 							</Button>
@@ -435,56 +402,7 @@ export function RowList({
 	);
 }
 
-/** Which payment of its entry this is: 3/12, or 4/∞ for one without an end. */
-export function Count({ entry, date }: { entry: Entry; date: string }) {
-	const { engine } = useApp();
-	const count = installment(engine, entry, date);
-	if (!count) return null;
-	return (
-		<span className="mw-installment mw-mono">
-			{count.number}/
-			{count.total ?? (
-				// The font's ∞ is too small to read at this size.
-				<InfinityIcon size="1.25em" strokeWidth={2} aria-label="∞" />
-			)}
-		</span>
-	);
-}
-
 const LATE_SHOWN = 5;
-
-/** What a row carries beyond its rule, as tinted chips (the docs' colour standard). */
-export function Marks({ row }: { row: Row }) {
-	const { f } = useApp();
-	const { occurrence, status } = row;
-	return (
-		<>
-			{(status === "overdue" ||
-				status === "today" ||
-				status === "cancelled") && (
-				<span className="mw-chip" data-mark={status}>
-					{STATUS_LABELS[f.lang][status]}
-				</span>
-			)}
-			{occurrence.moved ? (
-				<span className="mw-chip" data-mark="moved">
-					{f.t.moved}
-				</span>
-			) : (
-				occurrence.dueDate !== occurrence.date && (
-					<span className="mw-chip" data-mark="moved">
-						{f.t.rolled}
-					</span>
-				)
-			)}
-			{row.ownAmount && (
-				<span className="mw-chip" data-mark="edited">
-					{f.t.edited}
-				</span>
-			)}
-		</>
-	);
-}
 
 export function MonthView() {
 	const { engine, today, f, state, month, person } = useApp();
@@ -696,7 +614,6 @@ const W = 320;
 const H = 120;
 const PAD = { top: 10, right: 8, bottom: 18, left: 8 };
 
-/** The running net as one line: where the household stands at the end of each month. */
 function RunningChart({
 	months,
 	active,
@@ -845,8 +762,11 @@ export function ForecastView() {
 export function DataView() {
 	const { engine, f, state, openEntry } = useApp();
 	const { t } = f;
-	const [selected, setId] = useState("all");
-	const id = state.entries.some((e) => e.id === selected) ? selected : "all";
+	// Entry ids are non-empty, so the empty selection cannot hide an imported entry named "all".
+	const [selected, setId] = useState("");
+	const selectedEntry = state.entries.find(
+		(candidate) => candidate.id === selected,
+	);
 	const [copyStatus, setCopyStatus] = useState<
 		"copy" | "copied" | "copyFailed"
 	>("copy");
@@ -855,18 +775,12 @@ export function DataView() {
 		const timer = setTimeout(() => setCopyStatus("copy"), 1800);
 		return () => clearTimeout(timer);
 	}, [copyStatus]);
-	const shown = state.entries.filter(
-		(entry) => id === "all" || entry.id === id,
-	);
-	const json = JSON.stringify(
-		id === "all" ? ledgerOf(state) : (shown[0] ?? null),
-		null,
-		2,
-	);
+	const shown = selectedEntry ? [selectedEntry] : state.entries;
+	const json = JSON.stringify(selectedEntry ?? ledgerOf(state), null, 2);
 	const ended: Entry[] = [];
 	let orphans = 0;
 	for (const entry of shown) {
-		const plan = engine.compile(entry.series);
+		const plan = compiledOf(engine, entry.series);
 		if (plan.size() === 0) ended.push(entry);
 		orphans += plan.orphans().length;
 	}
@@ -896,11 +810,11 @@ export function DataView() {
 						<div className="mw-line-control">
 							<Choice
 								label={t.entry}
-								value={id}
+								value={selectedEntry?.id ?? ""}
 								onChange={setId}
 								options={[
 									{
-										value: "all",
+										value: "",
 										label: `${t.everyone} (${state.entries.length})`,
 									},
 									...state.entries.map((entry) => ({

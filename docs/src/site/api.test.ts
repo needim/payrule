@@ -40,7 +40,8 @@ it("shares popup markup across names without putting it into every code block", 
 it("keeps the type behind the Frequency link on Rule.freq", () => {
 	const rule = entries.find((e) => e.name === "Rule");
 	const freq = rule?.members.find((m) => m.name === "freq");
-	const id = freq?.html.match(/data-api-popup="(\d+)">Frequency<\/span>/)?.[1];
+	const name = freq?.html.match(/<span\b[^>]*>Frequency<\/span>/)?.[0];
+	const id = name?.match(/\bdata-api-popup="(\d+)"/)?.[1];
 	expect.assert(id);
 	expect(popups[Number(id)]?.replace(/<[^>]+>/g, "")).toContain(
 		"type Frequency =",

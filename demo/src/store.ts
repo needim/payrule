@@ -1,27 +1,28 @@
 // The app's state: the entries, three settings, and the versions before each edit for Undo.
 // The reducer stays independent of browser storage.
-import { isoDateAdapter, PayruleError, SERIES_VERSION } from "payrule";
+import { PayruleError, SERIES_VERSION } from "payrule";
 import type { Lang } from "./i18n.ts";
+import { changeCalendar } from "./installments.ts";
+import { type ReminderSetting, REMIND_BEFORE } from "./ledger.ts";
 import {
 	type Entry,
-	type Patch,
+	validPatch,
 	REPEATS,
-	type ReminderSetting,
-	changeCalendar,
 	makeEngine,
-	REMIND_BEFORE,
 	withCount,
 } from "./model.ts";
 import { seedEntries } from "./seed.ts";
 
-export interface State {
-	/** Exact bytes at startup, before validation or migration. Never included in the ledger. */
-	source?: string | null;
+export interface Ledger {
 	entries: Entry[];
 	lang: Lang;
 	holidays: boolean;
-	/** Null: no reminders. */
 	reminder: ReminderSetting | null;
+}
+
+export interface State extends Ledger {
+	// Exact bytes at startup, before validation or migration. Never included in the ledger.
+	source?: string | null;
 	past: Snapshot[];
 	/** Keep the sample in memory for the entire session if the stored ledger could not be read. */
 	unreadable?: boolean;
@@ -120,42 +121,19 @@ export function reduce(state: State, action: Action): State {
 
 const KEY = "mini-wageso:v1";
 
-/** What is stored: the state without its history. */
-export interface Ledger {
-	entries: Entry[];
-	lang: Lang;
-	holidays: boolean;
-	reminder: ReminderSetting | null;
-}
-
 export const DEFAULT_REMINDER: ReminderSetting = {
 	before: 3,
 	unit: "businessDays",
 };
 
 /** One of the choices Settings offers, so the picker always shows what is in effect. */
-const validReminder = (r: unknown): r is ReminderSetting | null =>
+const validReminder = (
+	r: ReminderSetting | null | undefined,
+): r is ReminderSetting | null =>
 	r === null ||
 	(typeof r === "object" &&
-		REMIND_BEFORE.includes((r as ReminderSetting).before) &&
-		["days", "businessDays"].includes((r as ReminderSetting).unit));
-
-// PayRule validates the schedule. The app owns its patches. A deferral may outlive its
-// added payment, but the date itself must still be safe to pass to occurrence().
-const validPatch = ({ patch }: { patch?: Patch | null }) =>
-	(patch?.amount === undefined || Number.isFinite(patch.amount)) &&
-	(patch?.carriedAmount === undefined ||
-		Number.isFinite(patch.carriedAmount)) &&
-	(patch?.carriedWithOverride === undefined ||
-		typeof patch.carriedWithOverride === "boolean") &&
-	(patch?.carriedWhilePaid === undefined ||
-		typeof patch.carriedWhilePaid === "boolean") &&
-	(patch?.paidAmount === undefined || Number.isFinite(patch.paidAmount)) &&
-	(patch?.deferredAmount == null || Number.isFinite(patch.deferredAmount)) &&
-	(patch?.paid === undefined || typeof patch.paid === "boolean") &&
-	(patch?.deferredTo === undefined ||
-		isoDateAdapter.fromParts(isoDateAdapter.toParts(patch.deferredTo)) ===
-			patch.deferredTo);
+		REMIND_BEFORE.includes(r.before) &&
+		["days", "businessDays"].includes(r.unit));
 
 function validEntry(e: Entry, engine: ReturnType<typeof makeEngine>) {
 	return (
@@ -179,11 +157,7 @@ function validEntry(e: Entry, engine: ReturnType<typeof makeEngine>) {
 	);
 }
 
-/**
- * A stored ledger, read: the ledger when every entry is a valid series, `"newer"` when a series
- * carries a `version` this PayRule doesn't read (a newer app wrote it), `"unreadable"`
- * otherwise. Series stored before they carried a version are this version's shape.
- */
+// Older ledgers without a version already have the current series shape.
 export function readLedger(
 	stored: string | null,
 	fallbackLang: Lang,
@@ -217,19 +191,13 @@ export function readLedger(
 			entries: entries.map((e) => (e.series.until ? withCount(engine, e) : e)),
 			lang: data.lang === "tr" || data.lang === "en" ? data.lang : fallbackLang,
 			holidays,
-			reminder:
-				data.reminder === undefined
-					? DEFAULT_REMINDER
-					: validReminder(data.reminder)
-						? data.reminder
-						: DEFAULT_REMINDER,
+			reminder: validReminder(data.reminder) ? data.reminder : DEFAULT_REMINDER,
 		};
 	} catch {
 		return "unreadable";
 	}
 }
 
-/** What was stored, when it is still a list of valid series; otherwise the sample household. */
 export function initialState(
 	stored: string | null,
 	today: string,

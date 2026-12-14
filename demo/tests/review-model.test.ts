@@ -1,24 +1,25 @@
 import { describe, expect, it } from "vite-plus/test";
 import { yearAheadEnd } from "../src/dates.ts";
 import { formatters } from "../src/i18n.ts";
+import { draftOf, previewEdit, updateEntry } from "../src/entry-form.ts";
 import {
 	calendarFile,
-	cancelOccurrence,
-	restoreOccurrence,
-	changeAmount,
+	monthRows,
+	overdueBefore,
+	rowOf,
+} from "../src/ledger.ts";
+import {
 	createEntry,
 	type Draft,
-	draftOf,
 	makeEngine,
-	markPaid,
-	monthRows,
-	moveOccurrence,
-	overdueBefore,
-	previewUpdate,
-	rowOf,
 	scheduleOf,
-	updateEntry,
 } from "../src/model.ts";
+import {
+	cancelOccurrence,
+	restoreOccurrence,
+	moveOccurrence,
+} from "../src/occurrences.ts";
+import { changeAmount, markPaid } from "../src/prices.ts";
 
 const engine = makeEngine(false);
 const expense: Draft = {
@@ -248,7 +249,7 @@ describe("installment history", () => {
 			amount: 150,
 			plan: { ...original.plan, repeat: "monthly" },
 		};
-		expect(previewUpdate(engine, touched, replacement, start)).toEqual({
+		expect(previewEdit(engine, touched, replacement, start).change).toEqual({
 			changed: 1,
 			added: 0,
 			removed: 0,
@@ -325,7 +326,7 @@ describe("installment history", () => {
 			amount: 150,
 			plan: { ...draft.plan, repeat: "monthEnd", roll: "following" },
 		};
-		expect(previewUpdate(engine, entry, next, today)).toEqual({
+		expect(previewEdit(engine, entry, next, today).change).toEqual({
 			changed: 2,
 			added: 0,
 			removed: 0,
@@ -452,7 +453,7 @@ describe("installment history", () => {
 			},
 		};
 		const before = structuredClone(e);
-		for (const save of [previewUpdate, updateEntry]) {
+		for (const save of [previewEdit, updateEntry]) {
 			expect(() =>
 				save(
 					engine,
@@ -474,7 +475,7 @@ describe("installment history", () => {
 			...weekly,
 			plan: { ...weekly.plan, repeat: "monthly" },
 		};
-		for (const save of [previewUpdate, updateEntry])
+		for (const save of [previewEdit, updateEntry])
 			expect(() => save(engine, e, replacement, start)).toThrow(
 				/edited payment/,
 			);
@@ -518,7 +519,8 @@ describe("a twelve-month window", () => {
 			true,
 		);
 		expect(
-			previewUpdate(engine, entry, { ...draft, amount: 400 }, today).changed,
+			previewEdit(engine, entry, { ...draft, amount: 400 }, today).change
+				.changed,
 		).toBe(12);
 		const calendar = calendarFile(engine, [entry], today, String);
 		expect(calendar.match(/BEGIN:VEVENT/g)).toHaveLength(12);

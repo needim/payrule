@@ -1,25 +1,21 @@
 import { describe, expect, test } from "vite-plus/test";
+import { draftOf, previewEdit, updateEntry } from "../src/entry-form.ts";
 import {
-	amountOn,
 	around,
-	cancelOccurrence,
-	changeAmount,
-	createEntry,
-	type Draft,
-	draftOf,
 	forecast,
 	installment,
-	makeEngine,
-	markPaid,
 	monthRows,
-	moveOccurrence,
 	overdueBefore,
-	previewUpdate,
 	provisional,
-	resetOccurrence,
 	totals,
-	updateEntry,
-} from "../src/model.ts";
+} from "../src/ledger.ts";
+import { amountOn, createEntry, type Draft, makeEngine } from "../src/model.ts";
+import {
+	cancelOccurrence,
+	moveOccurrence,
+	resetOccurrence,
+} from "../src/occurrences.ts";
+import { changeAmount, markPaid } from "../src/prices.ts";
 import type { Series } from "payrule";
 import { inMonth } from "../src/dates.ts";
 import { holidayOn } from "../src/holidays.ts";
@@ -338,12 +334,12 @@ describe("saving the form", () => {
 			["2027-01-31", "2027-01-29", 1300, "upcoming"],
 		]);
 		expect(draftOf(engine, next, today).amount).toBe(1300);
-		const preview = previewUpdate(
+		const preview = previewEdit(
 			engine,
 			entry,
 			{ ...draft, amount: 1300 },
 			today,
-		);
+		).change;
 		expect(preview).toEqual({ changed: 12, added: 0, removed: 0 });
 	});
 
@@ -496,10 +492,10 @@ describe("entry form and ledger agree", () => {
 		const entry = markPaid(engine, createEntry("rent", rent), rent.start, true);
 		const draft = draftOf(engine, entry, today);
 		expect(
-			previewUpdate(engine, entry, { ...draft, kind: "income" }, today),
+			previewEdit(engine, entry, { ...draft, kind: "income" }, today).change,
 		).toEqual({ changed: 12, added: 0, removed: 0 });
 		expect(
-			previewUpdate(engine, entry, { ...draft, name: "Flat" }, today),
+			previewEdit(engine, entry, { ...draft, name: "Flat" }, today).change,
 		).toEqual({ changed: 0, added: 0, removed: 0 });
 	});
 	test("several views reuse the compiled plan until an edit or calendar change", () => {

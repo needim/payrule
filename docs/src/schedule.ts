@@ -1,3 +1,4 @@
+import { formatDate, weekdayLabel, WEEKDAYS } from "./date-labels";
 import {
 	describeRule,
 	type PaymentPolicy,
@@ -7,31 +8,6 @@ import {
 } from "../../src";
 import { isOneOffRule, withEnd } from "./model";
 import type { Op } from "./story";
-
-export const WEEKDAYS: { code: WeekdayCode; short: string; long: string }[] = [
-	{ code: "MO", short: "Mon", long: "Monday" },
-	{ code: "TU", short: "Tue", long: "Tuesday" },
-	{ code: "WE", short: "Wed", long: "Wednesday" },
-	{ code: "TH", short: "Thu", long: "Thursday" },
-	{ code: "FR", short: "Fri", long: "Friday" },
-	{ code: "SA", short: "Sat", long: "Saturday" },
-	{ code: "SU", short: "Sun", long: "Sunday" },
-];
-
-export const MONTHS = [
-	"Jan",
-	"Feb",
-	"Mar",
-	"Apr",
-	"May",
-	"Jun",
-	"Jul",
-	"Aug",
-	"Sep",
-	"Oct",
-	"Nov",
-	"Dec",
-];
 
 export const POSITIONS: { value: number; label: string }[] = [
 	{ value: 1, label: "first" },
@@ -68,6 +44,9 @@ export const ROLLS: { value: Roll; label: string }[] = [
 	{ value: "modifiedPreceding", label: "Previous, unless it changes month" },
 ];
 
+export const rollLabel = (roll: Roll) =>
+	ROLLS.find((option) => option.value === roll)?.label.toLowerCase() ?? "";
+
 export interface ScheduleForm {
 	source?: { rule: Rule; selection: string };
 	freq: "none" | Rule["freq"];
@@ -89,6 +68,58 @@ export interface ScheduleForm {
 	roll: Roll;
 }
 
+// End and recurrence remain distinct in the stored operation. Within a
+// recurrence or a payment policy, replay only the controls the user changed.
+export const selectors = [
+	"weekStart",
+	"weekdays",
+	"months",
+	"monthDay",
+	"dayMode",
+	"target",
+	"position",
+] as const;
+export const scheduleFields = [
+	"start",
+	"freq",
+	"interval",
+	"grace",
+	"graceUnit",
+	"roll",
+	...selectors,
+] as const satisfies readonly (keyof ScheduleForm)[];
+export type ScheduleField = (typeof scheduleFields)[number];
+
+export function visibleFields(form: ScheduleForm): ScheduleField[] {
+	const choices: ScheduleField[] = [
+		"start",
+		"freq",
+		"grace",
+		"graceUnit",
+		"roll",
+	];
+	if (form.freq !== "none") choices.push("interval");
+	if (form.freq === "weekly") choices.push("weekdays", "weekStart");
+	if (form.freq === "yearly") choices.push("months");
+	if (form.freq === "monthly" || form.freq === "yearly") {
+		choices.push("dayMode");
+		if (form.dayMode === "monthDay") choices.push("monthDay");
+		else choices.push("target", "position");
+	}
+	return choices;
+}
+
+// A newly visible selector is part of the choice even when its value
+// matches a hidden default. Keep edits to controls that stayed visible partial.
+export function editedFields(before: ScheduleForm, after: ScheduleForm) {
+	const visible = visibleFields(before);
+	return visibleFields(after).filter(
+		(key) =>
+			!visible.includes(key) ||
+			JSON.stringify(before[key]) !== JSON.stringify(after[key]),
+	);
+}
+
 // Keep selectors that the form cannot express when only the policy or end changes.
 const selection = (form: ScheduleForm) =>
 	JSON.stringify([
@@ -102,9 +133,6 @@ const selection = (form: ScheduleForm) =>
 		form.target,
 	]);
 
-const weekdayOf = (iso: string): WeekdayCode =>
-	WEEKDAYS[(new Date(`${iso}T00:00:00Z`).getUTCDay() + 6) % 7].code;
-
 /** Reads a rule into the form. Rules the form can't express fall back to sensible values. */
 export function toForm(
 	start: string,
@@ -115,7 +143,7 @@ export function toForm(
 	const form: ScheduleForm = {
 		freq: rule?.freq ?? "none",
 		interval: rule?.interval ?? 1,
-		weekdays: [weekdayOf(start)],
+		weekdays: [weekdayLabel(start).code],
 		weekStart: rule?.weekStart ?? "MO",
 		months: [Number(start.slice(5, 7))],
 		dayMode: "monthDay",
@@ -175,26 +203,27 @@ export function fromForm(form: ScheduleForm): ScheduleValue {
 	if (form.freq === "none")
 		return { start: form.start, rule: null, payment: paymentOrNone };
 
+	const fields = visibleFields(form);
 	const original = form.source?.rule;
 	const unchanged = form.source?.selection === selection(form);
 	const rule: Rule =
 		unchanged && original ? { ...original } : { freq: form.freq };
 	if (original?.freq === form.freq && original.skip) rule.skip = original.skip;
-	if (form.freq === "weekly" && form.weekStart !== "MO")
+	if (fields.includes("weekStart") && form.weekStart !== "MO")
 		rule.weekStart = form.weekStart;
 	else delete rule.weekStart;
 	if (form.interval > 1) rule.interval = form.interval;
 	else delete rule.interval;
-	if (!unchanged && form.freq === "weekly")
+	if (!unchanged && fields.includes("weekdays"))
 		rule.byWeekday = [...form.weekdays].sort(
 			(a, b) =>
 				WEEKDAYS.findIndex((w) => w.code === a) -
 				WEEKDAYS.findIndex((w) => w.code === b),
 		);
-	if (!unchanged && form.freq === "yearly")
+	if (!unchanged && fields.includes("months"))
 		rule.byMonth = [...form.months].sort((a, b) => a - b);
-	if (!unchanged && (form.freq === "monthly" || form.freq === "yearly")) {
-		if (form.dayMode === "monthDay") {
+	if (!unchanged && fields.includes("dayMode")) {
+		if (fields.includes("monthDay")) {
 			rule.byMonthDay = [form.monthDay];
 		} else if (WEEKDAYS.some((w) => w.code === form.target)) {
 			rule.byWeekday = [`${form.position}${form.target}` as WeekdaySpec];
@@ -218,18 +247,6 @@ export function fromForm(form: ScheduleForm): ScheduleValue {
 	};
 }
 
-/** "03 Oct 2025", or "Fri, 03 Oct 2025": a two-digit day and three-letter names, so dates line up in mono. */
-export const formatDate = (iso: string, withWeekday = false): string => {
-	const [year, month, day] = iso.split("-");
-	const text = `${day} ${MONTHS[Number(month) - 1]} ${year}`;
-	if (!withWeekday) return text;
-	const weekday = new Date(
-		Date.UTC(Number(year), Number(month) - 1, Number(day)),
-	).getUTCDay();
-	// getUTCDay counts from Sunday; WEEKDAYS starts on Monday.
-	return `${WEEKDAYS[(weekday + 6) % 7]?.short}, ${text}`;
-};
-
 export const dayUnit = (count: number, unit?: PaymentPolicy["graceUnit"]) =>
 	`${unit === "businessDays" ? "business " : ""}${Math.abs(count) === 1 ? "day" : "days"}`;
 
@@ -240,9 +257,7 @@ function paymentTerms(payment?: PaymentPolicy | null): string {
 			`due ${payment.grace} ${dayUnit(payment.grace, payment.graceUnit)} later`,
 		);
 	if (payment?.roll && payment.roll !== "none")
-		terms.push(
-			`${ROLLS.find((r) => r.value === payment.roll)?.label.toLowerCase()} if not a business day`,
-		);
+		terms.push(`${rollLabel(payment.roll)} if not a business day`);
 	return terms.join("; ");
 }
 
@@ -253,32 +268,32 @@ export function describePayment(payment?: PaymentPolicy | null): string {
 		: "Due on the payment date";
 }
 
-/**
- * A schedule in words: the rule as the library's `describeRule` says it, then where it starts
- * and ends and how its due date is found. "Monthly on the last business day, from 03 Oct 2025,
- * 12 times; due 3 days later". What comes before ", from" is the rule alone.
- */
 export function describe(
 	start: string,
 	rule: Rule | null | undefined,
 	payment?: PaymentPolicy | null,
-): string {
-	let text = `Once, on ${formatDate(start)}`;
-	if (rule && !isOneOffRule(rule)) {
-		// The end is said after the start, in the playground's own date format.
-		const { count, until, ...repeats } = rule;
-		try {
-			text = describeRule(repeats, { start });
-		} catch {
-			// A form that is still being filled in; its problems are listed next to this.
-			return "Not a schedule yet";
-		}
-		text += `, from ${formatDate(start)}`;
-		if (count) text += count === 1 ? ", once" : `, ${count} times`;
-		else if (until) text += `, until ${formatDate(until)}`;
-	}
+) {
 	const terms = paymentTerms(payment);
-	return terms ? `${text}; ${terms}` : text;
+	const suffix = terms ? `; ${terms}` : "";
+	if (!rule || isOneOffRule(rule)) {
+		const detail = `Once, on ${formatDate(start)}${suffix}`;
+		return { summary: detail, detail };
+	}
+
+	// The playground adds the end after the start, in its own date format.
+	const { count, until, ...repeats } = rule;
+	let summary: string;
+	try {
+		summary = describeRule(repeats, { start });
+	} catch {
+		// The editor previews incomplete rules and displays their issues separately.
+		const detail = "Not a schedule yet";
+		return { summary: detail, detail };
+	}
+	let detail = `${summary}, from ${formatDate(start)}`;
+	if (count) detail += count === 1 ? ", once" : `, ${count} times`;
+	else if (until) detail += `, until ${formatDate(until)}`;
+	return { summary, detail: detail + suffix };
 }
 
 export function describeEnd(rule: Rule) {
@@ -295,9 +310,12 @@ export function describeScheduleEdit({
 	payment,
 }: Extract<Op, { type: "setSchedule" | "scheduleFrom" }>) {
 	if (change === "end" && rule)
-		return [describeEnd(rule), paymentTerms(payment)]
-			.filter(Boolean)
-			.join(", ");
+		return {
+			summary: undefined,
+			detail: [describeEnd(rule), paymentTerms(payment)]
+				.filter(Boolean)
+				.join(", "),
+		};
 	return describe(
 		start,
 		change === "repeat" && rule ? withEnd(rule) : rule,

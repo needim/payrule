@@ -109,12 +109,10 @@ describe("postponing to the end", () => {
 	const created: Step = {
 		op: { type: "create", entry: plan },
 		text: "Created",
-		tone: "create",
 	};
 	const defer: Step = {
 		op: { type: "defer", date: "2026-02-15" },
 		text: "postponed to the end",
-		tone: "edit",
 	};
 
 	it("doesn't turn a paid installment into an unpaid one, even on replay", () => {
@@ -142,12 +140,10 @@ describe("postponing to the end", () => {
 		const edit: Step = {
 			op: { type: "editOnly", date: "2026-03-15", patch: { amount: 400 } },
 			text: "another installment changed",
-			tone: "edit",
 		};
 		const restore: Step = {
 			op: { type: "restore", date: "2026-02-15" },
 			text: "restore",
-			tone: "edit",
 		};
 		const shared = await decodeShared(
 			await encodeShared({

@@ -872,7 +872,7 @@ body {
 .mw-row {
 	display: flex;
 	align-items: center;
-	height: 66px;
+	height: var(--mw-row-height);
 	padding-inline-start: 14px;
 	transition: background-color 150ms ease;
 }
@@ -997,7 +997,7 @@ body {
 	align-items: center;
 	justify-content: space-between;
 	width: 100%;
-	height: 48px;
+	height: var(--mw-more-height);
 	padding: 0 16px;
 	border: 0;
 	border-radius: 0;

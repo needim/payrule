@@ -34,7 +34,6 @@ const create: Step = {
 		},
 	},
 	text: "Create loan",
-	tone: "create",
 };
 type Action =
 	| { op: "shift"; days: number; amount: number }
@@ -199,10 +198,6 @@ const playground: Model<State, Action> = model<State, Action>({
 		const story = appendStep(s.history.now, {
 			op,
 			text: a.op,
-			tone:
-				op.type === "scheduleFrom" || op.type === "setPayment"
-					? "schedule"
-					: "edit",
 		});
 		s.history = recordStory(s.history, a.op, story);
 		s.versions.splice(++s.cursor, Infinity, rows);

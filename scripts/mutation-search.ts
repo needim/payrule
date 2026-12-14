@@ -48,6 +48,21 @@ export function guardSearches(source: string): string {
 	}
 	function visit(node: ts.Node) {
 		if (ts.isForStatement(node)) guard(node);
+		// countBefore passes an explicit upper bound. Lazy callers omit it.
+		// Checking size() here would also visit dates before the requested range.
+		if (
+			ts.isFunctionDeclaration(node) &&
+			node.asteriskToken &&
+			node.name?.text === "originalDays" &&
+			node.body
+		) {
+			inserts.push({
+				at: node.body.getStart(tree) + 1,
+				code: `if (arguments[1] === Infinity && segments.some(s => s.rule && s.to === Infinity)) {
+					throw new Error("Cannot count an open series without a cutoff");
+				}`,
+			});
+		}
 		ts.forEachChild(node, visit);
 	}
 	visit(tree);

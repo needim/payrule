@@ -26,7 +26,6 @@ export default defineConfig({
 			reporter: ["text", "html", "json"],
 			include: ["src/**/*.ts"],
 			exclude: ["src/index.ts"],
-			// Everything: a new branch comes with a test, or with code that doesn't need one.
 			thresholds: { 100: true },
 		},
 	},

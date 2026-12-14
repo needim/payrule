@@ -1,10 +1,5 @@
-import { type DateAdapter, isoDateAdapter } from "./adapters";
-import {
-	type CivilDate,
-	fromEpochDay,
-	isValidCivil,
-	toEpochDay,
-} from "./calendar";
+import { type DateAdapter, dayReader, isoDateAdapter } from "./adapters";
+import { type CivilDate, fromEpochDay } from "./calendar";
 import { PayruleError } from "./errors";
 import type { Occurrence } from "./series";
 
@@ -119,15 +114,7 @@ export function formatICS<
 		isoDateAdapter) as unknown as DateAdapter<D>;
 	const on = options.on ?? "dueDate";
 	const domain = options.domain ?? "payrule";
-	const day = (date: D, field: string) => {
-		try {
-			const { year, month, day } = adapter.toParts(date);
-			if (isValidCivil(year, month, day)) return toEpochDay(year, month, day);
-		} catch {
-			// reported below
-		}
-		throw new PayruleError(`Invalid ${field}: ${String(date)}`);
-	};
+	const day = dayReader(adapter);
 	const dateOf = (epochDay: number) => icsDate(fromEpochDay(epochDay));
 
 	const lines = [

@@ -1,0 +1,228 @@
+import type { ReadDay } from "./adapters";
+import {
+	type EpochDay,
+	fromEpochDay,
+	startOfWeek,
+	toEpochDay,
+} from "./calendar";
+import type { Change, Series } from "./records";
+import { type Rule, weekStartOf } from "./rule";
+import { DAYS, type InternalSeries } from "./series";
+
+export interface ScheduleContext<D> {
+	compile: <P>(series: Series<D, P>) => InternalSeries<D, P>;
+	toDay: ReadDay<D>;
+	dateOf: (day: EpochDay) => D;
+	copy: (date: D) => D;
+}
+
+function countBefore<D, P>(
+	plan: InternalSeries<D, P>,
+	from: EpochDay,
+	end: EpochDay,
+) {
+	let count = 0;
+	for (const _ of plan[DAYS].originals(from, end - 1)) count++;
+	return count;
+}
+// Stop on the k-th original. An irregular calendar may never give another.
+function kth(originals: Generator<EpochDay>, k: number, none: EpochDay) {
+	let last = none;
+	for (let i = 0; i < k; i++) {
+		const original = originals.next();
+		if (original.done) break;
+		last = original.value;
+	}
+	return last;
+}
+
+// Compute the replacement and its displaced boundaries against the unedited series.
+// The caller applies the dated terms and verifies the counts on the final plan.
+export function placeSchedule<D, P>(
+	{ compile, toDay, dateOf, copy }: ScheduleContext<D>,
+	series: Series<D, P>,
+	compiled: InternalSeries<D, P>,
+	changes: Change<D, P>[],
+	day: EpochDay,
+	originalDate: D,
+	rule: Rule<D>,
+): {
+	from: D;
+	rule: Rule<D>;
+	series: Series<D, P>;
+	pushed: Map<Change<D, P>, Change<D, P>>;
+	retained: Map<EpochDay, number>;
+} {
+	let current = series.rule ?? null;
+	const later: Change<D, P>[] = [];
+	for (const change of changes) {
+		if (change.rule === undefined) continue;
+		const from = toDay(change.from, "from");
+		if (from <= day) current = change.rule;
+		else later.push(change);
+	}
+	// A counted rule keeps its count: what is left of it from this occurrence on.
+	const keepLimit = rule.count == null && rule.until == null;
+	const inherited =
+		keepLimit && current?.count != null
+			? countBefore(
+					compiled,
+					day,
+					later[0] ? toDay(later[0].from, "from") : Infinity,
+				)
+			: null;
+	let next = inherited === null ? rule : { ...rule, count: inherited };
+	// And a rule with an end keeps its end.
+	const keptUntil = keepLimit ? (current?.until ?? null) : null;
+	if (keptUntil !== null) next = { ...next, until: keptUntil };
+
+	// Where the new rule puts this occurrence: its first date in the occurrence's own
+	// period (anchored on the occurrence, so the phase of an interval holds), after
+	// the occurrence before. Earlier than the occurrence: the change starts there.
+	const { year, month } = fromEpochDay(day);
+	const period = {
+		daily: day,
+		weekly: startOfWeek(day, weekStartOf(rule as Rule<unknown>)),
+		monthly: toEpochDay(year, month, 1),
+		yearly: toEpochDay(year, 1, 1),
+	}[rule.freq];
+	const before = compiled.previousOriginal(originalDate);
+	const lower = Math.max(
+		period,
+		before === null ? toDay(series.start, "start") : toDay(before, "date") + 1,
+	);
+	// A start-only change stays on its date and resets the inherited rule's phase.
+	// The probes must see those same anchors when finding the last installment.
+	const anchors = changes.filter(
+		(c): c is typeof c & { start: D } =>
+			c.rule === undefined && c.start != null && toDay(c.from, "from") > day,
+	);
+	const probe = compile({
+		start: dateOf(lower),
+		calendar: series.calendar ?? null,
+		changes: [
+			{
+				from: dateOf(lower),
+				rule: { ...next, count: null, until: rule.until ?? null },
+				start: originalDate,
+			},
+			...anchors,
+		],
+	});
+	const first = probe.nextOriginal(dateOf(lower), {
+		inclusive: true,
+	});
+	const firstDay = first === null ? null : toDay(first, "date");
+	const from =
+		first !== null && firstDay !== null && firstDay < day
+			? first
+			: originalDate;
+	// When moving earlier, only crossed schedules go with the replacement.
+	// Independent changes still take effect on their original dates.
+	const fromDay = toDay(from, "from");
+	// Later, the occurrence moves to the new rule's first date: an end before that date
+	// moves to it, so the occurrence isn't lost.
+	const moved = firstDay !== null && firstDay > day ? firstDay : null;
+	// The new rule's stretch holds its occurrences: the first, or all of a count. A later
+	// change of rule (or a pause) that would cut them off starts the day after the last,
+	// and holds as many occurrences as it did, so it can push the next one in turn.
+	// Only a later boundary or the series end can need pushing.
+	const through =
+		firstDay !== null &&
+		next.count != null &&
+		(later.length > 0 || series.until != null)
+			? kth(probe[DAYS].originals(firstDay), next.count, day)
+			: (firstDay ?? day);
+	const { reach, retained, pushed } = pushPhases(
+		series,
+		compiled,
+		anchors,
+		later,
+		through,
+	);
+	if (inherited !== null) retained.set(fromDay, inherited);
+
+	if (moved !== null && keptUntil !== null && toDay(keptUntil, "until") < moved)
+		next = { ...next, until: dateOf(moved) };
+	return {
+		from,
+		rule: next,
+		series: withReach(series, reach),
+		pushed,
+		retained,
+	};
+
+	// Keep all installments in phases displaced by the new schedule.
+	function pushPhases(
+		series: Series<D, P>,
+		compiled: InternalSeries<D, P>,
+		anchors: (Change<D, P> & { start: D })[],
+		later: Change<D, P>[],
+		reach: EpochDay,
+	) {
+		const pushed = new Map<Change<D, P>, Change<D, P>>();
+		const retained = new Map<EpochDay, number>();
+
+		for (const [i, change] of later.entries()) {
+			if (toDay(change.from, "from") > reach) break;
+			const start = reach + 1;
+			const after = later[i + 1];
+			const end = after === undefined ? Infinity : toDay(after.from, "from");
+			// Preserve the last anchor already in effect in this phase. A
+			// start-only edit passed during the push stays on its date, but
+			// must still govern this rule when the rule starts again.
+			const original = toDay(change.from, "from");
+			let anchor = change.start ?? change.from;
+			for (const c of anchors) {
+				const at = toDay(c.from, "from");
+				if (at >= start || at >= end) break;
+				if (at >= original) anchor = c.start;
+			}
+			const replacement: Change<D, P> = {
+				...change,
+				from: dateOf(start),
+				...(change.rule === null ? {} : { start: copy(anchor) }),
+			};
+			pushed.set(change, replacement);
+			if (change.rule == null) continue;
+			const ends = change.rule.until != null;
+			if (
+				after === undefined &&
+				!ends &&
+				series.until == null &&
+				change.rule.count == null
+			)
+				continue;
+			const held = countBefore(compiled, original, end);
+			if (held && change.rule.count != null) retained.set(start, held);
+			const date = dateOf(start);
+			const moved = compile({
+				start: date,
+				calendar: series.calendar ?? null,
+				changes: [
+					{
+						from: date,
+						rule: { ...change.rule, count: null, until: null },
+						start: anchor,
+					},
+					...anchors.filter((c) => toDay(c.from, "from") >= start),
+				],
+			});
+			const last = kth(moved[DAYS].originals(start), held, start - 1);
+			// A rule ending by date must still cover the installments it held.
+			if (ends) replacement.rule = { ...change.rule, until: dateOf(last) };
+			reach = Math.max(reach, last);
+		}
+
+		return { reach, retained, pushed };
+	}
+
+	function withReach(series: Series<D, P>, reach: EpochDay): Series<D, P> {
+		// The series end must include the last installment kept by each rule.
+		const seriesEnd =
+			series.until != null && toDay(series.until, "until") < reach
+				? dateOf(reach)
+				: null;
+		return seriesEnd === null ? series : { ...series, until: seriesEnd };
+	}
+}

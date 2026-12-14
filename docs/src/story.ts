@@ -1,6 +1,6 @@
+import { dayDiff, utc } from "../../shared/dates";
 import type { Engine, PaymentPolicy, Rule } from "../../src";
 import {
-	dayDiff,
 	deferOccurrence,
 	editFollowing,
 	type PlaygroundState,
@@ -31,61 +31,15 @@ import {
 	fromForm,
 	toForm,
 	type ScheduleValue,
-	type ScheduleForm,
+	type ScheduleField,
+	editedFields,
+	visibleFields,
+	selectors,
 } from "./schedule";
 
-// End and recurrence remain distinct in the stored operation. Within a
-// recurrence or a payment policy, replay only the controls the user changed.
-const selectors = [
-	"weekStart",
-	"weekdays",
-	"months",
-	"monthDay",
-	"dayMode",
-	"target",
-	"position",
-] as const;
-export const scheduleFields = [
-	"start",
-	"freq",
-	"interval",
-	"grace",
-	"graceUnit",
-	"roll",
-	...selectors,
-] as const satisfies readonly (keyof ScheduleForm)[];
-type ScheduleField = (typeof scheduleFields)[number];
+export type Scope = "only" | "following" | "all";
+
 type Fields = { fields?: ScheduleField[] };
-
-function visibleFields(form: ScheduleForm): ScheduleField[] {
-	const choices: ScheduleField[] = [
-		"start",
-		"freq",
-		"grace",
-		"graceUnit",
-		"roll",
-	];
-	if (form.freq !== "none") choices.push("interval");
-	if (form.freq === "weekly") choices.push("weekdays", "weekStart");
-	if (form.freq === "yearly") choices.push("months");
-	if (form.freq === "monthly" || form.freq === "yearly") {
-		choices.push("dayMode");
-		if (form.dayMode === "monthDay") choices.push("monthDay");
-		else choices.push("target", "position");
-	}
-	return choices;
-}
-
-// A newly visible selector is part of the choice even when its value
-// matches a hidden default. Keep edits to controls that stayed visible partial.
-function editedFields(before: ScheduleForm, after: ScheduleForm) {
-	const visible = visibleFields(before);
-	return visibleFields(after).filter(
-		(key) =>
-			!visible.includes(key) ||
-			JSON.stringify(before[key]) !== JSON.stringify(after[key]),
-	);
-}
 
 /**
  * One user action. Occurrences are addressed by their original date, the key
@@ -148,14 +102,11 @@ type ScheduleOp = Extract<
 	{ type: "setPayment" | "scheduleFrom" | "setSchedule" }
 >;
 
-export type Tone = "create" | "edit" | "delete" | "paid" | "schedule";
-
 export interface Step {
 	op: Op;
 	/** Shown after the occurrence number, e.g. "amount ₺55.000". */
 	text: string;
 	detail?: string;
-	tone: Tone;
 	/** Active postponed payments targeted by this edit, by replacement date. */
 	replacements?: Record<string, string>;
 }
@@ -207,11 +158,12 @@ export interface Replayed {
 	/** Why the step had no effect, when it couldn't be applied. */
 	skipped?: string;
 	/** Details of a form edit after replaying it on a different schedule. */
+	summary?: string;
 	detail?: string;
 }
 
 const formatDay = (iso: string) =>
-	new Date(`${iso}T00:00:00Z`).toLocaleDateString("en-GB", {
+	utc(iso).toLocaleDateString("en-GB", {
 		day: "numeric",
 		month: "short",
 		year: "numeric",
@@ -353,13 +305,14 @@ function resolveSchedule(
 	// was saved. Only inherit a day selector if it is still available.
 	let activateDay = fields.includes("dayMode");
 	if (fields.includes("freq")) {
-		if (settings.freq === "weekly") {
+		const visible = visibleFields(settings);
+		if (visible.includes("weekdays")) {
 			copyField("weekdays");
 			copyField("weekStart");
 		}
-		if (settings.freq === "yearly") copyField("months");
+		if (visible.includes("months")) copyField("months");
 		if (
-			visibleFields(settings).includes("dayMode") &&
+			visible.includes("dayMode") &&
 			(!visibleFields(form).includes("dayMode") ||
 				(editsDay && form.dayMode !== settings.dayMode))
 		)
@@ -419,10 +372,9 @@ function applyStep(
 		const resolved = resolveSchedule(state, op, engine);
 		return {
 			state: applyResolved(state, resolved, engine),
-			detail:
-				resolved.type === "setPayment"
-					? describePayment(resolved.payment)
-					: describeScheduleEdit(resolved),
+			...(resolved.type === "setPayment"
+				? { detail: describePayment(resolved.payment) }
+				: describeScheduleEdit(resolved)),
 		};
 	}
 	return { state: applyResolved(state, op, engine) };

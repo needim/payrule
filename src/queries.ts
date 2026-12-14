@@ -1,0 +1,123 @@
+import type { ReadDay } from "./adapters";
+import type { Engine, KeyedReminderSeries, KeyedSeries } from "./api";
+import type { ReminderOptions } from "./business";
+import type { EpochDay } from "./calendar";
+import type { Series } from "./records";
+import {
+	checkCount,
+	MAX_SEARCH_DAYS,
+	upcoming as upcomingRows,
+} from "./search";
+import {
+	DAYS,
+	type CompiledSeries,
+	type InternalSeries,
+	type Occurrence,
+	type Reminder,
+} from "./series";
+
+const isCompiled = <D, P>(
+	series: Series<D, P> | Pick<CompiledSeries<D, P>, "between">,
+): series is Pick<CompiledSeries<D, P>, "between"> =>
+	typeof (series as CompiledSeries<D, P>).between === "function";
+
+type Range = { by?: "date" | "dueDate"; includeCancelled?: boolean };
+
+export function queries<D>(
+	compile: Engine<D>["compile"],
+	toDay: ReadDay<D>,
+	dateOf: (day: EpochDay) => D,
+): Pick<Engine<D>, "between" | "remindersBetween" | "upcoming"> {
+	const prepare = <K, P>(items: Iterable<KeyedSeries<K, D, P>>) =>
+		Array.from(items, ({ key, series }) => ({
+			key,
+			series: isCompiled(series) ? series : compile(series),
+		}));
+
+	return {
+		between(items, from, to, options) {
+			const lo = toDay(from, "from");
+			const hi = toDay(to, "to");
+			return lo > hi ? [] : gather(prepare(items), lo, hi, options);
+		},
+		remindersBetween<K, P>(
+			items: Iterable<KeyedReminderSeries<K, D, P>>,
+			from: D,
+			to: D,
+			options: ReminderOptions = { before: [0] },
+		) {
+			if (toDay(from, "from") > toDay(to, "to")) return [];
+			const found: { day: EpochDay; key: K; reminder: Reminder<D, P> }[] = [];
+			for (const { key, series, reminders } of items) {
+				const compiled = isCompiled(series) ? series : compile(series);
+				const schedule = compiled.reminders(reminders ?? options);
+				for (const reminder of schedule.between(from, to))
+					found.push({
+						day: toDay(reminder.reminderDate, "reminderDate"),
+						key,
+						reminder,
+					});
+			}
+			found.sort((a, b) => a.day - b.day);
+			return found.map(({ key, reminder }) => ({ ...reminder, key }));
+		},
+
+		upcoming(items, from, count, options) {
+			const first = toDay(from, "from");
+			checkCount(count);
+			const list = prepare(items);
+			return upcomingRows(
+				first,
+				count,
+				first + MAX_SEARCH_DAYS,
+				(lo, hi, remaining) => gather(list, lo, hi, options, remaining),
+			);
+		},
+	};
+
+	/**
+	 * The occurrences of compiled series with their match day in `[lo, hi]`, merged in order.
+	 * The engine's own series are read by epoch day, so no date is made for the range's ends;
+	 * another `between` is asked with dates.
+	 */
+	function gather<K, P>(
+		list: readonly {
+			key: K;
+			series: Pick<CompiledSeries<D, P>, "between">;
+		}[],
+		lo: EpochDay,
+		hi: EpochDay,
+		options?: Range,
+		limit = Number.POSITIVE_INFINITY,
+	): (Occurrence<D, P> & { key: K })[] {
+		const result: {
+			day: EpochDay;
+			build: () => Occurrence<D, P>;
+			key: K;
+		}[] = [];
+		const byDue = options?.by === "dueDate";
+		for (const { key, series } of list) {
+			const days = (series as Partial<InternalSeries<D, P>>)[DAYS];
+			if (days) {
+				for (const hit of days.collect(
+					lo,
+					hi,
+					byDue,
+					options?.includeCancelled ?? false,
+					limit,
+				))
+					result.push({ day: hit.day, build: () => days.build(hit), key });
+			} else {
+				for (const o of series.between(dateOf(lo), dateOf(hi), options))
+					result.push({
+						day: byDue ? toDay(o.dueDate, "dueDate") : toDay(o.date, "date"),
+						build: () => o,
+						key,
+					});
+			}
+		}
+		result.sort((a, b) => a.day - b.day);
+		if (result.length > limit) result.length = limit;
+		return result.map((r) => ({ ...r.build(), key: r.key }));
+	}
+}

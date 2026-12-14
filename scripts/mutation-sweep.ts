@@ -1,5 +1,3 @@
-// Enumerate mutations on the actual TypeScript syntax tree. Give each change
-// its own clean Vitest process and use the structured failure report as evidence.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import {
@@ -14,7 +12,12 @@ import {
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import ts from "typescript";
-import { evaluate, type Result, type VitestRun } from "./mutation-result.ts";
+import {
+	evaluate,
+	type Result,
+	type RunMode,
+	type VitestRun,
+} from "./mutation-result.ts";
 import { guardSearches } from "./mutation-search.ts";
 import { root, testCopy } from "./test-copy.ts";
 
@@ -145,23 +148,7 @@ const selected = Array.from({ length: count }, (_, i) => {
 const dir = testCopy();
 const report = join(dir, "result.json");
 const output = join(root, "coverage", "mutations.json");
-// Exclude commands that launch their own build, and slower randomized models.
-// The targeted suite checks the app models separately against known faults.
-const tests = readdirSync(join(dir, "tests"))
-	.filter(
-		(f) =>
-			f.endsWith(".test.ts") &&
-			![
-				"docs-examples",
-				"mutation-sweep",
-				"review-fourth-release",
-				"properties",
-				"reference",
-				"tear",
-			].some((n) => f === n + ".test.ts"),
-	)
-	.map((f) => "tests/" + f);
-async function runVitest(bail: boolean): Promise<VitestRun | null> {
+async function runVitest(mode: RunMode): Promise<VitestRun | null> {
 	rmSync(report, { force: true });
 	const child = spawn(
 		process.execPath,
@@ -169,10 +156,11 @@ async function runVitest(bail: boolean): Promise<VitestRun | null> {
 			join(root, "node_modules/vite-plus/bin/vp"),
 			"test",
 			"run",
-			...tests,
-			"--maxWorkers",
-			"2",
-			...(bail ? ["--bail", "1"] : []),
+			"--config",
+			"scripts/mutation.config.ts",
+			"--bail",
+			"1",
+			...(mode === "serial" ? ["--maxWorkers", "1"] : []),
 			"--reporter=json",
 			"--outputFile",
 			report,
@@ -222,17 +210,6 @@ try {
 			writeFileSync(target, guarded);
 		}
 	}
-	// Run the same generated examples against the baseline and every mutant.
-	for (const path of tests) {
-		const file = join(dir, path);
-		const input = readFileSync(file, "utf8");
-		const marker = 'import fc from "fast-check";';
-		if (input.includes(marker))
-			writeFileSync(
-				file,
-				input.replace(marker, marker + "\nfc.configureGlobal({seed:42});"),
-			);
-	}
 	const clean = await evaluate(runVitest);
 	assert.equal(
 		clean.outcome,
@@ -250,12 +227,12 @@ try {
 			source.slice(0, at) + after + source.slice(at + before.length);
 		writeFileSync(target, baseline.has(file) ? guardSearches(edited) : edited);
 		const location = file + ":" + line + ":" + column;
-		const result = await evaluate((bail) => {
-			if (!bail)
+		const result = await evaluate((mode) => {
+			if (mode === "serial")
 				console.warn(
-					`Incomplete Vitest report for ${location}. Retrying without --bail.`,
+					`Incomplete Vitest report for ${location}. Retrying with one worker.`,
 				);
-			return runVitest(bail);
+			return runVitest(mode);
 		}, clean.passed);
 		writeFileSync(target, baseline.get(file) ?? source);
 		results.push({ ...mutation, ...result });

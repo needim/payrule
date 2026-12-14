@@ -82,6 +82,13 @@ describe("business days without a series", () => {
 		expect(utc.addBusinessDays(date, 0).getUTCDate()).toBe(30);
 	});
 
+	it("accepts both limits of the business-day offset", () => {
+		const weekdays = engine.calendar();
+		// With no holidays, 366,000 business days span exactly 73,200 weeks.
+		expect(weekdays.addBusinessDays("2026-01-01", 366_000)).toBe("3428-11-27");
+		expect(weekdays.addBusinessDays("2026-01-01", -366_000)).toBe("0623-02-06");
+	});
+
 	it("rejects unknown names, invalid dates and invalid counts", () => {
 		expect(() => engine.calendar("missing")).toThrow(
 			/Unknown calendar "missing"/,

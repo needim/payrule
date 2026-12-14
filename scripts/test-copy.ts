@@ -10,7 +10,8 @@ export function testCopy() {
 		for (const file of [
 			"src",
 			"tests",
-			"scripts/release",
+			"scripts",
+			"shared",
 			"demo/src",
 			"demo/tests",
 			"docs/src",

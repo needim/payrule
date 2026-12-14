@@ -1,13 +1,8 @@
 import { isoDateAdapter } from "./adapters";
 import { isValidCivil } from "./calendar";
 import { PayruleError } from "./errors";
-import {
-	type Frequency,
-	type Rule,
-	validateRule,
-	type WeekdayCode,
-	type WeekdaySpec,
-} from "./rule";
+import { type Frequency, type Rule, validateRule } from "./rule";
+import type { WeekdayCode, WeekdaySpec } from "./weekdays";
 
 const FREQUENCIES: Record<string, Frequency> = {
 	DAILY: "daily",

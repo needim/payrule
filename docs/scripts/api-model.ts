@@ -4,8 +4,24 @@
  * docs site imports it as `virtual:payrule-api`, so the reference is never written by hand and
  * can't drift from the code.
  */
-import { resolve } from "node:path";
+import { basename, resolve } from "node:path";
 import ts from "typescript";
+import { MODULES } from "../src/site/api-sections.ts";
+
+const sections: Record<string, string> = {
+	api: "engine",
+	records: "series",
+	weekdays: "rule",
+	patch: "series",
+	holidays: "business",
+};
+function section(file: string) {
+	const id = basename(file, ".ts");
+	const key = file.includes("/locales/") ? "describe" : (sections[id] ?? id);
+	if (!Object.hasOwn(MODULES, key))
+		throw new Error(`Missing API section for ${file}`);
+	return key;
+}
 
 export interface ApiMember {
 	name: string;
@@ -17,7 +33,7 @@ export interface ApiMember {
 export interface ApiEntry {
 	name: string;
 	kind: "function" | "interface" | "type" | "class" | "constant";
-	/** The source file it's declared in, like "series". */
+	/** The API section, like "series". */
 	module: string;
 	/** TypeScript, as it would appear in a .d.ts. */
 	signature: string;
@@ -98,12 +114,7 @@ export function readApi(root: string): ApiEntry[] {
 			.map((tag) => ts.displayPartsToString(tag.text).trim());
 		const base = {
 			name: exported.getName(),
-			// The languages in src/locales belong with `describeRule`; holiday rules with
-			// business calendars.
-			module: file.fileName
-				.replace(/^.*\/locales\/\w+\.ts$/, "describe")
-				.replace(/^.*\/holidays\.ts$/, "business")
-				.replace(/^.*\/(\w+)\.ts$/, "$1"),
+			module: section(file.fileName),
 			doc,
 			examples,
 			members: [] as ApiMember[],
@@ -177,21 +188,7 @@ export function readApi(root: string): ApiEntry[] {
 		}
 	}
 
-	// Grouped by source file in the library's own order, then by name.
-	const order = [
-		"engine",
-		"series",
-		"edits",
-		"rule",
-		"rrule",
-		"ics",
-		"describe",
-		"validate",
-		"business",
-		"adapters",
-		"calendar",
-		"errors",
-	];
+	const order = Object.keys(MODULES);
 	return entries.sort(
 		(a, b) =>
 			order.indexOf(a.module) - order.indexOf(b.module) ||

@@ -1,0 +1,447 @@
+import type { ReadDay } from "./adapters";
+import {
+	type BusinessCalendar,
+	type PaymentPolicy,
+	validatePolicy,
+} from "./business";
+import { type EpochDay, fromEpochDay } from "./calendar";
+import { PayruleError } from "./errors";
+import { compiledPatch } from "./patch";
+import {
+	type Series,
+	versionIssue,
+	isRecord,
+	storedRows,
+	changeOrder,
+} from "./records";
+import {
+	type CompiledRule,
+	compileRule,
+	type Rule,
+	validateRule,
+} from "./rule";
+import { boundary, MAX_SEARCH_DAYS } from "./search";
+
+export interface Segment<P> {
+	readonly from: EpochDay;
+	/** Last original day (inclusive). */
+	to: EpochDay;
+	readonly rule: CompiledRule | null;
+	/** Segments that inherit the same rule also share its count. */
+	readonly ruleFrom: EpochDay;
+	/** Whether the rule picks business days, so its dates depend on the holidays. */
+	readonly businessDays: boolean;
+	/** Whether a day can spill into the next period (`skip: "forward"`). */
+	readonly spills: boolean;
+	/** Earliest selection a retained business-day count depends on. */
+	countFrom: EpochDay;
+	/** Cumulative original count under this rule, through the end of this segment. */
+	consumed?: number;
+	/** The single day of a series without a rule. */
+	readonly single: EpochDay | null;
+	readonly shift: number;
+	readonly policy: PaymentPolicy;
+	readonly patch: P | undefined;
+}
+
+interface CompiledException<P> {
+	readonly cancelled: boolean;
+	readonly moveTo: EpochDay | null;
+	readonly dueDate: EpochDay | null;
+	readonly patch: P | undefined;
+}
+
+/**
+ * An endless walk gives up on a rule after this long without a date, times its interval: 400
+ * years, the cycle of the Gregorian calendar, in days. Only a repeating calendar proves
+ * exhaustion. An explicit end lets the walk search to that date on any calendar.
+ */
+const QUIET_DAYS = 146_097;
+
+export interface Timeline<P> {
+	start: EpochDay;
+	calendar: BusinessCalendar;
+	segments: readonly Segment<P>[];
+	exceptions: ReadonlyMap<EpochDay, CompiledException<P>>;
+	firstSegment: (from: EpochDay) => number;
+	segmentOriginals: (
+		segment: Segment<P>,
+		lo: EpochDay,
+		hi?: EpochDay,
+	) => Generator<EpochDay>;
+	originalSegment: (day: EpochDay) => Segment<P> | null;
+	originalDays: (from?: EpochDay, to?: EpochDay) => Generator<EpochDay>;
+	nextOriginalDay: (from: EpochDay) => EpochDay | null;
+	previousOriginalDay: (upTo: EpochDay) => EpochDay | null;
+	ordinal: (day: EpochDay) => number | null;
+	size: () => number | null;
+	phaseCounts: () => ReadonlyMap<EpochDay, number>;
+	tail: () => { size: number; last: EpochDay | undefined } | null;
+	continues: (segment: Segment<unknown>, past: EpochDay) => boolean;
+}
+
+/** First active period that could contribute a day, including a forward spill. */
+export const firstPeriod = (
+	rule: CompiledRule,
+	day: EpochDay,
+	spills: boolean,
+): number =>
+	Math.ceil((rule.periodOf(day) - (spills ? 1 : 0)) / rule.step) * rule.step;
+
+export function compileTimeline<D, P>(
+	series: Series<D, P>,
+	calendars: ReadonlyMap<string, BusinessCalendar>,
+	read: ReadDay<D>,
+): Timeline<P> {
+	const fail = (message: string): never => {
+		throw new PayruleError(message);
+	};
+	if (!isRecord(series)) fail("Invalid series: must be an object");
+
+	const calendarName = series.calendar ?? "default";
+	const calendar =
+		calendars.get(calendarName) ??
+		fail(`Unknown calendar ${JSON.stringify(calendarName)}`);
+
+	const checkRule = (rule: Rule<D> | null | undefined, field: string) => {
+		if (rule == null) return;
+		const issues = validateRule(rule);
+		if (issues.length) fail(`Invalid ${field}: ${issues.join("; ")}`);
+	};
+	const checkPolicy = (
+		policy: PaymentPolicy | null | undefined,
+		field: string,
+	) => {
+		if (policy == null) return;
+		const issues = validatePolicy(policy);
+		if (issues.length) fail(`Invalid ${field}: ${issues.join("; ")}`);
+	};
+
+	const invalid = (path: string, message: string) =>
+		fail(`Invalid ${path}: ${message}`);
+	const checkPatch = (value: unknown, field: string) => {
+		if (value != null && !isRecord(value))
+			fail(`Invalid ${field}: must be an object`);
+	};
+
+	const version = versionIssue(series.version);
+	if (version) fail(`Invalid version: ${version}`);
+	const start = read(series.start, "start");
+	const seriesUntil =
+		series.until != null
+			? read(series.until, "until")
+			: Number.POSITIVE_INFINITY;
+	checkRule(series.rule, "rule");
+	checkPolicy(series.payment, "payment");
+
+	const changes = storedRows(series.changes, "changes", invalid)
+		.map(([change, field]) => ({
+			change,
+			from: read(change.from, `${field}.from`),
+			field,
+		}))
+		.sort((a, b) => a.from - b.from || changeOrder(a.change, b.change));
+
+	const ruleEnd = (rule: Rule<D> | null | undefined, field: string): EpochDay =>
+		rule?.until != null
+			? read(rule.until, `${field}.until`)
+			: Number.POSITIVE_INFINITY;
+
+	const segments: Segment<P>[] = [];
+	let rule = series.rule ?? null;
+	let ruleFrom = start;
+	let anchor = start;
+	let shift = 0;
+	// Copies of everything kept: editing the input, or a patch an occurrence returned, can't
+	// change what a compiled series gives.
+	let policy: PaymentPolicy = { ...series.payment };
+	let patch: P | undefined;
+	let single: EpochDay | null = series.rule ? null : start;
+
+	const push = (from: EpochDay, field: string) => {
+		const compiled = rule
+			? compileRule(rule, fromEpochDay(anchor), ruleFrom, calendar)
+			: null;
+		segments.push({
+			from,
+			to: Math.min(seriesUntil, ruleEnd(rule, field)),
+			rule: compiled,
+			ruleFrom,
+			businessDays: rule?.byDayType === "businessDay",
+			// A yearly period ends in December, which has all 31 days.
+			spills: rule?.freq === "monthly" && rule.skip === "forward",
+			countFrom: Number.POSITIVE_INFINITY,
+			single,
+			shift,
+			policy,
+			patch,
+		});
+	};
+	push(start, "rule");
+
+	for (const { change, from, field } of changes) {
+		if (from < start) fail(`${field}.from is before the series start`);
+		if (change.rule !== undefined) {
+			checkRule(change.rule, `${field}.rule`);
+			rule = change.rule;
+			ruleFrom = from;
+			single = null;
+			anchor =
+				change.start != null ? read(change.start, `${field}.start`) : from;
+		} else if (change.start != null) {
+			anchor = read(change.start, `${field}.start`);
+		}
+		if (change.shift != null) {
+			if (!Number.isInteger(change.shift))
+				fail(`${field}.shift must be an integer`);
+			shift = change.shift;
+		}
+		if (change.payment !== undefined) {
+			checkPolicy(change.payment, `${field}.payment`);
+			policy = { ...change.payment };
+		}
+		checkPatch(change.patch, `${field}.patch`);
+		patch = compiledPatch(patch, change.patch);
+		push(from, `${field}.rule`);
+	}
+
+	for (const [k, segment] of segments.entries()) {
+		const next = segments[k + 1];
+		if (next) segment.to = Math.min(segment.to, next.from - 1);
+	}
+	/** Original days of a segment in `[lo, hi]`, ascending. */
+	function* segmentOriginals(
+		segment: Segment<P>,
+		lo: EpochDay,
+		hi: EpochDay = Number.POSITIVE_INFINITY,
+	): Generator<EpochDay> {
+		const first = Math.max(lo, segment.from);
+		const end = Math.min(hi, segment.to);
+		if (first > end) return;
+		if (segment.single !== null) {
+			if (segment.single >= first && segment.single <= end)
+				yield segment.single;
+			return;
+		}
+		const compiled = segment.rule;
+		if (!compiled) return;
+		let i = firstPeriod(compiled, first, segment.spills);
+		let last = Number.NEGATIVE_INFINITY;
+		// A business-day rule can go any time without a date while the holidays don't repeat.
+		let quietSince = segment.businessDays
+			? Math.max(first, calendar.horizon)
+			: first;
+		const days: EpochDay[] = [];
+		for (; ; i += compiled.step) {
+			const periodStart = compiled.periodStart(i);
+			if (periodStart > end) return;
+			if (end === Number.POSITIVE_INFINITY) {
+				const irregular = segment.businessDays && calendar.irregular;
+				const limit = irregular ? MAX_SEARCH_DAYS : QUIET_DAYS * compiled.step;
+				if (periodStart - quietSince > limit) {
+					if (irregular)
+						fail(
+							"Business-day search exceeded 1,000 quiet years with Easter or a holiday provider; supply a series until",
+						);
+					return;
+				}
+			}
+			days.length = compiled.days(i, days);
+			for (const day of days) {
+				if (day < first || day <= last) continue;
+				if (day > end) return;
+				last = day;
+				quietSince = Math.max(quietSince, day);
+				yield day;
+			}
+		}
+	}
+
+	let knownSize: number | null = 0;
+	let lastCounted: EpochDay | undefined;
+	// Apply `count`: a rule ends on its count-th original date. The count runs on through
+	// changes that keep the rule (data, a new `start`, a shift, a payment policy), each segment
+	// counted with its own anchor, and starts again where a change sets `rule`.
+	{
+		let count: number | null | undefined = series.rule?.count;
+		let remaining = count ?? 0;
+		let countFrom = Number.POSITIVE_INFINITY;
+		segments.forEach((segment, k) => {
+			const change = changes[k - 1]?.change;
+			if (change && change.rule !== undefined) {
+				count = change.rule?.count;
+				countFrom = Number.POSITIVE_INFINITY;
+				remaining = count ?? 0;
+			}
+			if (count == null || !segment.rule) {
+				if (segment.to >= segment.from) knownSize = null;
+				return;
+			}
+			if (remaining <= 0) {
+				segment.to = segment.from - 1;
+				return;
+			}
+			if (segment.businessDays) {
+				const r = segment.rule;
+				const i = firstPeriod(r, segment.from, segment.spills);
+				countFrom = Math.min(countFrom, r.periodStart(i));
+			}
+			segment.countFrom = countFrom;
+			const before = remaining;
+			let last = segment.from - 1;
+			for (const day of segmentOriginals(segment, segment.from)) {
+				last = day;
+				if (--remaining === 0) break;
+			}
+			// Record actual originals, including across data-only and anchor
+			// changes. An end or a filter may have exhausted the rule early.
+			segment.to = last;
+			if (knownSize !== null) {
+				knownSize += before - remaining;
+				if (before > remaining) lastCounted = last;
+			}
+			segment.consumed = count - remaining;
+		});
+	}
+
+	const exceptions = new Map<EpochDay, CompiledException<P>>();
+	for (const [exception, field] of storedRows(
+		series.exceptions,
+		"exceptions",
+		invalid,
+	)) {
+		checkPatch(exception.patch, `${field}.patch`);
+		if (exception.cancelled != null && typeof exception.cancelled !== "boolean")
+			fail(`Invalid ${field}.cancelled: must be true or false`);
+		const day = read(exception.date, `${field}.date`);
+		// A second exception for the same date is merged over the first: what it sets wins,
+		// what it leaves out stays (cancelling and then marking paid keeps it cancelled).
+		const earlier = exceptions.get(day);
+		exceptions.set(day, {
+			cancelled:
+				exception.cancelled != null
+					? exception.cancelled
+					: (earlier?.cancelled ?? false),
+			moveTo:
+				exception.moveTo != null
+					? read(exception.moveTo, `${field}.moveTo`)
+					: (earlier?.moveTo ?? null),
+			dueDate:
+				exception.dueDate != null
+					? read(exception.dueDate, `${field}.dueDate`)
+					: (earlier?.dueDate ?? null),
+			patch: compiledPatch(earlier?.patch, exception.patch),
+		});
+	}
+
+	const segmentIndex = (original: EpochDay) =>
+		boundary(segments, (s) => s.from <= original) - 1;
+
+	const firstSegment = (from: EpochDay) =>
+		segments.length === 1 ? 0 : Math.max(0, segmentIndex(from));
+
+	function originalSegment(day: EpochDay): Segment<P> | null {
+		const segment = segments[segmentIndex(day)];
+		if (!segment || day > segment.to) return null;
+		if (segment.single !== null) return segment.single === day ? segment : null;
+		if (!segment.rule) return null;
+		for (const _ of segmentOriginals(segment, day, day)) return segment;
+		return null;
+	}
+	const nextOriginalDay = (from: EpochDay): EpochDay | null => {
+		for (let i = firstSegment(from); ; i++) {
+			const segment = segments[i];
+			if (!segment) return null;
+			for (const original of segmentOriginals(segment, from)) return original;
+		}
+	};
+
+	/** Searched backwards in spans that double, down to the start. */
+	const previousOriginalDay = (upTo: EpochDay): EpochDay | null => {
+		for (let span = 64, hi = upTo; hi >= start; span *= 2) {
+			const lo = Math.max(hi - span + 1, start);
+			let i = segmentIndex(hi);
+			for (let segment = segments[i]; segment; segment = segments[--i]) {
+				let last: EpochDay | null = null;
+				for (const original of segmentOriginals(segment, lo, hi))
+					last = original;
+				if (last !== null) return last;
+				if (segment.from <= lo) break;
+			}
+			hi = lo - 1;
+		}
+		return null;
+	};
+
+	const counted: EpochDay[] = [];
+	/**
+	 * Counts on to `hi`. A walk with an end runs to it, however long the rule goes without a date.
+	 */
+	const countTo = (hi: EpochDay) => {
+		const from = (counted.at(-1) ?? start - 1) + 1;
+		for (const day of originalDays(from, hi)) counted.push(day);
+	};
+
+	function* originalDays(lo = start, hi = Number.POSITIVE_INFINITY) {
+		for (let i = firstSegment(lo); ; i++) {
+			const segment = segments[i];
+			if (!segment || segment.from > hi) break;
+			yield* segmentOriginals(segment, lo, hi);
+		}
+	}
+
+	function size() {
+		if (knownSize !== null) return knownSize;
+		if (segments.some((s) => s.rule && s.to === Number.POSITIVE_INFINITY))
+			return null;
+		countTo(segments.reduce((last, s) => Math.max(last, s.to), start - 1));
+		return counted.length;
+	}
+	return {
+		start,
+		calendar,
+		segments,
+		exceptions,
+		segmentOriginals,
+		firstSegment,
+		originalSegment,
+		originalDays,
+		nextOriginalDay,
+		previousOriginalDay,
+		size,
+		phaseCounts() {
+			const counts = new Map<EpochDay, number>();
+			for (const segment of segments)
+				if (segment.consumed !== undefined)
+					counts.set(segment.ruleFrom, segment.consumed);
+			return counts;
+		},
+		ordinal(day) {
+			if (!originalSegment(day)) return null;
+			if ((counted.at(-1) ?? Number.NEGATIVE_INFINITY) < day) countTo(day);
+			return boundary(counted, (d) => d < day) + 1;
+		},
+		// size() visits a finite plan only when the count pass could not.
+		// Either path already found its last date, including cancellations.
+		tail() {
+			const length = size();
+			return length === null
+				? null
+				: {
+						size: length,
+						last: knownSize === null ? counted.at(-1) : lastCounted,
+					};
+		},
+		continues(segment, past) {
+			// A data-only change can split a long interval. Count may also
+			// leave later segments empty once the last payment is reached.
+			return (
+				segment.rule !== null &&
+				segments.some(
+					(s) =>
+						s.ruleFrom === segment.ruleFrom && s.to > past && s.to >= s.from,
+				)
+			);
+		},
+	};
+}

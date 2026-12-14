@@ -19,7 +19,7 @@ const seed = (rule: Rule = weekly): PlaygroundState => ({
 	data: { ...initialState.data, amount: 100 },
 	series: { start, rule },
 });
-const step = (op: Op): Step => ({ op, tone: "edit", text: op.type });
+const step = (op: Op): Step => ({ op, text: op.type });
 const edit = (
 	state: PlaygroundState,
 	update: Partial<ScheduleForm>,

@@ -19,16 +19,14 @@ export {
 	type RuleLocale,
 	type RuleParts,
 } from "./describe";
+export { createEngine } from "./engine";
 export {
-	createEngine,
 	type Engine,
 	type EngineOptions,
 	type KeyedReminderSeries,
 	type KeyedSeries,
-	type MergeConflict,
 	type SeriesDiff,
-	type SeriesMerge,
-} from "./engine";
+} from "./api";
 export {
 	type ChangeEdit,
 	mergeChange,
@@ -37,13 +35,8 @@ export {
 } from "./edits";
 export { PayruleError } from "./errors";
 export type { HolidayObserved, HolidayRule } from "./holidays";
-export {
-	type Frequency,
-	type Rule,
-	validateRule,
-	type WeekdayCode,
-	type WeekdaySpec,
-} from "./rule";
+export { type Frequency, type Rule, validateRule } from "./rule";
+export type { WeekdayCode, WeekdaySpec } from "./weekdays";
 export { formatICS, type IcsOccurrence, type IcsOptions } from "./ics";
 export { enLocale } from "./locales/en";
 export { trLocale } from "./locales/tr";
@@ -51,13 +44,15 @@ export { formatRRule, parseRRule } from "./rrule";
 export type { IssueCode, SeriesIssue } from "./validate";
 export {
 	type Change,
-	type CompiledSeries,
 	type Exception,
-	mergePatch,
+	type Series,
+	SERIES_VERSION,
+} from "./records";
+export { mergePatch } from "./patch";
+export {
+	type CompiledSeries,
 	type Occurrence,
 	type Orphan,
 	type Reminder,
 	type ReminderSchedule,
-	type Series,
-	SERIES_VERSION,
 } from "./series";

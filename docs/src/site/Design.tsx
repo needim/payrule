@@ -1,24 +1,8 @@
-// Pictures for the Design and trade-offs page (the look is in styles.css's top comment): the
-// same year stored two ways, and the measured timings as bars. Colours follow src/marks.ts.
 import { CalendarDays, Clock, Package } from "lucide-react";
 import type { ReactNode } from "react";
+import { MONTHS } from "../date-labels";
+import { TIMINGS, writtenTime } from "./timings";
 
-const MONTHS = [
-	"Jan",
-	"Feb",
-	"Mar",
-	"Apr",
-	"May",
-	"Jun",
-	"Jul",
-	"Aug",
-	"Sep",
-	"Oct",
-	"Nov",
-	"Dec",
-];
-
-/** One salary for a year: 1,000 a month, a bonus in February, a raise to 1,100 from April. */
 const AMOUNTS = MONTHS.map((_, i) => (i === 1 ? 1500 : i >= 3 ? 1100 : 1000));
 
 /** An amount in a 13-column cell: 1.5k, 1.1k, 1k. */
@@ -134,34 +118,6 @@ export function RowsVsRule() {
 	);
 }
 
-/** A measured operation: what, how long in microseconds, and the time as written. */
-interface Timing {
-	label: string;
-	us: number;
-}
-
-const TIMINGS: Timing[] = [
-	{ label: "Compile a simple series", us: 0.5 },
-	{ label: "One month of a monthly series started in 1990", us: 1.2 },
-	{ label: "The same month in the year 2500", us: 1.2 },
-	{ label: "next() from a date in 2026", us: 1.1 },
-	{ label: "One payment among 10,000 changes", us: 0.3 },
-	{ label: "One day after 10,000 changes", us: 0.5 },
-	{ label: "Neighbours of 2,000 orphans among 2,000 changes", us: 1_100 },
-	{ label: "A schedule diff after 100 shared years", us: 332.1 },
-	{ label: "Next five from 100 daily schedules", us: 74 },
-	{ label: "Invoices due in March with 90 business days of grace", us: 18.2 },
-	{ label: "One month of a daily series started in 1990", us: 2.9 },
-	{ label: "Compile a series with 432 exceptions and 35 changes", us: 173 },
-	{ label: "One month of that series", us: 1.3 },
-	{ label: "One month of 10,000 compiled series, merged", us: 12_500 },
-	{ label: "The same, compiling all 10,000 in the call", us: 35_800 },
-	{ label: "A whole year of 10,000 series (120,000 occurrences)", us: 103_700 },
-];
-
-const written = (us: number) => (us >= 1000 ? `~${us / 1000} ms` : `~${us} µs`);
-
-/** The timings as bars on a log scale, so microseconds and milliseconds share one axis. */
 export function Timings() {
 	const top = Math.log10(Math.max(...TIMINGS.map((t) => t.us)));
 	return (
@@ -178,7 +134,7 @@ export function Timings() {
 								className={t.us >= 1000 ? "is-many" : undefined}
 							/>
 						</span>
-						<span className="timings-time">{written(t.us)}</span>
+						<span className="timings-time">{writtenTime(t.us)}</span>
 					</li>
 				))}
 			</ol>

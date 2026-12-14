@@ -8,6 +8,7 @@
  *   node scripts/release/check.ts --facts facts.json --version 0.2.0 --notes notes.md
  */
 import { readFileSync } from "node:fs";
+import type { ReleaseFacts } from "./report.ts";
 import { parseVersion, compareVersions } from "./versions.ts";
 
 const arg = (name: string): string => {
@@ -17,24 +18,10 @@ const arg = (name: string): string => {
 	return value;
 };
 
-interface Facts {
-	package: string;
-	previous: { version: string } | null;
-	api: {
-		removed: { name: string }[];
-		changed: { name: string }[];
-	};
-	behaviour: { changed: { series: string }[]; errors: string[] };
-	minimumBump: "initial" | "patch" | "minor" | "major";
-	allowedIdentifiers: string[];
-}
-
-const facts = JSON.parse(readFileSync(arg("facts"), "utf8")) as Facts;
+const facts = JSON.parse(readFileSync(arg("facts"), "utf8")) as ReleaseFacts;
 const version = arg("version").replace(/^v/, "");
 const notes = readFileSync(arg("notes"), "utf8");
 const problems: string[] = [];
-
-// --- The version. -----------------------------------------------------------------------------
 
 const next = parseVersion(version);
 if (!next)
@@ -64,17 +51,14 @@ else if (facts.previous) {
 	}
 }
 
-// --- The build and the corpus. ----------------------------------------------------------------
-
 for (const error of facts.behaviour.errors)
 	problems.push(`The build throws on a corpus series, ${error}`);
 
-// --- The notes. -------------------------------------------------------------------------------
-
 if (!notes.trim()) problems.push("The notes are empty.");
 
+const mentioned = new Set(notes.match(/[\w$]+/g));
 for (const { name } of [...facts.api.removed, ...facts.api.changed])
-	if (!notes.includes(name))
+	if (!mentioned.has(name))
 		problems.push(
 			`\`${name}\` was removed or changed, and the notes don't mention it.`,
 		);
@@ -98,13 +82,22 @@ if (facts.behaviour.changed.length > 0) {
 // Code spans that look like names (`between`, `series.next()`, `PaymentPolicy`) must be names
 // one of the two builds declares.
 const allowed = new Set(facts.allowedIdentifiers);
+const literals = new Set(facts.allowedLiterals);
 const NAME = /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*(?:\(\))?$/;
 for (const [, span = ""] of notes.matchAll(/`([^`\n]+)`/g)) {
-	if (!NAME.test(span)) continue;
+	if (!NAME.test(span) || literals.has(span)) continue;
 	const unknown = span
 		.replace(/\(\)$/, "")
 		.split(".")
-		.filter((part) => !allowed.has(part));
+		.filter((part, index, parts) => {
+			if (allowed.has(part)) return false;
+			// A receiver may be written as an instance (engine.between) or a type (Engine.between).
+			return (
+				index !== 0 ||
+				parts.length === 1 ||
+				!allowed.has(part.charAt(0).toUpperCase() + part.slice(1))
+			);
+		});
 	if (unknown.length > 0)
 		problems.push(
 			`\`${span}\` names ${unknown.join(", ")}, which neither build declares.`,

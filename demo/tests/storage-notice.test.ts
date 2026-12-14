@@ -1,12 +1,16 @@
+import { SERIES_VERSION } from "payrule";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, test, vi } from "vite-plus/test";
 import { App } from "../src/App.tsx";
-import { cancelOccurrence, createEntry, makeEngine } from "../src/model.ts";
+import { createEntry, makeEngine } from "../src/model.ts";
+import { cancelOccurrence } from "../src/occurrences.ts";
 import { initialState, ledgerOf, readLedger } from "../src/store.ts";
 
 const today = "2026-12-11";
-const newer = JSON.stringify({ entries: [{ series: { version: 2 } }] });
+const newer = JSON.stringify({
+	entries: [{ series: { version: SERIES_VERSION + 1 } }],
+});
 
 test("Everyone shows a loadable copy of this tab including unsaved settings", () => {
 	const ledger = {
@@ -28,7 +32,11 @@ test("Everyone shows a loadable copy of this tab including unsaved settings", ()
 		const html = renderToStaticMarkup(
 			createElement(App, { today, fixed: state }),
 		);
-		expect(html).toContain(text.replaceAll('"', "&quot;"));
+		expect(html).toContain("Herkes (0)");
+		const rendered = html.match(/<pre\b[^>]*>(.*?)<\/pre>/s)?.[1];
+		expect(JSON.parse(rendered?.replaceAll("&quot;", '"') ?? "null")).toEqual(
+			ledger,
+		);
 	} finally {
 		vi.unstubAllGlobals();
 	}
@@ -51,7 +59,7 @@ test("Data still offers the entry after cancelling all payments and reloading", 
 			createElement(App, { today, fixed: initialState(stored, today, "en") }),
 		);
 		expect(html).toContain("Entries with no payments");
-		const actions = html.match(/<button[^>]*mw-action[^>]*>.*?<\/button>/g);
+		const actions = html.match(/<button\b[^>]*>.*?<\/button>/gs);
 		expect(actions).toContainEqual(expect.stringContaining("Laptop · Can"));
 	} finally {
 		vi.unstubAllGlobals();

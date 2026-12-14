@@ -1,8 +1,19 @@
-import type { DateAdapter } from "./adapters";
-import { type BusinessCalendar, validatePolicy } from "./business";
-import { type EpochDay, isValidCivil, toEpochDay } from "./calendar";
+import { type DateAdapter, readDay } from "./adapters";
+import {
+	type BusinessCalendar,
+	type PaymentPolicy,
+	validatePolicy,
+} from "./business";
+import type { EpochDay } from "./calendar";
 import { type Rule, validateRule } from "./rule";
-import { type Series, versionIssue } from "./series";
+import {
+	type Series,
+	versionIssue,
+	isRecord,
+	storedRows,
+	CHANGE_FIELDS,
+	EXCEPTION_FIELDS,
+} from "./records";
 
 const SERIES_FIELDS = [
 	"version",
@@ -14,15 +25,14 @@ const SERIES_FIELDS = [
 	"changes",
 	"exceptions",
 ];
-const CHANGE_FIELDS = ["from", "rule", "start", "shift", "payment", "patch"];
-const EXCEPTION_FIELDS = ["date", "cancelled", "moveTo", "dueDate", "patch"];
+const CHANGE_KEYS = ["from", ...CHANGE_FIELDS];
+const EXCEPTION_KEYS = ["date", "cancelled", ...EXCEPTION_FIELDS];
 const POLICY_FIELDS = ["grace", "graceUnit", "roll"];
 
 /** How many single-letter edits apart two names are, case aside. */
 function distance(a: string, b: string): number {
 	const x = a.toLowerCase();
 	const y = b.toLowerCase();
-	// One row of the edit-distance table at a time.
 	let row = Array.from({ length: y.length + 1 }, (_, k) => k);
 	for (let i = 1; i <= x.length; i++) {
 		const next = [i];
@@ -76,36 +86,6 @@ export interface SeriesIssue {
 	message: string;
 }
 
-/** The message `compile` throws for an issue (several about one rule or policy are joined). */
-export function issueTexts(issues: readonly SeriesIssue[]): string[] {
-	const texts: string[] = [];
-	issues.forEach((issue, k) => {
-		const { path, code, message } = issue;
-		const before = issues[k - 1];
-		if (code === "rule" || code === "payment") {
-			// compile reports everything wrong with one rule, or one policy, in one message.
-			if (before?.path === path && before.code === code)
-				texts[texts.length - 1] += `; ${message}`;
-			else texts.push(`Invalid ${path}: ${message}`);
-		} else if (code === "unknown-calendar")
-			texts.push(message.replace(/^u/, "U"));
-		else if (code === "compile") texts.push(message);
-		else if (code === "before-start" || code === "integer")
-			texts.push(`${path} ${message}`);
-		else if (code === "unknown-field") {
-			// The record the field is on: the path without the field's name, which the message
-			// quotes (a name may have dots of its own).
-			const [, quoted] = /^unknown field ("(?:[^"\\]|\\.)*")/.exec(
-				message,
-			) as RegExpExecArray;
-			const name = JSON.parse(quoted as string) as string;
-			const owner = path.slice(0, path.length - name.length).replace(/\.$/, "");
-			texts.push(`Invalid ${owner || "series"}: ${message}`);
-		} else texts.push(`Invalid ${path || "series"}: ${message}`);
-	});
-	return texts;
-}
-
 /**
  * Every problem of a series, instead of only the first one `compile` throws on. `compile` is
  * tried last, for what only a full compile can find. It is stricter than `compile` in one
@@ -113,19 +93,40 @@ export function issueTexts(issues: readonly SeriesIssue[]): string[] {
  * misspelling, while `compile` leaves such fields alone (an app's own columns on a record
  * pass through it).
  */
-export function seriesIssues<D, P>(
+export function inspectSeries<D, P>(
 	series: Series<D, P>,
 	adapter: DateAdapter<D>,
 	calendars: ReadonlyMap<string, BusinessCalendar>,
 	compile: () => unknown,
-): SeriesIssue[] {
+): { issues: SeriesIssue[]; messages: string[] } {
 	const issues: SeriesIssue[] = [];
-	const add = (path: string, code: IssueCode, message: string) => {
+	const messages: string[] = [];
+	// The structured path includes the unknown field, but the human-readable
+	// message names its parent. A field name can contain dots or quotes.
+	const add = (
+		path: string,
+		code: IssueCode,
+		message: string,
+		owner = path,
+	) => {
+		const before = issues.at(-1);
 		issues.push({ path, code, message });
+		if (
+			(code === "rule" || code === "payment") &&
+			before?.path === path &&
+			before.code === code
+		)
+			messages[messages.length - 1] += `; ${message}`;
+		else if (code === "unknown-calendar")
+			messages.push(message.replace(/^u/, "U"));
+		else if (code === "compile") messages.push(message);
+		else if (code === "before-start" || code === "integer")
+			messages.push(`${path} ${message}`);
+		else messages.push(`Invalid ${owner || "series"}: ${message}`);
 	};
-	if (series === null || typeof series !== "object" || Array.isArray(series)) {
+	if (!isRecord(series)) {
 		add("", "shape", "must be an object");
-		return issues;
+		return { issues, messages };
 	}
 	const calendar = series.calendar ?? "default";
 	if (!calendars.has(calendar))
@@ -136,51 +137,28 @@ export function seriesIssues<D, P>(
 		);
 
 	const date = (value: D, field: string): EpochDay | null => {
-		try {
-			const parts = adapter.toParts(value);
-			const { year, month, day } = parts ?? { year: 0, month: 0, day: 0 };
-			if (isValidCivil(year, month, day)) return toEpochDay(year, month, day);
-			add(field, "date", String(JSON.stringify(parts)));
-		} catch (error) {
-			add(
-				field,
-				"date",
-				error instanceof Error ? error.message : String(error),
-			);
-		}
+		const day = readDay(adapter, value);
+		if (typeof day === "number") return day;
+		add(field, "date", day);
 		return null;
 	};
 	const optional = (value: D | null | undefined, field: string) =>
 		value == null ? null : date(value, field);
 	const rule = (value: Rule<D> | null | undefined, field: string) => {
 		if (value == null) return;
-		for (const found of validateRule(value as Rule<unknown>))
-			add(field, "rule", found);
+		for (const found of validateRule(value)) add(field, "rule", found);
 		optional(value.until, `${field}.until`);
 	};
-	const policy = (value: unknown, field: string) => {
+	const policy = (value: PaymentPolicy | null | undefined, field: string) => {
 		if (value == null) return;
-		for (const found of validatePolicy(value as never))
-			add(field, "payment", found);
+		for (const found of validatePolicy(value)) add(field, "payment", found);
 	};
 	const patch = (value: unknown, field: string) => {
-		if (value != null && (typeof value !== "object" || Array.isArray(value)))
+		if (value != null && !isRecord(value))
 			add(field, "shape", "must be an object");
 	};
-	/** The items of a list that are records, with their place in it. */
-	const records = <T>(value: unknown, field: string): [T, string][] => {
-		if (value == null) return [];
-		if (!Array.isArray(value)) {
-			add(field, "shape", "must be an array");
-			return [];
-		}
-		return (value as unknown[]).flatMap((item, k): [T, string][] => {
-			if (item !== null && typeof item === "object")
-				return [[item as T, `${field}[${k}]`]];
-			add(`${field}[${k}]`, "shape", "must be an object");
-			return [];
-		});
-	};
+	const invalid = (path: string, message: string) =>
+		add(path, "shape", message);
 
 	/** Fields nothing reads: a misspelt one (`canceled`) would be ignored without a word. */
 	const known = (record: object, fields: readonly string[], field: string) => {
@@ -191,12 +169,12 @@ export function seriesIssues<D, P>(
 				field ? `${field}.${key}` : key,
 				"unknown-field",
 				`unknown field ${JSON.stringify(key)}${meant ? ` (did you mean ${meant}?)` : ""}`,
+				field,
 			);
 		}
 	};
 	const policyFields = (value: unknown, field: string) => {
-		if (value !== null && typeof value === "object" && !Array.isArray(value))
-			known(value, POLICY_FIELDS, field);
+		if (isRecord(value)) known(value, POLICY_FIELDS, field);
 	};
 
 	known(series, SERIES_FIELDS, "");
@@ -208,9 +186,12 @@ export function seriesIssues<D, P>(
 	rule(series.rule, "rule");
 	policy(series.payment, "payment");
 
-	type AnyChange = NonNullable<Series<D, P>["changes"]>[number];
-	for (const [change, field] of records<AnyChange>(series.changes, "changes")) {
-		known(change, CHANGE_FIELDS, field);
+	for (const [change, field] of storedRows(
+		series.changes,
+		"changes",
+		invalid,
+	)) {
+		known(change, CHANGE_KEYS, field);
 		policyFields(change.payment, `${field}.payment`);
 		const from = date(change.from, `${field}.from`);
 		if (from !== null && start !== null && from < start)
@@ -223,12 +204,12 @@ export function seriesIssues<D, P>(
 		patch(change.patch, `${field}.patch`);
 	}
 
-	type AnyException = NonNullable<Series<D, P>["exceptions"]>[number];
-	for (const [exception, field] of records<AnyException>(
+	for (const [exception, field] of storedRows(
 		series.exceptions,
 		"exceptions",
+		invalid,
 	)) {
-		known(exception, EXCEPTION_FIELDS, field);
+		known(exception, EXCEPTION_KEYS, field);
 		patch(exception.patch, `${field}.patch`);
 		if (exception.cancelled != null && typeof exception.cancelled !== "boolean")
 			add(`${field}.cancelled`, "boolean", "must be true or false");
@@ -245,5 +226,5 @@ export function seriesIssues<D, P>(
 			add("", "compile", (error as Error).message);
 		}
 	}
-	return issues;
+	return { issues, messages };
 }

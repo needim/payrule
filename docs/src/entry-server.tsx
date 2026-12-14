@@ -4,7 +4,8 @@ import { prerender } from "react-dom/static";
 import { apiPage, pages, PLAYGROUND_PATH, routes } from "./site/pages";
 import { Root } from "./site/Root";
 
-export { routes };
+export { pages, PLAYGROUND_PATH, routes };
+export { API_PATH } from "./site/pages";
 
 export interface Rendered {
 	/** Empty for the playground, which renders in the browser. */

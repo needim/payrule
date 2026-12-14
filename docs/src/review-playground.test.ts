@@ -3,7 +3,6 @@ import { assert, describe, expect, it } from "vite-plus/test";
 import { createEngine } from "../../src";
 import { exportCode, exportICS, exportTest, exportInput } from "./export";
 import {
-	dayDiff,
 	deleteFollowing,
 	type PlaygroundState,
 	removeEntry,
@@ -127,9 +126,12 @@ describe("playground exports", () => {
 });
 
 describe("playground ledger", () => {
-	it.each(["2027-02-05", "2027-02-06"])(
+	it.each([
+		["2027-02-05", 400],
+		["2027-02-06", 401],
+	] as const)(
 		"shows the engine's payment when shifted from January 2026 to %s",
-		(target) => {
+		(target, days) => {
 			const single = {
 				...entry,
 				series: { start, rule: { freq: "monthly" as const, count: 1 } },
@@ -140,7 +142,7 @@ describe("playground ledger", () => {
 					type: "editFollowing",
 					date: start,
 					patch: {},
-					days: dayDiff(start, target),
+					days,
 					moveTo: target,
 				},
 				engine,
@@ -316,7 +318,6 @@ it("gives separate creations different event UIDs and keeps the UID through a sh
 	const seed: Step = {
 		op: { type: "create" },
 		text: "Created",
-		tone: "create",
 	};
 	const rent = newStory([seed]);
 	const salary = newStory([seed]);

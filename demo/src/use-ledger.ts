@@ -1,0 +1,113 @@
+import {
+	useCallback,
+	useReducer,
+	useRef,
+	useMemo,
+	useState,
+	useEffect,
+} from "react";
+import { toast } from "@ui-sdk/react/toast";
+import { formatters } from "./i18n.ts";
+import type { Entry } from "./model.ts";
+import {
+	type Action,
+	ledgerChanged,
+	ledgerOf,
+	load,
+	reduce,
+	save,
+	saveInTurn,
+	type SaveIssue,
+	type State,
+} from "./store.ts";
+
+export function useLedger(today: string, fixed?: State) {
+	const [state, update] = useReducer(
+		reduce,
+		today,
+		(day) => fixed ?? load(day),
+	);
+	const source = useRef(state.source ?? null);
+	const message = useRef<string | undefined>(undefined);
+	const [issue, setIssue] = useState<SaveIssue | null>(null);
+	const [outdated, setOutdated] = useState(false);
+	const [attempt, attemptSave] = useReducer((n: number) => n + 1, 0);
+	const dispatch = useCallback((action: Action, text?: string) => {
+		message.current = text;
+		update(action);
+	}, []);
+	const f = useMemo(
+		() => formatters(state.lang, state.unreadable),
+		[state.lang, state.unreadable],
+	);
+	useEffect(() => {
+		if (state.calendarConflict === "undo") toast(f.t.calendarRestored);
+	}, [state.calendarConflict, f.t.calendarRestored]);
+
+	const temporary = Boolean(fixed || state.unreadable);
+	useEffect(() => {
+		if (temporary) return;
+		const check = () => setOutdated(ledgerChanged(source.current));
+		window.addEventListener("storage", check);
+		window.addEventListener("focus", check);
+		document.addEventListener("visibilitychange", check);
+		check();
+		return () => {
+			window.removeEventListener("storage", check);
+			window.removeEventListener("focus", check);
+			document.removeEventListener("visibilitychange", check);
+		};
+	}, [temporary]);
+	useEffect(() => {
+		let active = true;
+		const finish = (problem: SaveIssue | null) => {
+			if (!active) return;
+			setIssue(problem);
+			const text = message.current;
+			message.current = undefined;
+			if (!text) return;
+			toast(problem ? f.t.notSaved : text, {
+				id: "edit",
+				action: {
+					label: f.t.undo,
+					onAction: () => dispatch({ type: "undo" }),
+				},
+			});
+		};
+		if (temporary) finish(null);
+		else
+			saveInTurn(
+				() => {
+					if (!active) return;
+					const result = save(state, source.current);
+					if (result.status === "saved") {
+						source.current = result.source;
+						setOutdated(false);
+					}
+					finish(
+						result.status === "stale" || result.status === "failed"
+							? result.status
+							: null,
+					);
+				},
+				() => finish("failed"),
+			);
+		return () => {
+			active = false;
+		};
+	}, [state, temporary, attempt, f, dispatch]);
+	const apply = useCallback(
+		(entry: Entry, text: string) => {
+			dispatch({ type: "put", entry }, text);
+		},
+		[dispatch],
+	);
+
+	const canReload =
+		outdated && !issue && JSON.stringify(ledgerOf(state)) === source.current;
+	const retry = () => {
+		toast.dismiss("edit");
+		attemptSave();
+	};
+	return { state, dispatch, apply, issue, outdated, canReload, retry, f };
+}

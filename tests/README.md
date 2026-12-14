@@ -1,6 +1,6 @@
 # Testing PayRule
 
-Run `pnpm test:all` from the workspace root with the project's Node and Bun versions and Java 17 on the path. It runs library coverage, both app suites, Tear, exhaustive monthly merges, targeted mutations, saved JSON histories, the formal model, the Gregorian cycle and a sample of generated mutations. The nightly workflow runs a larger workload. Use `pnpm test` for library tests and `pnpm test:regressions` for saved cases across all three packages.
+Run `pnpm test:all` from the workspace root with the project's Node and Bun versions and Java 17 on the path. It runs library coverage, both app suites, Tear, exhaustive sequential edits, targeted mutations, saved JSON histories, the formal model, the Gregorian cycle and a sample of generated mutations. The nightly workflow runs a larger workload. Use `pnpm test` for library tests and `pnpm test:regressions` for saved cases across all three packages.
 
 Run `pnpm docs:build` followed by `pnpm test:browser` to test the built Playground and Mini Wageso in a locally installed Chrome. The Docs workflow runs these checks before deployment. Each test uses a temporary browser profile. The tests exercise story navigation, undo and reloads, date and amount inputs, schedule previews, postponements and changes from a second tab.
 
@@ -16,35 +16,28 @@ Run `pnpm docs:build` followed by `pnpm test:browser` to test the built Playgrou
 
 `pnpm test:formal` runs [TLC 1.7.4](https://github.com/tlaplus/tlaplus/releases/tag/v1.7.4) from a temporary directory. On first use it downloads the jar into `node_modules/.cache/payrule` and verifies its SHA-256. Set `TLA2TOOLS_JAR` to an existing copy for offline runs. The checksum is checked on every run.
 
-`formal/Payments.tla` explores a three-installment loan. Two devices propose new days from the 5th, 15th and 25th in February or March, with either preference and zero or two days of grace. Each case runs with and without a schedule already stored at the selected boundary. Seven invariants check unique originals, active count, unchanged earlier payments, the winning schedule, removal of the old boundary, compaction and deferral. `scripts/formal.ts` compares the actual TLC state dump with the public API across 432 scenarios and five phases. It fails on an incomplete dump. These guarantees are limited to the modeled inputs and transitions.
+`formal/Payments.tla` explores a three-installment loan. A schedule edit moves payments from February or March onward. The original and replacement payment days each range over the 5th, 15th and 25th, with zero or two days of grace. Each case runs with and without a schedule already stored at the selected boundary. Seven invariants check unique originals, active count, unchanged earlier payments, the new schedule, removal of the old boundary, compaction and deferral. `scripts/formal.ts` compares the TLC state dump with the public API across 72 scenarios and four phases (initial, rescheduled, compacted and deferred). It fails on an incomplete dump. These guarantees are limited to the modeled inputs and transitions.
 
-`pnpm test:exhaustive` tries every valid selected day and every pair of replacement days, with both conflict preferences, in one 28-, 29-, 30- and 31-day month. The loan has twelve monthly installments starting in January with short months clamped backward. The test checks the exact originals, conflict count, issues and orphans. The 206,264 cases exhaust this domain. Other rules, calendars and sequences use generated or named tests.
+## Sequential edits
 
-The same command runs `tests/merge-reference.exhaustive.ts`. Its expected ledger in `tests/merge-reference.ts` uses civil dates and the agreed installment prices, without importing PayRule. It compares both sequential edit orders (29,360 runs) and, after a JSON round trip, both device orders and conflict preferences (96,500 merges). It checks each original, payment date, due date, amount, receipt, note and cancellation, including the exact conflict paths and any orphaned edits. The two orders can put a payment in different months, so each order has its own expected dates.
-
-The 49,984 phase merges vary the rule boundary separately from the first installment, including pushes, pauses, empty rules, explicit anchors, prices and an unrelated conflict over a paid date. Another 10,400 merges check a price edited on a former boundary while the other device moves the pause or empty rule. A further 1,820 merges move both neighbours of a three-payment phase and check the resulting seven payments at three different prices. The 8,736 cancellation and deferral merges vary the end, the replacement date and the fields copied to it. These targeted cases use days 1–28.
-
-Another 5,880 merges split one counted loan at two different installments. The reference assigns each price to its share of the debt, then lays out weekly or monthly dates. Both the series rule and a schedule stored at the start must give the same ledger. `tests/merge-deferral-conflicts.test.ts` checks both representations when a deferral meets an earlier end, a cancellation or a receipt left by an old schedule.
-
-The remaining 19,680 merges combine a new payment day with a different end or an independent phase. They include a count that restarts in February with the same number of payments as in January. They cover January starts on the 1st, 15th, 28th, 30th and 31st in 2024 and 2026. The reference applies the agreed number of installments, two prices, the first receipt, a shift and two days of grace. It calculates every date from its own month, so a February clamp cannot change March. `tests/merge-ends.test.ts` also compares paid and outstanding totals after compaction and reload. It checks multiple phases, old receipts and fixed deadlines that require review.
+`pnpm test:exhaustive` runs `tests/edits.exhaustive.ts` against an independent ledger in `tests/edit-reference.ts`. It checks both edit orders after a JSON round trip. The 24,992 schedule edits vary the rule boundary, payment days, prices, pauses and anchors. Another 4,368 cases combine rescheduling with cancellation or deferral. Each case checks the original date, payment date, due date, amount, receipt, note and cancellation.
 
 For the apps, `docs/src/replay-intent.test.ts` removes earlier story steps and reopens the shared link. Later form edits retain the controls they changed or made visible. A reused replacement date cannot take another debt's receipt or cancellation. `demo/tests/occurrence-actions.test.ts` tracks each debt through undo and reload. A bulk raise preserves a deferred debt's agreed price unless the user explicitly reprices the replacement itself. A restored original receives the raise in either edit order.
 
 ## Stateful models
 
-`pnpm test:tear` runs 500 sequences per model. Each step checks the resulting state. Use `pnpm test:tear --seeds 1..5` for a repeatable longer run or `pnpm exec tear test tests/sync.tear.ts --seed 42 --runs 500` for one model.
+`pnpm test:tear` runs 500 sequences per model. Each step checks the resulting state. Use `pnpm test:tear --seeds 1..5` for a repeatable longer run or `pnpm exec tear test tests/edits.tear.ts --seed 42 --runs 500` for one model.
 
 | Model                         | What it checks                                                                                                        |
 | ----------------------------- | --------------------------------------------------------------------------------------------------------------------- |
 | `tests/edits.tear.ts`         | Changes to real originals, past payments, counts, pauses, anchors, exception adoption, ordered queries and navigation |
-| `tests/sync.tear.ts`          | Offline schedule, count and end edits, both merge orders and preferences, then further edits to the merged payments   |
 | `tests/exceptions.tear.ts`    | Leap-day edits, cancellations, moves, payment flags, overrides, deferrals, orphan collisions and compaction           |
 | `demo/tests/wageso.tear.ts`   | Monthly income and expenses after a raise, an earlier first business day, individual edits, undo and reload           |
 | `docs/src/playground.tear.ts` | A shift followed by a new rule or grace period, paid and amount edits, shared links, replay, undo, redo and branching |
 
 ## Nightly histories and failures
 
-`.github/workflows/nightly.yml` runs at 01:17 UTC or by manual dispatch. The four shards each run five models, 2,000 histories per model and 100 actions per history. A complete run verifies four million actions, including reads, undo, replay and sync. Seeds derive from the run number and shard. The runner rejects missing steps and masked failures.
+`.github/workflows/nightly.yml` runs at 01:17 UTC or by manual dispatch. The four shards each run four models, 2,000 histories per model and 100 actions per history. A complete run verifies 3.2 million actions, including reads, edits, undo and replay. Seeds derive from the run number and shard. The runner rejects missing steps and masked failures.
 
 1. Run `pnpm test:fuzz` for 25 histories per model or `pnpm test:fuzz --runs 2000 --steps 100 --seed 12004` for one full shard.
 2. On failure, download the shard artifact or open `.tear-failures/` locally. It contains the raw Tear report and a minimized `*.case.json` file per reported failure. To recover cases from an existing report use `pnpm test:fuzz --extract report.json --seed 12004`. Use the original seed for the filename.
@@ -53,12 +46,12 @@ For the apps, `docs/src/replay-intent.test.ts` removes earlier story steps and r
 
 ## Mutation checks
 
-`pnpm test:mutation` runs each model against clean sources, then reintroduces seven known faults in a temporary copy, including a schedule that ignores an edited loan end. Each fault must trigger its designated assertion or named runtime guard. A surviving fault, an unrelated failure or an outdated source match fails the check.
+`pnpm test:mutation` runs each model against clean sources, then reintroduces five known faults in a temporary copy, including a schedule that keeps an obsolete anchor. Each fault must trigger its designated assertion. A surviving fault, an unrelated failure or an outdated source match fails the check.
 
 `pnpm test:mutation:sweep` walks TypeScript syntax trees under `src/` and tries 16 mutations spread across modules. It changes comparisons, logical operators, booleans, negations and arithmetic with numeric literals. Loop controls are excluded. Use `--list` to count candidates, `--file src/invariants.ts --all` for one module or `--all` for the full set. Nightly runs advance by 128 candidates at a time.
 
-Each candidate runs in isolation against a baseline of library tests with fixed fast-check seeds. In the temporary copies of both the baseline and each mutant, the sweep checks that each iteration of an array binary search narrows its interval. This catches a broken index update in the calling test before the worker times out. Candidate locations refer to the original source.
+Each candidate runs in isolation against a baseline of library tests with fixed fast-check seeds. In temporary copies of both the baseline and each mutant, the sweep checks that each array binary search narrows its interval and that `countBefore` has a finite plan or a finite cutoff. A broken search or an attempt to count an endless schedule fails the calling test before the worker times out. Candidate locations refer to the original source.
 
-The sweep excludes its own tests, build and release subprocess tests and longer property suites. If two workers stop early and Vitest reports unfinished files without a failed test, the sweep retries that candidate once without `--bail`. A second inconclusive report or an infrastructure error stops the sweep.
+The sweep excludes its own tests, build and release subprocess tests and longer property suites. If two workers stop early and Vitest reports unfinished files without a failed test, the sweep retries that candidate once with one worker. Both attempts stop at the first failure so a later test cannot hang on a schedule that lost its end. A second inconclusive report or an infrastructure error stops the sweep.
 
 Read `coverage/mutations.json` for the exact changes, failing tests, survivors and timeouts. Review survivors for equivalent behavior or missing assertions. Use `--strict` to fail on any survivor or timeout.

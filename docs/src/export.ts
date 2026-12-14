@@ -1,3 +1,4 @@
+import { addDays, yearAheadEnd } from "../../shared/dates";
 import { type CalendarSpec, type Engine, formatICS } from "../../src";
 import {
 	type PlaygroundSeries,
@@ -45,12 +46,6 @@ function literal(value: unknown, indent: string): string {
 	}
 	return JSON.stringify(value);
 }
-
-const addDays = (iso: string, days: number) => {
-	const date = new Date(`${iso}T00:00:00Z`);
-	date.setUTCDate(date.getUTCDate() + days);
-	return date.toISOString().slice(0, 10);
-};
 
 /**
  * The calendar as written in the export: every listed holiday, since a date can depend on a
@@ -180,9 +175,6 @@ export function exportICS(
 	today: string,
 	created: Op | undefined,
 ): string {
-	const end = new Date(`${today}T00:00:00Z`);
-	end.setUTCFullYear(end.getUTCFullYear() + 1);
-	end.setUTCDate(end.getUTCDate() - 1);
 	// “Cancel it and all following” hides originals. Resume only that cutoff to recover
 	// their event IDs, keeping the rule's own end, exceptions and due-date window.
 	const { until } = state.series;
@@ -194,7 +186,7 @@ export function exportICS(
 			},
 		],
 		today,
-		end.toISOString().slice(0, 10),
+		yearAheadEnd(today),
 		{ by: "dueDate", includeCancelled: true },
 	);
 	return formatICS(

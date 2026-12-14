@@ -3,21 +3,16 @@
 import { choice, expect, g, generated, type Choice } from "@anomaly/tear/mbt";
 import { model, type Model } from "../../tests/model";
 import { addDays, monthlyDate } from "../../tests/monthly";
-import { referenceDueDate } from "../../tests/corpus-reference";
+import { referenceDueDate } from "../../tests/reference-engine";
+import { draftOf, updateEntry } from "../src/entry-form.ts";
+import { monthRows, totals } from "../src/ledger.ts";
+import { createEntry, makeEngine, type Entry } from "../src/model.ts";
 import {
 	cancelOccurrence,
-	changeAmount,
-	createEntry,
-	draftOf,
-	makeEngine,
-	markPaid,
-	monthRows,
 	moveOccurrence,
 	restoreOccurrence,
-	totals,
-	updateEntry,
-	type Entry,
-} from "../src/model";
+} from "../src/occurrences.ts";
+import { changeAmount, markPaid } from "../src/prices.ts";
 import { initialState, reduce, type State } from "../src/store";
 
 const engine = makeEngine(false);

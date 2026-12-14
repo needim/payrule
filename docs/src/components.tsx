@@ -1,3 +1,10 @@
+import {
+	formatDate,
+	weekdayLabel,
+	MONTHS,
+	WEEKDAYS,
+	WEEKDAY_OPTIONS,
+} from "./date-labels";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { jsonKeyMarks, type Mark } from "./marks";
 import { scheduleDateIssue } from "./model";
@@ -8,14 +15,13 @@ import {
 	dayUnit,
 	describe,
 	fromForm,
-	MONTHS,
 	POSITIONS,
 	ROLLS,
 	type ScheduleForm,
+	visibleFields,
 	type ScheduleValue,
 	TARGETS,
 	toForm,
-	WEEKDAYS,
 } from "./schedule";
 import { diffLines } from "./support";
 import type { DateComparison } from "./story";
@@ -30,12 +36,8 @@ import {
 	Segmented,
 } from "./ui";
 
-/** "Mon 26 Jan 2026": the weekday matters when a date has moved off a weekend. */
-const shortDate = (iso: string) => {
-	const [y, m, d] = iso.split("-").map(Number) as [number, number, number];
-	const weekday = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
-	return `${["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][weekday]} ${String(d).padStart(2, "0")} ${MONTHS[m - 1]?.slice(0, 3)} ${y}`;
-};
+const shortDate = (iso: string) =>
+	`${weekdayLabel(iso)?.short} ${formatDate(iso)}`;
 
 const FREQS: Option<ScheduleForm["freq"]>[] = [
 	{ value: "none", label: "Once" },
@@ -64,10 +66,6 @@ const UNIT: Record<string, string> = {
 	yearly: "years",
 };
 
-const WEEKDAY_OPTIONS = WEEKDAYS.map((w) => ({
-	value: w.code,
-	label: w.short,
-}));
 const MONTH_OPTIONS = MONTHS.map((m, i) => ({
 	value: String(i + 1),
 	label: m,
@@ -157,14 +155,15 @@ export function ScheduleEditor({
 	const set = <K extends keyof ScheduleForm>(key: K, value: ScheduleForm[K]) =>
 		setForm((f) => ({ ...f, [key]: value }));
 
+	const fields = visibleFields(form);
 	const result = fromForm(form);
 	const saved = fromForm(initial);
 	const issues = result.rule ? validateRule(result.rule) : [];
 	const dateIssue = scheduleDateIssue(result.start, result.rule, minStart);
 	if (dateIssue) issues.push(dateIssue);
-	if (form.freq === "weekly" && form.weekdays.length === 0)
+	if (fields.includes("weekdays") && form.weekdays.length === 0)
 		issues.push("Pick at least one weekday.");
-	if (form.freq === "yearly" && form.months.length === 0)
+	if (fields.includes("months") && form.months.length === 0)
 		issues.push("Pick at least one month.");
 	const invalid = !intervalValid || !countValid || !graceValid;
 	const dirty = invalid || JSON.stringify(result) !== JSON.stringify(saved);
@@ -206,9 +205,9 @@ export function ScheduleEditor({
 				</FieldRow>
 
 				{/* A one-off entry's date belongs with "Repeats: Once", not in a group of its own. */}
-				{form.freq === "none" && startRow}
+				{!fields.includes("interval") && startRow}
 
-				{form.freq !== "none" && (
+				{fields.includes("interval") && (
 					<FieldRow label="Every">
 						<NumberField
 							label="Interval"
@@ -224,7 +223,7 @@ export function ScheduleEditor({
 					</FieldRow>
 				)}
 
-				{form.freq === "weekly" && (
+				{fields.includes("weekdays") && (
 					<FieldRow label="On">
 						<Chips
 							label="Weekdays"
@@ -236,7 +235,7 @@ export function ScheduleEditor({
 				)}
 
 				{/* Only an interval or a position counts weeks; with neither, the start day changes nothing. */}
-				{form.freq === "weekly" &&
+				{fields.includes("weekStart") &&
 					(form.interval > 1 || form.weekStart !== "MO") && (
 						<FieldRow label="Weeks start">
 							<Choice
@@ -251,7 +250,7 @@ export function ScheduleEditor({
 						</FieldRow>
 					)}
 
-				{form.freq === "yearly" && (
+				{fields.includes("months") && (
 					<FieldRow label="In">
 						<Chips
 							label="Months"
@@ -268,7 +267,7 @@ export function ScheduleEditor({
 					</FieldRow>
 				)}
 
-				{(form.freq === "monthly" || form.freq === "yearly") && (
+				{fields.includes("dayMode") && (
 					<FieldRow label="On">
 						<div className="stack">
 							<Segmented
@@ -277,7 +276,7 @@ export function ScheduleEditor({
 								options={DAY_MODES}
 								onChange={(v) => set("dayMode", v)}
 							/>
-							{form.dayMode === "monthDay" ? (
+							{fields.includes("monthDay") ? (
 								<div className="fill-row">
 									<Choice
 										label="Day of the month"
@@ -318,7 +317,7 @@ export function ScheduleEditor({
 				)}
 			</div>
 
-			{form.freq !== "none" && (
+			{fields.includes("interval") && (
 				<div className="group">
 					{startRow}
 					<FieldRow label="Ends">
@@ -388,7 +387,7 @@ export function ScheduleEditor({
 				{!invalid && (
 					<p className="summary">
 						{comparison && <span className="muted">Base schedule · </span>}
-						{describe(result.start, result.rule, result.payment)}
+						{describe(result.start, result.rule, result.payment).detail}
 					</p>
 				)}
 				{comparison && (

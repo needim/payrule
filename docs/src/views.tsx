@@ -1,3 +1,4 @@
+import { addDays, dayDiff, utc } from "../../shared/dates";
 import {
 	HoverCard,
 	HoverCardContent,
@@ -6,13 +7,8 @@ import {
 import { Fragment, type ReactElement, useMemo, useState } from "react";
 import type { Engine, Occurrence, Reminder } from "../../src";
 import type { Derivation } from "./explain";
-import {
-	dayDiff,
-	initialState,
-	type Patch,
-	type PlaygroundState,
-} from "./model";
-import { formatDate, MONTHS, WEEKDAYS } from "./schedule";
+import { initialState, type Patch, type PlaygroundState } from "./model";
+import { formatDate, MONTHS, WEEKDAYS, isoWeekday } from "./date-labels";
 import { type Op, replay, type Step } from "./story";
 import { Button, Modal } from "./ui";
 import {
@@ -33,7 +29,6 @@ const HOLIDAY_NAMES = new RegExp(
 		.join("|")})`,
 );
 
-/** Text with each holiday name in it set in the holiday mark (pink). */
 export function WithHolidays({ text }: { text: string }) {
 	const parts = text.split(HOLIDAY_NAMES);
 	if (parts.length === 1) return <>{text}</>;
@@ -53,14 +48,14 @@ export function WithHolidays({ text }: { text: string }) {
 }
 
 const pad = (n: number) => String(n).padStart(2, "0");
-const iso = (y: number, m: number, d: number) => `${y}-${pad(m)}-${pad(d)}`;
-const daysIn = (y: number, m: number) =>
-	new Date(Date.UTC(y, m, 0)).getUTCDate();
-/** ISO weekday 1 (Monday) to 7 (Sunday). */
-const isoWeekday = (y: number, m: number, d: number) =>
-	((new Date(Date.UTC(y, m - 1, d)).getUTCDay() + 6) % 7) + 1;
+const iso = (y: number, m: number, d: number) =>
+	`${String(y).padStart(4, "0")}-${pad(m)}-${pad(d)}`;
+function daysIn(y: number, m: number) {
+	const month = utc(iso(y, m, 1));
+	month.setUTCMonth(m, 0);
+	return month.getUTCDate();
+}
 
-/** How a date came about, one line per step: a mono label, the date, and why. */
 export function Derivations({ items }: { items: Derivation[] }) {
 	return (
 		<ol className="derivation">
@@ -170,7 +165,7 @@ export const statusOf = (row: Row, today: string): Status =>
 		? "deleted"
 		: row.data.paid
 			? "paid"
-			: row.occurrence && row.occurrence.dueDate < today
+			: row.occurrence.dueDate < today
 				? "overdue"
 				: "unpaid";
 
@@ -199,12 +194,6 @@ function monthsOf(rows: Row[]) {
 		};
 	});
 }
-
-const addDays = (date: string, days: number) => {
-	const d = new Date(`${date}T00:00:00Z`);
-	d.setUTCDate(d.getUTCDate() + days);
-	return d.toISOString().slice(0, 10);
-};
 
 function dayRole({ date, dueDate }: Row["occurrence"], day: string) {
 	if (day === date) return day === dueDate ? "date, due" : "date";
@@ -265,7 +254,7 @@ export function MonthView({
 	return (
 		<div className="month-list">
 			{months.map(({ y, m, bands }) => {
-				const lead = isoWeekday(y, m, 1) - 1;
+				const lead = isoWeekday(iso(y, m, 1)) - 1;
 				const last = daysIn(y, m);
 				// Whole weeks: the days of the months around this one fill the first and last rows.
 				const prevLast = daysIn(m === 1 ? y - 1 : y, m === 1 ? 12 : m - 1);
@@ -312,7 +301,7 @@ export function MonthView({
 										</span>
 									);
 								const date = iso(y, m, day);
-								const weekday = isoWeekday(y, m, day);
+								const weekday = isoWeekday(date);
 								const holiday = useHolidays ? holidayName(date) : undefined;
 								const closed = !!holiday || weekendDays.includes(weekday);
 								const here = bands.filter(

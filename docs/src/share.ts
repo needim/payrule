@@ -1,6 +1,7 @@
 import { createEngine, isoDateAdapter, type Engine } from "../../src";
 import type { Patch } from "./model";
-import { scheduleFields, type Op, type Step } from "./story";
+import type { Op, Step } from "./story";
+import { scheduleFields } from "./schedule";
 
 export type LedgerView = "list" | "month" | "flow";
 

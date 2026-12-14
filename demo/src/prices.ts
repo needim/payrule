@@ -1,0 +1,293 @@
+import { type Engine, type Exception, mergeException } from "payrule";
+import {
+	type Entry,
+	type EntrySeries,
+	type Scope,
+	type Patch,
+	hasPersonalAmount,
+	compiledOf,
+	exceptionsOf,
+	exceptionOf,
+	withSeries,
+	protectPast,
+	amountOn,
+} from "./model.ts";
+
+export function markPaid(
+	engine: Engine<string>,
+	entry: Entry,
+	date: string,
+	paid: boolean,
+): Entry {
+	const patch = exceptionOf(entry, date)?.patch;
+	const temporary = patch?.carriedWhilePaid ? carriedFields(patch) : [];
+	const agreed = patch?.carriedAmount ?? patch?.deferredAmount;
+	if (!paid && patch?.paidAmount !== undefined)
+		return withSeries(
+			entry,
+			engine.editOccurrence(
+				entry.series,
+				date,
+				agreed == null
+					? { unset: ["paid", "paidAmount", "amount"] }
+					: {
+							unset: ["paid", "paidAmount"],
+							patch: { amount: agreed },
+						},
+			),
+		);
+	return withSeries(
+		entry,
+		engine.editOccurrence(
+			entry.series,
+			date,
+			paid ? { patch: { paid: true } } : { unset: ["paid", ...temporary] },
+		),
+	);
+}
+
+function nextRate(series: EntrySeries, from: string) {
+	let until: string | undefined;
+	for (const change of series.changes ?? [])
+		if (
+			change.patch?.amount !== undefined &&
+			change.from > from &&
+			(!until || change.from < until)
+		)
+			until = change.from;
+	return until;
+}
+
+// A replacement still covers the original debt. Older records may only have the link.
+function pricesForRaise(
+	engine: Engine<string>,
+	entry: Entry,
+	from: string,
+): EntrySeries {
+	const { series } = entry;
+	if (
+		!exceptionsOf(series).some(
+			(e) => e.patch?.deferredTo || e.patch?.carriedAmount !== undefined,
+		)
+	)
+		return series;
+	const plan = compiledOf(engine, series);
+	const until = nextRate(series, from);
+	const applies = (date: string) => date >= from && (!until || date < until);
+	const records = new Map<string, Exception<string, Patch>>();
+	// Deferring always appends a date. Restoring any date redirects the
+	// others to it, so a link can point backwards. Group all linked dates
+	// before filtering the raise's span. Only the earliest is the original.
+	const replacements = new Map<string, string>();
+	const original = (date: string) => {
+		let earlier = replacements.get(date);
+		while (earlier) {
+			date = earlier;
+			earlier = replacements.get(date);
+		}
+		return date;
+	};
+	for (const row of engine.compact(series).exceptions ?? []) {
+		const to = row.patch?.deferredTo;
+		if (
+			row.cancelled &&
+			to &&
+			plan.isOriginal(row.date) &&
+			plan.isOriginal(to)
+		) {
+			const a = original(row.date);
+			const b = original(to);
+			if (a < b) replacements.set(b, a);
+			if (b < a) replacements.set(a, b);
+		}
+		const kept =
+			row.patch?.carriedAmount !== undefined && applies(row.date)
+				? withoutCarriedPrice(row)
+				: row;
+		if (kept) records.set(row.date, kept);
+	}
+	if (replacements.size) {
+		const rates = compiledOf(engine, { ...series, exceptions: [] });
+		for (const date of replacements.keys()) {
+			if (date === from || !applies(date)) continue;
+			const row = records.get(date);
+			if (row?.patch?.deferredAmount != null) continue;
+			const scheduled = rates.occurrence(date);
+			if (!scheduled) continue;
+			const price =
+				protectedPrice(engine, entry, date) ??
+				scheduled.patch?.amount ??
+				entry.amount;
+			records.set(date, {
+				...row,
+				date,
+				patch: {
+					...row?.patch,
+					amount: row?.patch?.amount ?? price,
+					deferredAmount: price,
+				},
+			});
+		}
+	}
+	return {
+		...series,
+		exceptions: [...records.values()].sort((a, b) =>
+			a.date.localeCompare(b.date),
+		),
+	};
+}
+
+export const CARRIED_FIELDS = [
+	"carriedAmount",
+	"carriedWhilePaid",
+	"carriedWithOverride",
+] as const;
+
+function carriedFields(patch: Patch | null | undefined): (keyof Patch)[] {
+	const fields: (keyof Patch)[] = [...CARRIED_FIELDS];
+	if (patch?.paidAmount === undefined && !hasPersonalAmount(patch))
+		fields.push("amount");
+	return fields;
+}
+
+export function withoutCarriedPrice(row: Exception<string, Patch>) {
+	return mergeException<string, Patch>(row.date, row, {
+		unset: carriedFields(row.patch),
+	});
+}
+
+// Later receipts keep their paid totals even when their due dates are still in the future.
+function keepPaidPrices(
+	engine: Engine<string>,
+	entry: Entry,
+	series: EntrySeries,
+	from: string,
+): EntrySeries {
+	const exceptions = exceptionsOf(series);
+	if (!exceptions.some((e) => e.date > from && e.patch?.paid)) return series;
+	const before = compiledOf(engine, entry.series);
+	const after = compiledOf(engine, series);
+	return {
+		...series,
+		exceptions: exceptions.map((e) => {
+			if (e.date <= from || !e.patch?.paid) return e;
+			const prior = before.occurrence(e.date);
+			const next = after.occurrence(e.date);
+			if (!prior || !next) return e;
+			const amount = prior.patch?.amount ?? entry.amount;
+			if (amount === (next.patch?.amount ?? entry.amount)) return e;
+			return { ...e, patch: { ...e.patch, amount, paidAmount: amount } };
+		}),
+	};
+}
+
+// A price can be extended only when another payment would inherit it.
+function reachesFollowing(
+	engine: Engine<string>,
+	entry: Entry,
+	series: EntrySeries,
+	from: string,
+) {
+	const before = compiledOf(engine, entry.series);
+	const after = compiledOf(engine, series);
+	const until = nextRate(entry.series, from);
+	for (const date of before.originals(from)) {
+		if (date === from) continue;
+		if (until && date >= until) break;
+		const old = before.occurrence(date);
+		if (!old || old.cancelled || old.patch?.paid) continue;
+		if (
+			(old.patch?.amount ?? entry.amount) !==
+			(after.occurrence(date)?.patch?.amount ?? entry.amount)
+		)
+			return true;
+	}
+	return false;
+}
+
+export function changeAmount(
+	engine: Engine<string>,
+	entry: Entry,
+	date: string,
+	amount: number,
+	scope: Scope,
+	today?: string,
+): Entry {
+	const current = compiledOf(engine, entry.series).occurrence(date);
+	const unchanged =
+		current && amount === (current.patch?.amount ?? entry.amount);
+	const patch = exceptionOf(entry, date)?.patch;
+	// The displayed price of an override can still be a new rate for the
+	// following payments. Saving an ordinary price must not create a boundary.
+	if (unchanged && (scope === "one" || patch?.amount === undefined))
+		return entry;
+	if (scope === "one") {
+		// Record the reset price before overwriting a replacement, even when
+		// a manual discount happens to match the original payment's amount.
+		const remember =
+			patch?.deferredAmount === undefined &&
+			patch?.carriedAmount === undefined &&
+			exceptionsOf(entry.series).some(
+				(e) => e.date < date && e.patch?.deferredTo === date,
+			);
+		return withSeries(
+			entry,
+			engine.editOccurrence(entry.series, date, {
+				unset: ["paidAmount"],
+				patch: {
+					amount,
+					...(patch?.carriedAmount !== undefined && {
+						carriedWithOverride: true,
+					}),
+					...(remember && {
+						deferredAmount: protectedPrice(engine, entry, date) ?? null,
+					}),
+				},
+			}),
+		);
+	}
+	// The occurrence's own amount would hide the new one on this date.
+	let series = pricesForRaise(engine, entry, date);
+	if (patch?.amount !== undefined)
+		series = engine.editOccurrence(series, date, {
+			unset: ["amount", "deferredAmount", "paidAmount"],
+		});
+	const underlying = compiledOf(engine, series).occurrence(date);
+	if (!underlying || (underlying.patch?.amount ?? entry.amount) !== amount)
+		series = engine.editFollowing(series, date, { patch: { amount } });
+	else if (unchanged) return entry;
+	if (unchanged && !reachesFollowing(engine, entry, series, date)) return entry;
+	protectPast(engine, entry, series, date, today);
+	return withSeries(entry, keepPaidPrices(engine, entry, series, date));
+}
+
+export function protectedPrice(
+	engine: Engine<string>,
+	entry: Entry,
+	date: string,
+) {
+	const patch = exceptionOf(entry, date)?.patch;
+	if (patch?.carriedWhilePaid) return undefined;
+	if (patch?.carriedAmount !== undefined) return patch.carriedAmount;
+	if (patch?.deferredAmount !== undefined)
+		return patch.deferredAmount ?? undefined;
+	if (patch?.amount === undefined || patch.paidAmount !== undefined)
+		return undefined;
+	// Older entries store only the link and the amount on the replacement.
+	const source = exceptionsOf(entry.series).find(
+		(e) => e.date < date && e.patch?.deferredTo === date,
+	);
+	if (!source) return undefined;
+	const amount = amountOn(engine, entry, source.date);
+	if (
+		patch.amount !== amount ||
+		entry.series.changes?.some(
+			(c) => c.from === date && c.patch?.amount !== undefined,
+		)
+	)
+		return undefined;
+	const scheduled =
+		engine.compile<Patch>({ ...entry.series, exceptions: [] }).occurrence(date)
+			?.patch?.amount ?? entry.amount;
+	return amount === scheduled ? undefined : amount;
+}

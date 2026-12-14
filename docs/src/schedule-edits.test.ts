@@ -89,7 +89,6 @@ function scheduleStep(
 	return {
 		op: scheduleEdit(fromForm({ ...form, ...changes }), fromForm(form), date),
 		text: "schedule",
-		tone: "schedule",
 	};
 }
 
@@ -152,7 +151,7 @@ describe("replaying schedule edits without an earlier postponement", () => {
 				"2026-02-01",
 			);
 			const saved = await reopen([
-				{ op: { type: "create", entry }, text: "start", tone: "create" },
+				{ op: { type: "create", entry }, text: "start" },
 				edit,
 			]);
 			expect([...engine.compile(saved.series).originals()]).toEqual([
@@ -199,7 +198,6 @@ describe("editing only the end of a phase", () => {
 				{
 					op: { type: "paid", date: paid, paid: true },
 					text: "paid",
-					tone: "paid",
 				},
 			);
 			const before = await reopen(story);
@@ -275,7 +273,7 @@ describe("editing only the end of a phase", () => {
 				},
 			};
 			const saved = await reopen([
-				{ op: { type: "create", entry }, text: "start", tone: "create" },
+				{ op: { type: "create", entry }, text: "start" },
 				scheduleStep(entry, { end: "count", count: 4 }, "2026-03-01"),
 			]);
 			expect([...engine.compile(saved.series).originals()]).toEqual(expected);
@@ -300,7 +298,7 @@ describe("editing due dates separately from the schedule", () => {
 		"does not recreate a removed postponement after editing grace from %s",
 		async (date) => {
 			const op = changeGrace(phone(), 1, date);
-			const step: Step = { op, text: "grace", tone: "schedule" };
+			const step: Step = { op, text: "grace" };
 			const story = steps();
 			expect(balances(await reopen([...story, step]))).toEqual(expected);
 			const result = await reopenSteps([
@@ -341,7 +339,7 @@ describe("editing due dates separately from the schedule", () => {
 		expect(op.type).toBe("setSchedule");
 		const after = await reopen([
 			...steps().filter((s) => s.op.type !== "defer"),
-			{ op, text: "seven installments", tone: "schedule" },
+			{ op, text: "seven installments" },
 		]);
 		expect(engine.compile(after.series).size()).toBe(7);
 	});
@@ -356,11 +354,10 @@ describe("editing due dates separately from the schedule", () => {
 		);
 		const story: Step[] = [
 			...steps("course-fees").slice(0, 1),
-			{ op: start, text: "Thursdays and Fridays", tone: "schedule" },
+			{ op: start, text: "Thursdays and Fridays" },
 			{
 				op: { type: "paid", date: "2026-01-16", paid: true },
 				text: "paid",
-				tone: "paid",
 			},
 		];
 		const before = await reopen(story);
@@ -371,10 +368,7 @@ describe("editing due dates separately from the schedule", () => {
 			{ original: "2026-01-16", date: "2026-01-16", due: "2026-01-17" },
 		];
 		expect(previewSchedule(before, op, engine).dates).toEqual(expectedDates);
-		const saved = await reopen([
-			...story,
-			{ op, text: "grace", tone: "schedule" },
-		]);
+		const saved = await reopen([...story, { op, text: "grace" }]);
 		const plan = engine.compile(saved.series);
 		expect([...plan.originals()]).toEqual([
 			"2026-01-01",
@@ -394,7 +388,7 @@ describe("editing due dates separately from the schedule", () => {
 		const story = steps("phone");
 		const date = "2026-04-10";
 		const op = changeGrace(await reopen(story), 1, date);
-		story.push({ op, text: "grace", tone: "schedule" });
+		story.push({ op, text: "grace" });
 		const saved = await reopen(story);
 		const plan = engine.compile(saved.series);
 		expect(plan.occurrence(date)).toMatchObject({
@@ -410,12 +404,9 @@ describe("editing due dates separately from the schedule", () => {
 			payment: null,
 			fields: ["grace"],
 		});
-		story.push({ op: clear, text: "clear", tone: "schedule" });
+		story.push({ op: clear, text: "clear" });
 		const base = changeGrace(await reopen(story), 2);
-		const updated = await reopen([
-			...story,
-			{ op: base, text: "base grace", tone: "schedule" },
-		]);
+		const updated = await reopen([...story, { op: base, text: "base grace" }]);
 		const final = engine.compile(updated.series);
 		expect(final.occurrence("2026-03-10")?.dueDate).toBe("2026-03-12");
 		expect(final.occurrence(date)).toMatchObject({
@@ -455,11 +446,10 @@ describe("postponing when an end temporarily hides other payments", () => {
 					{
 						op: { type: "deleteFollowing", date: cut },
 						text: "end",
-						tone: "delete",
 					},
-					{ op: { type: "defer", date }, text: "postpone", tone: "edit" },
-					{ op: { type: "resume" }, text: "resume", tone: "schedule" },
-					{ op: { type: "defer", date }, text: "postpone", tone: "edit" },
+					{ op: { type: "defer", date }, text: "postpone" },
+					{ op: { type: "resume" }, text: "resume" },
+					{ op: { type: "defer", date }, text: "postpone" },
 				],
 				engine,
 			);
@@ -514,10 +504,7 @@ describe("following schedule choices survive preview, submission and sharing", (
 			expect(
 				previewSchedule(before, op, engine).dates.map((o) => o.original),
 			).toEqual(dates);
-			const after = await reopen([
-				...story,
-				{ op, text: "no end", tone: "schedule" },
-			]);
+			const after = await reopen([...story, { op, text: "no end" }]);
 			expect(after.series).toEqual(apply(before, op).series);
 			const saved = engine.compile(after.series);
 			expect(saved.size()).toBeNull();
@@ -539,7 +526,6 @@ describe("following schedule choices survive preview, submission and sharing", (
 					rule: { freq: "monthly" },
 				},
 				text: "old edit",
-				tone: "schedule",
 			},
 		]);
 		expect([...engine.compile(after.series).originals(date)]).toEqual([
@@ -595,11 +581,10 @@ describe("following schedule choices survive preview, submission and sharing", (
 			]);
 			const saved = await reopen([
 				...initial,
-				{ op, text: "once", tone: "schedule" },
+				{ op, text: "once" },
 				{
 					op: { type: "editOnly", date: start, patch: { amount: 990 } },
 					text: "price",
-					tone: "edit",
 				},
 			]);
 			const all = apply(before, { type: "setSchedule", start, rule: null });
@@ -621,8 +606,8 @@ describe("following schedule choices survive preview, submission and sharing", (
 			});
 			const counted = await reopen([
 				...initial,
-				{ op, text: "once", tone: "schedule" },
-				{ op: daily, text: "daily", tone: "schedule" },
+				{ op, text: "once" },
+				{ op: daily, text: "daily" },
 			]);
 			expect(scheduleAt(counted.series, engine, start).rule).toEqual(
 				daily.rule,
@@ -646,8 +631,8 @@ describe("following schedule choices survive preview, submission and sharing", (
 		});
 		const saved = await reopen([
 			...steps().slice(0, 1),
-			{ op: once, text: "once", tone: "schedule" },
-			{ op: extend, text: "two installments", tone: "schedule" },
+			{ op: once, text: "once" },
+			{ op: extend, text: "two installments" },
 		]);
 		expect([...engine.compile(saved.series).originals()]).toEqual([
 			start,
@@ -705,9 +690,9 @@ describe("editing the phone story with a temporary end", () => {
 		const result = replay(
 			[
 				...steps(),
-				{ op: end, text: "stop", tone: "delete" },
-				{ op: edit, text: "grace", tone: "schedule" },
-				{ op: { type: "resume" }, text: "resume", tone: "schedule" },
+				{ op: end, text: "stop" },
+				{ op: edit, text: "grace" },
+				{ op: { type: "resume" }, text: "resume" },
 			],
 			engine,
 		);
@@ -734,7 +719,6 @@ describe("editing the phone story with a temporary end", () => {
 					{
 						op: { type: "deleteFollowing", date },
 						text: "stop",
-						tone: "delete",
 					},
 					{
 						op: {
@@ -743,9 +727,8 @@ describe("editing the phone story with a temporary end", () => {
 							rule: { freq: "monthly", byMonthDay: [day], count },
 						},
 						text: "change",
-						tone: "schedule",
 					},
-					{ op: { type: "resume" }, text: "resume", tone: "schedule" },
+					{ op: { type: "resume" }, text: "resume" },
 				],
 				engine,
 			);
@@ -764,7 +747,6 @@ describe("replacements", () => {
 			const postpone: Step = {
 				op: { type: "defer", date: "2026-01-01" },
 				text: "postpone",
-				tone: "edit",
 			};
 			const raise: Step = {
 				op: {
@@ -773,7 +755,6 @@ describe("replacements", () => {
 					patch: { amount: 150 },
 				},
 				text: "raise",
-				tone: "edit",
 			};
 			const saved = await reopen([
 				...steps("course-fees").slice(0, 1),
@@ -807,7 +788,7 @@ describe("replacements", () => {
 			];
 			const saved = await reopen([
 				...steps("course-fees").slice(0, 1),
-				...edits.map((op): Step => ({ op, text: "edit", tone: "edit" })),
+				...edits.map((op): Step => ({ op, text: "edit" })),
 			]);
 			expect(balances(saved)).toEqual({ paid: 0, outstanding: 450 + amount });
 			expect(engine.compile(saved.series).occurrence(added)?.patch).toEqual({
@@ -967,8 +948,8 @@ describe("a later Starts date before another phase", () => {
 				previewSchedule(entry, op, engine).dates.map((d) => d.due),
 			).toEqual(["2026-03-21", "2026-04-21", "2026-05-21"]);
 			const saved = await reopen([
-				{ op: { type: "create", entry }, text: "plan", tone: "create" },
-				{ op, text: "move", tone: "schedule" },
+				{ op: { type: "create", entry }, text: "plan" },
+				{ op, text: "move" },
 			]);
 			const plan = engine.compile(saved.series);
 			expect([...plan.originals()]).toEqual([
@@ -1030,8 +1011,8 @@ it("keeps February's spill and its paid flag when only the due policy changes", 
 		"2026-05-02",
 	]);
 	const saved = await reopen([
-		{ op: { type: "create", entry }, text: "plan", tone: "create" },
-		{ op, text: "grace", tone: "schedule" },
+		{ op: { type: "create", entry }, text: "plan" },
+		{ op, text: "grace" },
 	]);
 	const plan = engine.compile(saved.series);
 	expect([...plan.originals()]).toEqual([
@@ -1075,8 +1056,8 @@ it.each(["entry", "phase"])(
 			},
 		};
 		const saved = await reopen([
-			{ op: { type: "create", entry }, text: "plan", tone: "create" },
-			{ op: { type: "paid", date, paid: false }, text: "unpaid", tone: "paid" },
+			{ op: { type: "create", entry }, text: "plan" },
+			{ op: { type: "paid", date, paid: false }, text: "unpaid" },
 		]);
 		const plan = engine.compile(saved.series);
 		expect(plan.occurrence(date)?.patch?.paid).toBe(false);
@@ -1140,7 +1121,7 @@ it("includes one-off grace and rolling terms in both the summary and the saved p
 	);
 	const expected =
 		"Once, on 15 Mar 2026; due 2 days later; next business day if not a business day";
-	expect(describeSchedule(date, null, payment)).toBe(expected);
+	expect(describeSchedule(date, null, payment).detail).toBe(expected);
 	expect(describePayment(payment)).toBe(
 		"Due 2 days later; next business day if not a business day",
 	);
@@ -1148,9 +1129,9 @@ it("includes one-off grace and rolling terms in both the summary and the saved p
 		"Next business day if not a business day",
 	);
 	expect(describePayment(null)).toBe("Due on the payment date");
-	expect(describeSchedule(date, saved.series.changes?.[0].rule, payment)).toBe(
-		expected,
-	);
+	expect(
+		describeSchedule(date, saved.series.changes?.[0].rule, payment).detail,
+	).toBe(expected);
 	expect(engine.compile(saved.series).occurrence(date)?.dueDate).toBe(
 		"2026-03-17",
 	);

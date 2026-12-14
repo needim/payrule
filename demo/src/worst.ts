@@ -3,19 +3,12 @@
 // while one is on. `main.tsx` only reaches this file under `import.meta.env.DEV`.
 import type { Engine } from "payrule";
 import { addDays, addMonths, monthOf } from "./dates.ts";
-import {
-	cancelOccurrence,
-	changeAmount,
-	createEntry,
-	type Draft,
-	type Entry,
-	markPaid,
-	moveOccurrence,
-	type Plan,
-} from "./model.ts";
+import { createEntry, type Draft, type Entry, type Plan } from "./model.ts";
+import { cancelOccurrence, moveOccurrence } from "./occurrences.ts";
+import { changeAmount, markPaid } from "./prices.ts";
 
-export const DATASETS = ["demo", "worst", "empty", "one", "many"] as const;
-export type Dataset = (typeof DATASETS)[number];
+const DATASETS = ["demo", "worst", "empty", "one", "many"] as const;
+type Dataset = (typeof DATASETS)[number];
 
 export const datasetOf = (search: string): Dataset => {
 	const asked = new URLSearchParams(search).get("data");
@@ -201,7 +194,6 @@ function many(today: string): Entry[] {
 	);
 }
 
-/** The entries of a set; null for the app's own data. */
 export function dataset(
 	name: Dataset,
 	engine: Engine<string>,
