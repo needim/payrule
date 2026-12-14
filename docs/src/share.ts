@@ -1,4 +1,5 @@
 import { createEngine, isoDateAdapter, type Engine } from "../../src";
+import { ruleDays, seriesDays } from "../../shared/series-days";
 import type { Patch } from "./model";
 import type { Op, Step } from "./story";
 import { scheduleFields } from "./schedule";
@@ -216,6 +217,12 @@ export async function decodeShared(hash: string): Promise<Shared | null> {
 					value.flowKeys.every((key) => typeof key === "string"))) &&
 			(value.today === undefined || isDate(value.today));
 		if (!ok) return null;
+		for (const { op } of value.steps) {
+			if (op.type === "create" && op.entry)
+				op.entry.series = seriesDays(op.entry.series);
+			if ((op.type === "setSchedule" || op.type === "scheduleFrom") && op.rule)
+				op.rule = ruleDays(op.rule);
+		}
 		if (value.limit !== undefined)
 			value.limit = Math.min(value.limit, MAX_LINK_ROWS);
 		return value;

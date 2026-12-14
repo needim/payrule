@@ -103,9 +103,50 @@ describe("stored version", () => {
 			);
 		};
 		expect(read("2028-02-29")).toMatchObject({ entries: [{ id: "internet" }] });
-		for (const bad of [42, null, "bogus", "2027-02-29", "2027-01-15T10:00Z"]) {
+		for (const bad of [
+			42,
+			null,
+			"bogus",
+			"2027-02-29",
+			"2027-01-15T10:00Z",
+			"+002027-01-15",
+		]) {
 			expect(read(bad), String(bad)).toBe("unreadable");
 		}
+	});
+
+	test("keeps a deferral linked when its original and replacement use alternate ISO keys", () => {
+		const start = "2026-01-01";
+		const loan = createEntry(
+			"loan",
+			draft({ start, plan: { repeat: "monthly", roll: "none", count: 3 } }),
+		);
+		const externalId = "2026-03-01T12:00Z";
+		const exceptions = [
+			{
+				date: start + "T12:00Z",
+				cancelled: true,
+				patch: { deferredTo: "2026-03-01", externalId },
+			},
+			{ date: "+002026-03-01", patch: { amount: 42 } },
+		];
+		const series = { ...loan.series, exceptions };
+		const [entry] = initialState(
+			JSON.stringify({ entries: [{ ...loan, series }] }),
+			start,
+			"en",
+		).entries;
+		if (entry?.id !== loan.id) throw new Error("Expected stored loan");
+		const form = draftOf(engine, entry, start);
+		const weekly = updateEntry(
+			engine,
+			entry,
+			{ ...form, plan: { ...form.plan, repeat: "weekly" } },
+			start,
+		);
+		expect(deferredTo(engine, weekly, start)).toBe("2026-01-15");
+		expect(weekly.series.exceptions?.[0]?.patch).toMatchObject({ externalId });
+		expect(rowOf(engine, weekly, "2026-01-15", start)?.amount).toBe(42);
 	});
 
 	test("a reminder the settings don't offer falls back to the default", () => {

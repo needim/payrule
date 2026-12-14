@@ -8,7 +8,8 @@ import {
 	reduce,
 	save,
 } from "../src/store.ts";
-import { monthRows, rowOf } from "../src/ledger.ts";
+import { monthRows, rowOf, totals } from "../src/ledger.ts";
+import { draftOf, updateEntry } from "../src/entry-form.ts";
 import { createEntry, makeEngine, scheduleOf } from "../src/model.ts";
 import { canResetOccurrence, resetOccurrence } from "../src/occurrences.ts";
 import { markPaid } from "../src/prices.ts";
@@ -65,6 +66,47 @@ it("shows the dated anchor even when a same-day schedule was saved after it", ()
 	}
 });
 
+it("uses the stored civil day for schedule boundaries, moves and exact due dates", () => {
+	const series = {
+		start: "2026-01-01T00:00+03:00",
+		rule: { freq: "monthly", until: "2026-01-31T00:00Z" },
+		until: "+002026-04-30",
+		changes: [
+			{
+				from: "2026-02-01T09:00Z",
+				start: "+002026-02-01",
+				rule: { freq: "weekly", until: "2026-04-30T23:00-04:00" },
+			},
+		],
+		exceptions: [
+			{
+				date: "2026-02-01",
+				moveTo: "+002026-02-02",
+				dueDate: "2026-02-03T10:00Z",
+			},
+		],
+	};
+	const state = initialState(
+		JSON.stringify({ entries: [{ ...bill, series }] }),
+		today,
+		"en",
+	);
+	const [entry] = state.entries;
+	if (entry?.id !== bill.id) throw new Error("Expected stored entry");
+	expect(entry.series).toMatchObject({
+		start: "2026-01-01",
+		rule: { until: "2026-01-31" },
+		until: "2026-04-30",
+		exceptions: [
+			{ date: "2026-02-01", moveTo: "2026-02-02", dueDate: "2026-02-03" },
+		],
+	});
+	expect(scheduleOf(entry, "2026-02-01")).toEqual({
+		start: "2026-02-01",
+		rule: { freq: "weekly", until: "2026-04-30" },
+	});
+});
+
 it("reads all edits on a payment without rewriting the ledger, then resets only that payment", () => {
 	const engine = makeEngine(false);
 	const date = "2026-01-01";
@@ -109,6 +151,62 @@ it("reads all edits on a payment without rewriting the ledger, then resets only 
 	} finally {
 		vi.unstubAllGlobals();
 	}
+});
+
+it("carries a receipt across a cadence change when stored keys spell the same day differently", () => {
+	const engine = makeEngine(false);
+	const start = "2026-01-01";
+	const date = "2026-02-01";
+	const loan = createEntry("loan", {
+		...bill,
+		amount: 100,
+		start,
+		plan: { repeat: "monthly", roll: "none", count: 3 },
+	});
+	const series = {
+		...loan.series,
+		exceptions: [
+			{ date: date + "T00:00+03:00", patch: { amount: 42 } },
+			{ date: "+002026-02-01", patch: { paid: true } },
+		],
+	};
+	const state = initialState(
+		JSON.stringify({ entries: [{ ...loan, series }], holidays: false }),
+		start,
+		"en",
+	);
+	const [entry] = state.entries;
+	if (entry?.id !== loan.id) throw new Error("Expected stored loan");
+	expect(rowOf(engine, entry, date, start)).toMatchObject({
+		status: "paid",
+		amount: 42,
+		ownAmount: true,
+	});
+	expect(canResetOccurrence(engine, entry, date)).toBe(true);
+	const draft = draftOf(engine, entry, start);
+	const weekly = updateEntry(
+		engine,
+		entry,
+		{
+			...draft,
+			plan: { ...draft.plan, repeat: "weekly" },
+		},
+		start,
+	);
+	const saved = initialState(
+		JSON.stringify({ entries: [weekly], holidays: false }),
+		start,
+		"en",
+	);
+	const january = monthRows(engine, saved.entries, "2026-01", start);
+	expect(
+		january.map((row) => [row.occurrence.originalDate, row.amount, row.status]),
+	).toEqual([
+		["2026-01-01", 100, "today"],
+		["2026-01-08", 42, "paid"],
+		["2026-01-15", 100, "upcoming"],
+	]);
+	expect(totals(january)).toMatchObject({ expense: 242, spent: 42 });
 });
 
 it("undoes one ledger change at a time and keeps the current settings", () => {

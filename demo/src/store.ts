@@ -1,6 +1,7 @@
 // The app's state: the entries, three settings, and the versions before each edit for Undo.
 // The reducer stays independent of browser storage.
 import { PayruleError, SERIES_VERSION } from "payrule";
+import { seriesDays } from "../../shared/series-days.ts";
 import type { Lang } from "./i18n.ts";
 import { changeCalendar } from "./installments.ts";
 import { type ReminderSetting, REMIND_BEFORE } from "./ledger.ts";
@@ -188,7 +189,10 @@ export function readLedger(
 		)
 			return "unreadable";
 		return {
-			entries: entries.map((e) => (e.series.until ? withCount(engine, e) : e)),
+			entries: entries.map((entry) => {
+				const e = { ...entry, series: seriesDays(entry.series) };
+				return e.series.until ? withCount(engine, e) : e;
+			}),
 			lang: data.lang === "tr" || data.lang === "en" ? data.lang : fallbackLang,
 			holidays,
 			reminder: validReminder(data.reminder) ? data.reminder : DEFAULT_REMINDER,

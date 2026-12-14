@@ -1,5 +1,7 @@
 import { expect, it } from "vite-plus/test";
 import { createEngine } from "../../src";
+import { initialState, scheduleAt } from "./model";
+import { replay } from "./story";
 import { SCENARIOS } from "./scenarios";
 import { decodeShared, encodeShared, type Shared } from "./share";
 
@@ -33,6 +35,46 @@ it("falls back before a broken calendar can reach the ledger", async () => {
 			await encodeShared({ ...sample, weekendDays: [1, 2, 3, 4, 5, 6, 7] }),
 		),
 	).toBeNull();
+});
+
+it("uses the same calendar day in a shared schedule, its editor and later end edits", async () => {
+	const entry = {
+		data: initialState.data,
+		series: {
+			start: "2026-01-01",
+			rule: { freq: "monthly", until: "2026-03-01T00:00+03:00" },
+			changes: [{ from: "2026-02-01", start: "+002026-02-01" }],
+		},
+	};
+	const steps = [
+		{ op: { type: "create", entry }, text: "Monthly" },
+		{
+			op: {
+				type: "setSchedule",
+				start: "2026-01-01",
+				rule: { freq: "monthly", until: "+002026-04-01" },
+				change: "end",
+			},
+			text: "Extend",
+		},
+	];
+	const shared = await decodeShared(plain({ ...sample, steps, selected: 1 }));
+	expect.assert(shared);
+	const engine = createEngine();
+	const [created, edited] = replay(shared.steps, engine);
+	expect(
+		scheduleAt(created.state.series, engine, "2026-02-01").rule,
+	).toMatchObject({
+		byMonthDay: [1],
+		until: "2026-03-01",
+	});
+	expect(edited.skipped).toBeUndefined();
+	expect([...engine.compile(edited.state.series).originals()]).toEqual([
+		"2026-01-01",
+		"2026-02-01",
+		"2026-03-01",
+		"2026-04-01",
+	]);
 });
 
 it.each([
