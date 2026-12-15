@@ -195,10 +195,9 @@ export function fromForm(
 	replayed: readonly ScheduleField[] = [],
 ): ScheduleValue {
 	const payment: PaymentPolicy = {};
-	if (form.grace > 0) {
-		payment.grace = form.grace;
-		if (form.graceUnit === "businessDays") payment.graceUnit = "businessDays";
-	}
+	if (form.grace > 0) payment.grace = form.grace;
+	// The unit remains selectable with zero grace and applies to later edits.
+	if (form.graceUnit === "businessDays") payment.graceUnit = "businessDays";
 	if (form.roll !== "none") payment.roll = form.roll;
 	const paymentOrNone = Object.keys(payment).length ? payment : undefined;
 	if (form.freq === "none")
@@ -218,7 +217,15 @@ export function fromForm(
 		!daySelectors.some(
 			(key) => changes.includes(key) || replayed.includes(key),
 		);
-	const rule: Rule = keepDays ? { ...original } : { freq: form.freq };
+	// The weekly checkboxes replace only byWeekday. They cannot edit a
+	// day-type filter or positions within the week. A switch to Weekly
+	// still starts a new rule, even if an earlier step was removed.
+	const editWeekdays =
+		original?.freq === "weekly" &&
+		form.freq === "weekly" &&
+		!replayed.includes("freq");
+	const rule: Rule =
+		keepDays || editWeekdays ? { ...original } : { freq: form.freq };
 	// A numbered weekday in named months or a second-to-last calendar
 	// day supplies one candidate per month. A separate bySetPos can
 	// select among those candidates, e.g. the last of two first Fridays.

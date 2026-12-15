@@ -121,6 +121,16 @@ describe("replaying the settings a person edited", () => {
 			expected: ["2026-01-02", "2026-01-23", "2026-03-06"],
 		},
 		{
+			rule: {
+				freq: "weekly",
+				byWeekday: ["MO", "FR"],
+				byDayType: "businessDay",
+				bySetPos: [-1],
+			},
+			update: { weekdays: ["MO", "TH", "SA"] },
+			expected: ["2026-01-01", "2026-01-08", "2026-01-15"],
+		},
+		{
 			rule: { freq: "monthly", byWeekday: ["+02FR"] },
 			update: { position: 3 },
 			expected: ["2026-01-16", "2026-02-20", "2026-03-20"],
@@ -444,6 +454,60 @@ describe("replaying the settings a person edited", () => {
 			"2026-04-01",
 			"2026-04-15",
 		]);
+	});
+
+	it("keeps a weekly position and its receipt when an earlier weekday edit is removed", async () => {
+		const entry = seed({
+			freq: "weekly",
+			byWeekday: ["MO", "FR"],
+			bySetPos: [-1],
+			count: 4,
+		});
+		const monday = edit(entry, { weekdays: ["MO"] });
+		const changed = applyOp(entry, monday, engine);
+		const thursday = edit(changed, { weekdays: ["MO", "TH"] });
+		const paid = step({ type: "paid", date: "2026-01-22", paid: true });
+		const create = step({ type: "create", entry });
+		for (const steps of [
+			[create, step(monday), step(thursday), paid],
+			[create, step(thursday), paid],
+		]) {
+			const result = await reopen(steps);
+			expect(result.filter((s) => s.skipped)).toEqual([]);
+			const plan = engine.compile(result.at(-1)!.state.series);
+			expect([...plan.originals()]).toEqual([
+				start,
+				"2026-01-08",
+				"2026-01-15",
+				"2026-01-22",
+			]);
+			expect(plan.occurrence("2026-01-22")?.patch?.paid).toBe(true);
+		}
+	});
+
+	it("retains the grace unit when editing only the roll before adding grace", async () => {
+		const entry: PlaygroundState = {
+			...seed(),
+			series: {
+				start: "2026-01-02",
+				rule: weekly,
+				payment: { graceUnit: "businessDays" },
+			},
+		};
+		const roll = edit(entry, { roll: "preceding" });
+		const rolled = applyOp(entry, roll, engine);
+		const grace = edit(rolled, { grace: 1 });
+		const steps = [step({ type: "create", entry }), step(roll), step(grace)];
+		for (const [, interim, saved] of [
+			replay(steps, engine),
+			await reopen(steps),
+		]) {
+			expect(interim.state.series.payment?.graceUnit).toBe("businessDays");
+			expect(saved.skipped).toBeUndefined();
+			expect(
+				engine.compile(saved.state.series).occurrence("2026-01-02")?.dueDate,
+			).toBe("2026-01-05");
+		}
 	});
 
 	it("keeps the 15th and its receipt after removing a weekly step", async () => {
