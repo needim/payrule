@@ -160,6 +160,10 @@ export const targetsPayment = (op: Op) =>
 	op.type === "paid" ||
 	op.type === "paidUpTo" ||
 	op.type === "editOnly" ||
+	// Absolute moves and form reschedules select a particular payment.
+	// Dated terms, relative shifts and authored phases stay on their dates.
+	(op.type === "editFollowing" && op.moveTo !== undefined) ||
+	(op.type === "scheduleFrom" && op.change !== undefined) ||
 	op.type === "defer" ||
 	op.type === "deleteOnly" ||
 	op.type === "deleteFollowing" ||
@@ -175,10 +179,11 @@ export function bindPayments(
 	const { op } = step;
 	if (op.type === "removeOrphans" && !op.dates && engine)
 		return { ...step, op: { ...op, dates: orphanDates(state, engine) } };
-	if (step.replacements || !targetsPayment(op)) return step;
+	const date = targetOf(op);
+	if (!date || step.replacements || !targetsPayment(op)) return step;
 	return {
 		...step,
-		replacements: replacementSources(state, op.date, op.type === "paidUpTo"),
+		replacements: replacementSources(state, date, op.type === "paidUpTo"),
 	};
 }
 

@@ -7,6 +7,7 @@ import { decodeShared, encodeShared } from "./share";
 import {
 	applyOp,
 	bindPayments,
+	followingEdit,
 	previewSchedule,
 	replay,
 	scheduleEdit,
@@ -1005,6 +1006,67 @@ describe("keeping receipts attached to the original debt", () => {
 		},
 	);
 
+	it.each(["move", "count"] as const)(
+		"keeps a selected replacement's %s edit off another debt after removing a postponement",
+		async (kind) => {
+			const before = [create, personal, first, second];
+			if (kind === "move")
+				before.push(
+					step({
+						type: "editOnly",
+						date: replacement,
+						patch: {},
+						moveTo: "2026-02-02",
+					}),
+				);
+			const prior = replay(before, engine);
+			const op =
+				kind === "move"
+					? followingEdit(replacement, {}, "2026-02-02", "2026-02-04")
+					: edit(prior.at(-1)!.state, { count: 3 }, replacement);
+			const unbound = [...before, step(op)];
+			const current = unbound.map((s, i) =>
+				i ? bindPayments(prior[i - 1].state, s, engine) : s,
+			);
+			const legacy = await decodeShared(
+				await encodeShared({
+					steps: unbound,
+					selected: before.length,
+					weekendDays: [6, 7],
+					useHolidays: false,
+				}),
+			);
+			expect.assert(legacy);
+			for (const steps of [current, legacy.steps]) {
+				const result = replay(steps, engine).at(-1)!;
+				expect(result.skipped).toBeUndefined();
+				const saved = engine.compile(result.state.series);
+				expect(saved.occurrence(replacement)).toMatchObject({
+					date: kind === "move" ? "2026-02-04" : replacement,
+					patch: { amount: 800 },
+				});
+				expect(saved.occurrence("2026-02-05")?.date).toBe(
+					kind === "move" ? "2026-02-07" : "2026-02-05",
+				);
+				expect(saved.size()).toBe(kind === "move" ? 6 : 7);
+				const removed = steps.filter((_, i) => i !== 2);
+				for (const history of [
+					replay(removed, engine),
+					await reopen(removed),
+				]) {
+					const changed = history.at(-1)!;
+					expect(changed.skipped).toMatch(/same installment/);
+					const plan = engine.compile(changed.state.series);
+					expect(plan.size()).toBe(5);
+					expect(plan.occurrence(replacement)).toMatchObject({
+						date: replacement,
+						patch: { amount: 100 },
+					});
+				}
+			}
+		},
+	);
+
 	it("skips a cancellation from a reused replacement but keeps independent dated terms", async () => {
 		const state = replay([create, personal, first, second], engine)[3].state;
 		const terms = bindPayments(
@@ -1027,6 +1089,29 @@ describe("keeping receipts attached to the original debt", () => {
 		expect(changed[4].skipped).toMatch(/29 Jan 2026.*same installment/);
 		const plan = engine.compile(changed[4].state.series);
 		expect(plan.occurrence(replacement)?.patch?.amount).toBe(900);
+	});
+
+	it("keeps an authored phase and a relative shift when a replacement date is reused", async () => {
+		const state = replay([create, first, second], engine)[2].state;
+		const phase = step({
+			type: "scheduleFrom",
+			date: replacement,
+			start: replacement,
+			rule: { freq: "weekly", count: 2 },
+		});
+		const shift = step({
+			type: "editFollowing",
+			date: replacement,
+			patch: {},
+			days: 2,
+		});
+		for (const action of [phase, shift])
+			expect(bindPayments(state, action)).toBe(action);
+		const result = await reopen([create, second, phase, shift]);
+		expect(result.filter((row) => row.skipped)).toEqual([]);
+		const plan = engine.compile(result[3].state.series);
+		expect(plan.occurrence(replacement)?.date).toBe("2026-01-31");
+		expect(plan.occurrence("2026-02-05")?.date).toBe("2026-02-07");
 	});
 
 	it.each(["paid", "paidUpTo"] as const)(
