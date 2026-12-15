@@ -1,6 +1,7 @@
 import {
 	type CompiledSeries,
 	type Engine,
+	mergeException,
 	PayruleError,
 	type Series,
 } from "payrule";
@@ -187,6 +188,10 @@ export function updateEntry(
 				});
 			return { ...base, plan, series };
 		}
+		// Even with no source edit to move, rekeying a one-off would adopt
+		// any orphaned receipt or cancellation stored on the new date.
+		if (start !== from && mergeException(start, exceptionOf(entry, start), {}))
+			throw new PayruleError("A new payment would take an unrelated edit");
 		let series: EntrySeries = {
 			...entry.series,
 			start,

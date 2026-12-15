@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vite-plus/test";
 import { yearAheadEnd } from "../src/dates.ts";
 import { formatters } from "../src/i18n.ts";
-import { draftOf, previewEdit, updateEntry } from "../src/entry-form.ts";
+import {
+	draftOf,
+	previewDates,
+	previewEdit,
+	updateEntry,
+} from "../src/entry-form.ts";
 import { monthRows, overdueBefore, rowOf } from "../src/ledger.ts";
 import {
 	createEntry,
@@ -15,6 +20,7 @@ import {
 	moveOccurrence,
 } from "../src/occurrences.ts";
 import { changeAmount, markPaid } from "../src/prices.ts";
+import { initialState } from "../src/store.ts";
 
 const engine = makeEngine(false);
 const expense: Draft = {
@@ -84,6 +90,42 @@ describe("one-off payment history", () => {
 });
 
 describe("one-off payment date", () => {
+	it("a one-off cannot inherit an unrelated receipt when changing its date after reload", () => {
+		const today = "2026-11-01";
+		const target = "2026-12-15";
+		const bill = createEntry("repair", expense);
+		const series = {
+			...bill.series,
+			exceptions: [
+				{ date: target, patch: { paid: true, amount: 1850 } },
+				{ date: "2026-12-16", cancelled: false },
+			],
+		};
+		const [entry] = initialState(
+			JSON.stringify({ entries: [{ ...bill, series }] }),
+			today,
+			"en",
+		).entries;
+		if (entry?.id !== bill.id) throw new Error("Expected stored bill");
+		const draft = { ...expense, start: target, amount: 450 };
+		expect(() => previewDates(engine, entry, draft, today, 1)).toThrow(
+			/unrelated edit/,
+		);
+		expect(() => updateEntry(engine, entry, draft, today)).toThrow(
+			/unrelated edit/,
+		);
+		const saved = updateEntry(
+			engine,
+			entry,
+			{ ...draft, start: "2026-12-16" },
+			today,
+		);
+		expect(monthRows(engine, [saved], "2026-12", today)).toMatchObject([
+			{ amount: 450, status: "upcoming", occurrence: { date: "2026-12-16" } },
+		]);
+		expect(saved.series.exceptions).toEqual(series.exceptions);
+	});
+
 	it("saves the date the form shows, not an earlier move", () => {
 		const today = "2026-01-02";
 		const entry = moveOccurrence(
