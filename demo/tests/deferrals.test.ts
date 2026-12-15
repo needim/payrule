@@ -228,7 +228,16 @@ describe("each installment has at most one live payment", () => {
 			}),
 		};
 		expect(canResetOccurrence(engine, legacy, date)).toBe(false);
-		const discounted = changeAmount(engine, legacy, date, 900, "one");
+		const reloaded = only(load(legacy));
+		expect(rowOf(engine, reloaded, date, today)).toMatchObject({
+			amount: 1000,
+			ownAmount: false,
+		});
+		expect(
+			monthRows(engine, [reloaded], "2026-01", today).map((r) => r.ownAmount),
+		).toEqual([false, false, false, false]);
+		const discounted = changeAmount(engine, reloaded, date, 900, "one");
+		expect(rowOf(engine, discounted, date, today)?.ownAmount).toBe(true);
 		expect(cost(resetOccurrence(engine, only(load(discounted)), date))).toBe(
 			4000,
 		);

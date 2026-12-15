@@ -13,6 +13,22 @@ import {
 	amountOn,
 } from "./model.ts";
 
+// Old ledgers can identify an agreed price only through the deferral link.
+// Index the first source once, since a ledger may display many edited rows.
+const sources = new WeakMap<EntrySeries, Map<string, string>>();
+function deferredSource(series: EntrySeries, date: string) {
+	let index = sources.get(series);
+	if (!index) {
+		index = new Map<string, string>();
+		for (const e of exceptionsOf(series)) {
+			const to = e.patch?.deferredTo;
+			if (to && e.date < to && !index.has(to)) index.set(to, e.date);
+		}
+		sources.set(series, index);
+	}
+	return index.get(date);
+}
+
 export function markPaid(
 	engine: Engine<string>,
 	entry: Entry,
@@ -237,9 +253,7 @@ export function changeAmount(
 		const remember =
 			patch?.deferredAmount === undefined &&
 			patch?.carriedAmount === undefined &&
-			exceptionsOf(entry.series).some(
-				(e) => e.date < date && e.patch?.deferredTo === date,
-			);
+			deferredSource(entry.series, date) !== undefined;
 		return withSeries(
 			entry,
 			engine.editOccurrence(entry.series, date, {
@@ -284,11 +298,9 @@ export function protectedPrice(
 	if (patch?.amount === undefined || patch.paidAmount !== undefined)
 		return undefined;
 	// Older entries store only the link and the amount on the replacement.
-	const source = exceptionsOf(entry.series).find(
-		(e) => e.date < date && e.patch?.deferredTo === date,
-	);
+	const source = deferredSource(entry.series, date);
 	if (!source) return undefined;
-	const amount = amountOn(engine, entry, source.date);
+	const amount = amountOn(engine, entry, source);
 	if (
 		patch.amount !== amount ||
 		entry.series.changes?.some(

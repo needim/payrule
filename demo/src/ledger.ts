@@ -16,6 +16,7 @@ import {
 	compiledOf,
 	exceptionOf,
 } from "./model.ts";
+import { protectedPrice } from "./prices.ts";
 
 export type Status = "paid" | "overdue" | "today" | "upcoming" | "cancelled";
 
@@ -29,7 +30,12 @@ export interface Row {
 	ownAmount: boolean;
 }
 
-function toRow(entry: Entry, occurrence: EntryOccurrence, today: string): Row {
+function toRow(
+	engine: Engine<string>,
+	entry: Entry,
+	occurrence: EntryOccurrence,
+	today: string,
+): Row {
 	const paid = occurrence.patch?.paid === true;
 	const patch = exceptionOf(entry, occurrence.originalDate)?.patch;
 	const status: Status = occurrence.cancelled
@@ -47,7 +53,13 @@ function toRow(entry: Entry, occurrence: EntryOccurrence, today: string): Row {
 		occurrence,
 		amount: occurrence.patch?.amount ?? entry.amount,
 		status,
-		ownAmount: hasPersonalAmount(patch),
+		// Older replacements only stored the price and a link from the
+		// original. Show the same distinction that Undo edits uses.
+		ownAmount:
+			hasPersonalAmount(patch) &&
+			(patch?.carriedWithOverride === true ||
+				patch?.amount !==
+					protectedPrice(engine, entry, occurrence.originalDate)),
 	};
 }
 
@@ -80,7 +92,7 @@ export function rowsBetween(
 	const { plans, entryOf } = queryEntries(engine, entries);
 	return engine
 		.between(plans, from, to, { by: "dueDate", includeCancelled: true })
-		.map((row) => toRow(entryOf(row), row, today))
+		.map((row) => toRow(engine, entryOf(row), row, today))
 		.sort(dueOrder);
 }
 
@@ -91,7 +103,7 @@ export function rowOf(
 	today: string,
 ): Row | null {
 	const occurrence = compiledOf(engine, entry.series).occurrence(originalDate);
-	return occurrence ? toRow(entry, occurrence, today) : null;
+	return occurrence ? toRow(engine, entry, occurrence, today) : null;
 }
 
 export interface Installment {
@@ -192,7 +204,7 @@ export function remindersDue(
 	return engine
 		.remindersBetween(plans, from, today, options)
 		.filter((row) => row.dueDate >= today && !row.patch?.paid)
-		.map((row) => toRow(entryOf(row), row, today))
+		.map((row) => toRow(engine, entryOf(row), row, today))
 		.sort(dueOrder);
 }
 
@@ -222,7 +234,7 @@ export function nextDue(
 	for (let count = 8; ; count *= 4) {
 		const next = engine.upcoming(plans, today, count, { by: "dueDate" });
 		const due = next.find((row) => !row.patch?.paid);
-		if (due) return toRow(entryOf(due), due, today);
+		if (due) return toRow(engine, entryOf(due), due, today);
 		if (next.length < count) return null;
 	}
 }
