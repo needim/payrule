@@ -168,8 +168,6 @@ export function readLedger(
 	try {
 		const data = JSON.parse(stored ?? "null") as Partial<Ledger> | null;
 		if (!data || !Array.isArray(data.entries)) return "unreadable";
-		const holidays = data.holidays !== false;
-		const engine = makeEngine(holidays);
 		const entries = data.entries.map((e) =>
 			e?.series && typeof e.series === "object" && e.series.version == null
 				? { ...e, series: { ...e.series, version: SERIES_VERSION } }
@@ -185,6 +183,12 @@ export function readLedger(
 			)
 		)
 			return "newer";
+		// The calendar determines which original dates own receipts.
+		// Default only a missing setting, never a damaged one.
+		if (data.holidays !== undefined && typeof data.holidays !== "boolean")
+			return "unreadable";
+		const holidays = data.holidays ?? true;
+		const engine = makeEngine(holidays);
 		if (
 			new Set(entries.map((e) => e.id)).size !== entries.length ||
 			!entries.every((e) => validEntry(e, engine))
@@ -298,13 +302,18 @@ export function ledgerOf({ entries, lang, holidays, reminder }: State): Ledger {
 export function save(
 	state: State,
 	expected: string | null = state.source ?? null,
-): { status: "saved"; source: string } | { status: SaveIssue | "temporary" } {
+):
+	| { status: "saved"; source: string }
+	| { status: SaveIssue | "temporary" | "outdated" } {
 	if (state.unreadable) return { status: "temporary" };
 	try {
 		const source = JSON.stringify(ledgerOf(state));
 		const current = localStorage.getItem(KEY);
 		if (current !== source) {
-			if (current !== expected) return { status: "stale" };
+			// Undo can leave this tab exactly as it was when it last read
+			// or saved. Only offer a reload when there is nothing left to lose.
+			if (current !== expected)
+				return { status: source === expected ? "outdated" : "stale" };
 			localStorage.setItem(KEY, source);
 		}
 		return { status: "saved", source };

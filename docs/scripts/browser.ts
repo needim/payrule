@@ -798,3 +798,27 @@ void test("a background tab reports a stale ledger before any write", async (t) 
 	await other.getByRole("button", { name: "Reload" }).click();
 	await other.getByText("₺1,000 paid", { exact: true }).first().waitFor();
 });
+
+void test("undoing a conflicting payment lets the tab reload the other receipt", async (t) => {
+	const page = await visit(t, "/demo/");
+	const other = await page.context().newPage();
+	await other.goto("/demo/");
+	await other.getByRole("button", { name: "Next month" }).click();
+	const february = other.getByRole("checkbox", { name: /Loan, 5 Feb/ }).last();
+	await february.waitFor();
+	await page
+		.getByRole("checkbox", { name: /Loan, 5 Jan/ })
+		.last()
+		.click();
+	const reload = other.getByRole("button", { name: "Reload" });
+	await reload.waitFor();
+	await february.click();
+	await other.getByText("Not saved", { exact: true }).waitFor();
+	assert.equal(await reload.count(), 0);
+	await other.getByRole("button", { name: "Undo", exact: true }).click();
+	await reload.click();
+	await other.getByText("₺1,000 paid", { exact: true }).first().waitFor();
+	await other.getByRole("button", { name: "Next month" }).click();
+	await february.waitFor();
+	assert.equal(await february.isChecked(), false);
+});

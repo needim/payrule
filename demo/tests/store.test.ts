@@ -37,6 +37,47 @@ it("loads the stored ledger, including an intentionally empty one", () => {
 	}
 });
 
+it("does not guess a damaged holiday setting and leave a receipt on the wrong day", () => {
+	const date = "2026-05-01";
+	const pay = createEntry("pay", {
+		...bill,
+		start: date,
+		kind: "income",
+		amount: 6000,
+		plan: { repeat: "firstBusinessDay", roll: "none", count: 2 },
+	});
+	const engine = makeEngine(false);
+	const entries = [markPaid(engine, pay, date, true)];
+	let stored = JSON.stringify({ entries, holidays: false });
+	const setItem = vi.fn();
+	vi.stubGlobal("navigator", { language: "en" });
+	vi.stubGlobal("localStorage", { getItem: () => stored, setItem });
+	try {
+		const valid = load(date);
+		expect(valid.holidays).toBe(false);
+		expect(monthRows(engine, valid.entries, "2026-05", date)).toMatchObject([
+			{ occurrence: { originalDate: date }, status: "paid", amount: 6000 },
+		]);
+		for (const holidays of ["false", 0, null, {}]) {
+			stored = JSON.stringify({ entries, holidays });
+			const state = load(date);
+			expect(state.unreadable).toBe(true);
+			expect(save(reduce(state, { type: "replace", entries: [] })).status).toBe(
+				"temporary",
+			);
+		}
+		expect(setItem).not.toHaveBeenCalled();
+		stored = JSON.stringify({ entries: [pay] });
+		const older = load(date);
+		expect(older).toMatchObject({ entries: [pay], holidays: true });
+		expect(
+			monthRows(makeEngine(true), older.entries, "2026-05", date),
+		).toMatchObject([{ occurrence: { originalDate: "2026-05-04" } }]);
+	} finally {
+		vi.unstubAllGlobals();
+	}
+});
+
 it("does not turn a damaged amount into income or overwrite the ledger", () => {
 	const setItem = vi.fn();
 	let stored = "";
@@ -495,6 +536,39 @@ it("refuses a stale tab's settings even if it opened a valid ledger", () => {
 			);
 			expect(stored).toBe(other);
 		}
+	} finally {
+		vi.unstubAllGlobals();
+	}
+});
+
+it("allows a clean tab to reload after undoing its last conflicting edit", () => {
+	let stored = JSON.stringify({
+		entries: [bill],
+		lang: "en",
+		holidays: false,
+		reminder: null,
+	});
+	const setItem = vi.fn((_key: string, value: string) => {
+		stored = value;
+	});
+	vi.stubGlobal("localStorage", { getItem: () => stored, setItem });
+	vi.stubGlobal("navigator", { language: "en" });
+	try {
+		const first = load(today);
+		const second = load(today);
+		const paid = markPaid(makeEngine(false), bill, today, true);
+		expect(save(reduce(first, { type: "put", entry: paid })).status).toBe(
+			"saved",
+		);
+		const removed = reduce(second, { type: "remove", id: bill.id });
+		expect(save(removed).status).toBe("stale");
+		const undo = reduce(removed, { type: "undo" });
+		expect(save(undo).status).toBe("outdated");
+		// Preferences are not part of Undo. They still need protection.
+		const translated = reduce(removed, { type: "lang", lang: "tr" });
+		expect(save(reduce(translated, { type: "undo" })).status).toBe("stale");
+		expect(setItem).toHaveBeenCalledTimes(1);
+		expect(load(today)).toMatchObject({ entries: [paid], lang: "en" });
 	} finally {
 		vi.unstubAllGlobals();
 	}

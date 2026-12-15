@@ -90,6 +90,9 @@ export function useLedger(today: string, fixed?: State) {
 					if (result.status === "saved") {
 						source.current = result.source;
 						setOutdated(false);
+					} else if (result.status === "outdated") {
+						setOutdated(true);
+						message.current = undefined;
 					}
 					finish(
 						result.status === "stale" || result.status === "failed"
