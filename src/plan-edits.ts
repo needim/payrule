@@ -23,6 +23,7 @@ import {
 } from "./records";
 import { placeSchedule, type ScheduleContext } from "./reschedule";
 import { type Rule, validateRule } from "./rule";
+import { writeBoundary } from "./search";
 import { DAYS, type InternalSeries } from "./series";
 
 interface EditContext<D> extends ScheduleContext<D> {
@@ -251,9 +252,13 @@ export function planEdits<D>(context: EditContext<D>): Edits<D> {
 			requireOriginal(plan, originalDate);
 			const before = plan[DAYS].previousOriginalDay(day - 1);
 			// Nothing before it: the series ends before it starts.
-			const until = before ?? (context.skipped(day - 1) ? day - 2 : day - 1);
+			const until = before ?? day - 1;
 			const ended = copySeries(series);
-			if (end >= until) ended.until = dateOf(until);
+			if (end >= until)
+				ended.until =
+					before === null
+						? writeBoundary(dateOf, until, -1).date
+						: dateOf(until);
 			return ended;
 		},
 
@@ -302,6 +307,7 @@ export function planEdits<D>(context: EditContext<D>): Edits<D> {
 				series: ended,
 				pushed,
 				retained,
+				gaps,
 			} = placeSchedule(
 				context,
 				series,
@@ -337,8 +343,13 @@ export function planEdits<D>(context: EditContext<D>): Edits<D> {
 					start: fromDay === day ? null : dateOf(day),
 				},
 			);
-			if (retained.size)
-				select(saved, retained)[DAYS].verifyInstallments(retained);
+			if (retained.size || gaps.size) {
+				const check = select(saved, retained)[DAYS];
+				check.verifyInstallments(retained);
+				// A delayed boundary must not extend the preceding rule
+				// onto an inaccessible day, even when it is a pause.
+				for (const gap of gaps) if (check.at(gap)) dateOf(gap);
+			}
 			return saved;
 		},
 	};

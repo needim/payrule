@@ -210,6 +210,21 @@ describe("the skipped day in Pacific/Apia", () => {
 		expect(e.compile(ended).size()).toBe(0);
 	});
 
+	it("rejects a replacement payment on the day skipped by a pushed pause", () => {
+		const e = createEngine({ adapter: localDateAdapter });
+		const start = new Date(2011, 11, 28);
+		const plan: Series<Date> = {
+			start,
+			rule: { freq: "daily" },
+			changes: [{ from: new Date(2011, 11, 29), rule: null }],
+		};
+		// The pause must start on December 31. December 30 would still
+		// belong to the replacement schedule.
+		expect(() =>
+			e.rescheduleFrom(plan, start, { freq: "monthly", byMonthDay: [29, 30] }),
+		).toThrow(/2011-12-30/);
+	});
+
 	it("does not count a missing day in the middle of the replacement", () => {
 		const e = createEngine({ adapter: localDateAdapter });
 		const start = new Date(2011, 11, 29);

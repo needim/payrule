@@ -49,6 +49,67 @@ describe("adapters with gaps", () => {
 		} as const;
 		expect(weekdays.endBefore(ended, ended.start)).toEqual(ended);
 	});
+	it("ends before the first Monday without skipping a real Sunday payment", () => {
+		const monday = "2026-01-05";
+		const friday = "2026-01-02";
+		const ended = weekdays.endBefore(
+			{ start: monday, rule: { freq: "weekly", count: 2 } },
+			monday,
+		);
+		expect(ended.until).toBe(friday);
+		expect(weekdays.compile(ended).size()).toBe(0);
+		expect(() =>
+			weekdays.endBefore({ start: friday, rule: { freq: "daily" } }, monday),
+		).toThrow("weekend 2026-01-04");
+	});
+	it("moves a phase boundary across a weekend, never its payments", () => {
+		const start = "2026-01-01";
+		const friday = "2026-01-02";
+		const move = (day: number) =>
+			weekdays.rescheduleFrom(
+				{
+					start,
+					rule: { freq: "daily", count: 1 },
+					changes: [
+						{
+							from: friday,
+							rule: { freq: "monthly", byMonthDay: [2, day], count: 1 },
+						},
+					],
+				},
+				start,
+				{ freq: "monthly", byMonthDay: [2] },
+			);
+		const saved = move(5);
+		expect(saved.changes?.at(-1)?.from).toBe("2026-01-05");
+		expect([...weekdays.compile(saved).originals()]).toEqual([
+			friday,
+			"2026-01-05",
+		]);
+		expect(() => move(3)).toThrow("weekend 2026-01-03");
+		expect(() => move(4)).toThrow("weekend 2026-01-04");
+	});
+	it("does not introduce inaccessible payments before a pushed pause", () => {
+		const start = "2026-01-01";
+		const plan = {
+			start,
+			rule: { freq: "daily" },
+			changes: [{ from: "2026-01-02", rule: null }],
+		} as const;
+		const pause = (day: number) =>
+			weekdays.rescheduleFrom(plan, start, {
+				freq: "monthly",
+				byMonthDay: [2, day],
+			});
+		expect([...weekdays.compile(pause(5)).originals()]).toEqual(["2026-01-02"]);
+		expect(() => pause(4)).toThrow("weekend 2026-01-04");
+	});
+	it("preserves a hard lower bound when ending before the first date", () => {
+		const start = "-999999-01-01";
+		expect(() => createEngine().endBefore({ start }, start)).toThrow(
+			"ISO year out of range",
+		);
+	});
 	it("allows a wrapped series to cross a weekend between search windows", () => {
 		const start = "2026-01-02";
 		const plan = weekdays.compile({

@@ -41,6 +41,28 @@ function* searchWindows(
 // error is never retried or suppressed.
 export const NARROW_WINDOW: Error = new Error("Narrow the search window");
 
+// Only synthetic boundaries may cross a gap such as a weekend.
+// Stop within a week so a hard range error still reaches the caller.
+export function writeBoundary<D>(
+	dateOf: (day: EpochDay) => D,
+	day: EpochDay,
+	direction: 1 | -1,
+): { day: EpochDay; date: D } {
+	try {
+		return { day, date: dateOf(day) };
+	} catch (error) {
+		for (let i = 1; i < 7; i++) {
+			const next = day + i * direction;
+			try {
+				return { day: next, date: dateOf(next) };
+			} catch {
+				// Still inside the gap.
+			}
+		}
+		throw error;
+	}
+}
+
 // A range passed to an external filter can extend past the adapter's
 // representable dates. Retry only date conversion, never a caller's filter.
 export function probeWriter<D>(

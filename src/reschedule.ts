@@ -9,6 +9,7 @@ import {
 	copySeries,
 } from "./records";
 import { compileRule, type Rule } from "./rule";
+import { writeBoundary } from "./search";
 import { DAYS, type InternalSeries } from "./series";
 import type { Timeline } from "./timeline";
 
@@ -19,7 +20,6 @@ export interface ScheduleContext<D> {
 	) => Pick<Timeline<unknown>, "nextOriginalDay" | "originalDays">;
 	toDay: ReadDay<D>;
 	dateOf: (day: EpochDay) => D;
-	skipped: (day: EpochDay) => boolean;
 }
 
 function countBefore<D, P>(
@@ -52,7 +52,7 @@ function takeOriginals(
 // Compute the replacement and its displaced boundaries against the unedited series.
 // The caller applies the dated terms and verifies the counts on the final plan.
 export function placeSchedule<D, P>(
-	{ compile, probe, toDay, dateOf, skipped }: ScheduleContext<D>,
+	{ compile, probe, toDay, dateOf }: ScheduleContext<D>,
 	series: Series<D, P>,
 	compiled: InternalSeries<D, P>,
 	changes: Change<D, P>[],
@@ -65,6 +65,7 @@ export function placeSchedule<D, P>(
 	series: Series<D, P>;
 	pushed: Map<Change<D, P>, Change<D, P>>;
 	retained: Map<EpochDay, number>;
+	gaps: Set<EpochDay>;
 } {
 	let current = series.rule ?? null;
 	const later: Change<D, P>[] = [];
@@ -163,6 +164,7 @@ export function placeSchedule<D, P>(
 		(later.length > 0 || series.until != null)
 			? takeOriginals(placement.originalDays(firstDay), next.count, day).last
 			: (firstDay ?? day);
+	const gaps = new Set<EpochDay>();
 	const { reach, retained, pushed } = pushPhases(
 		series,
 		compiled,
@@ -180,6 +182,7 @@ export function placeSchedule<D, P>(
 		series: withReach(series, reach),
 		pushed,
 		retained,
+		gaps,
 	};
 
 	// Keep all installments in phases displaced by the new schedule.
@@ -196,8 +199,9 @@ export function placeSchedule<D, P>(
 		for (const [i, change] of later.entries()) {
 			if (toDay(change.from, "from") > reach) break;
 			const boundary = reach + 1;
-			const missing = skipped(boundary);
-			const start = missing ? boundary + 1 : boundary;
+			const { day: start, date: from } = writeBoundary(dateOf, boundary, 1);
+			const missing = start !== boundary;
+			for (let d = boundary; d < start; d++) gaps.add(d);
 			const after = later[i + 1];
 			const end = after === undefined ? Infinity : toDay(after.from, "from");
 			// Preserve the last anchor already in effect in this phase. A
@@ -212,7 +216,7 @@ export function placeSchedule<D, P>(
 			}
 			const replacement: Change<D, P> = {
 				...copyChange(change),
-				from: dateOf(start),
+				from,
 				...(change.rule === null
 					? {}
 					: { start: dateOf(toDay(anchor, "start")) }),
@@ -227,7 +231,7 @@ export function placeSchedule<D, P>(
 				change.rule.count == null;
 			if (unbounded && !missing) continue;
 			const held = unbounded ? null : countBefore(compiled, original, end);
-			const date = dateOf(missing ? reach : start);
+			const date = missing ? dateOf(reach) : from;
 			const moved = compile({
 				start: date,
 				calendar: series.calendar ?? null,
@@ -242,7 +246,8 @@ export function placeSchedule<D, P>(
 			});
 			// Only a boundary can move past a skipped day. An installment
 			// actually falling there cannot be represented by the adapter.
-			if (missing && held !== 0 && moved[DAYS].at(boundary)) dateOf(boundary);
+			if (held !== 0)
+				for (let d = boundary; d < start; d++) if (moved[DAYS].at(d)) dateOf(d);
 			if (held === null) continue;
 			if (held && change.rule.count != null) retained.set(start, held);
 			const { last, found } = takeOriginals(
