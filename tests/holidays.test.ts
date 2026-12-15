@@ -38,6 +38,42 @@ const rules = (holidayRules: HolidayRule[]): CalendarSpec<string> => ({
 });
 
 describe("holiday rules", () => {
+	it("shares a one-shot list across named calendars while keeping their weekends separate", () => {
+		const holidays = ["2026-01-05"].values();
+		const engine = createEngine({
+			calendars: {
+				default: { holidays },
+				retail: { holidays, weekendDays: [7] },
+			},
+		});
+		const items = ["default", "retail"].map((calendar) => ({
+			key: calendar,
+			series: {
+				calendar,
+				start: "2026-01-03",
+				rule: { freq: "daily" as const, count: 3 },
+				payment: { roll: "following" as const },
+			},
+		}));
+		const due = { by: "dueDate" as const };
+		expect(
+			engine.between(items, "2026-01-03", "2026-01-05", due),
+		).toMatchObject([
+			{ key: "retail", originalDate: "2026-01-03", dueDate: "2026-01-03" },
+		]);
+		expect(
+			engine
+				.between(items, "2026-01-06", "2026-01-06", due)
+				.map((o) => [o.key, o.originalDate]),
+		).toEqual([
+			["default", "2026-01-03"],
+			["default", "2026-01-04"],
+			["default", "2026-01-05"],
+			["retail", "2026-01-04"],
+			["retail", "2026-01-05"],
+		]);
+	});
+
 	it("retains just the explicit holiday dates from a one-shot iterator", () => {
 		const calendar = {
 			holidays: ["2026-01-05", "2026-01-05"].values(),

@@ -22,6 +22,9 @@ export function bindCalendars<D>(
 	calendar: (name?: string) => Calendar<D>;
 } {
 	const calendars = new Map<string, BusinessCalendar>();
+	// Named calendars may share a single iterator but have different
+	// weekends or observance rules. Only the source dates are shared.
+	const lists = new Map<Iterable<D>, EpochDay[]>();
 	const specs = { default: {}, ...specifications };
 	for (const [name, spec] of Object.entries<CalendarSpec<D>>(specs)) {
 		if (!isRecord(spec))
@@ -44,7 +47,11 @@ export function bindCalendars<D>(
 			typeof given === "function"
 				? (year: number) => dates(given.call(spec, year))
 				: null;
-		const holidays = typeof given === "function" ? [] : dates(given);
+		let holidays: EpochDay[] = [];
+		if (typeof given !== "function") {
+			holidays = lists.get(given) ?? dates(given);
+			lists.set(given, holidays);
+		}
 		// Copy every row, including empty slots, before keeping it in the calendar.
 		const rules = Array.from(spec.holidayRules ?? [], (rule, k) =>
 			readHolidayRule(rule, `holidayRules[${k}] in ${name}`),
