@@ -1,7 +1,6 @@
 import {
 	type CompiledSeries,
 	type Engine,
-	mergeException,
 	PayruleError,
 	type Series,
 } from "payrule";
@@ -147,6 +146,12 @@ export function updateEntry(
 		const { plan, start, amount } = draft;
 		const repeatChanged = plan.repeat !== entry.plan.repeat;
 		const series = { ...entry.series, start };
+		// Only empty changes can be present on an unlocked entry. Even an
+		// empty row cannot predate the new start.
+		if (series.changes && compareDates(start, entry.series.start) > 0)
+			series.changes = series.changes.filter(
+				(c) => compareDates(c.from, start) >= 0,
+			);
 		if (repeatChanged) series.rule = planRule(plan);
 		else if (plan.count !== entry.plan.count && series.rule) {
 			// A new count replaces the end without changing an imported cadence.
@@ -190,7 +195,7 @@ export function updateEntry(
 		}
 		// Even with no source edit to move, rekeying a one-off would adopt
 		// any orphaned receipt or cancellation stored on the new date.
-		if (start !== from && mergeException(start, exceptionOf(entry, start), {}))
+		if (start !== from && exceptionOf(entry, start))
 			throw new PayruleError("A new payment would take an unrelated edit");
 		let series: EntrySeries = {
 			...entry.series,

@@ -11,7 +11,7 @@ import {
 	save,
 } from "../src/store.ts";
 import { monthRows, rowOf, totals } from "../src/ledger.ts";
-import { draftOf, updateEntry } from "../src/entry-form.ts";
+import { draftOf, isLocked, updateEntry } from "../src/entry-form.ts";
 import { createEntry, makeEngine, scheduleOf } from "../src/model.ts";
 import { canResetOccurrence, resetOccurrence } from "../src/occurrences.ts";
 import { markPaid } from "../src/prices.ts";
@@ -338,6 +338,118 @@ it("carries a receipt across a cadence change when stored keys spell the same da
 		["2026-01-15", 100, "upcoming"],
 	]);
 	expect(totals(january)).toMatchObject({ expense: 242, spent: 42 });
+});
+
+it("a cleared cancellation on a future loan leaves its installment count editable", () => {
+	const engine = makeEngine(false);
+	const loan = createEntry("loan", {
+		...bill,
+		start: "2026-03-02",
+		plan: { repeat: "weekly", roll: "none", count: 3 },
+	});
+	const exceptions = [
+		{ date: "2026-03-09", cancelled: true },
+		{ date: "2026-03-09", cancelled: false },
+	];
+	const series = { ...loan.series, exceptions };
+	const [entry] = initialState(
+		JSON.stringify({ entries: [{ ...loan, series }], holidays: false }),
+		today,
+		"en",
+	).entries;
+	if (entry?.id !== loan.id) throw new Error("Expected stored loan");
+	expect(isLocked(engine, entry, today)).toBe(false);
+	const shortened = updateEntry(
+		engine,
+		entry,
+		{
+			...draftOf(engine, entry, today),
+			plan: { ...loan.plan, count: 2 },
+		},
+		today,
+	);
+	expect(
+		monthRows(engine, [shortened], "2026-03", today).map(
+			(r) => r.occurrence.date,
+		),
+	).toEqual(["2026-03-02", "2026-03-09"]);
+	expect(entry.series.exceptions).toEqual(exceptions);
+});
+
+it("empty dated rows leave the first date editable, while a cleared payment policy still locks it", () => {
+	const engine = makeEngine(false);
+	const start = "2026-03-02";
+	const loan = createEntry("loan", {
+		...bill,
+		start,
+		plan: { repeat: "monthly", roll: "none", count: 2 },
+	});
+	const changes = [
+		{ from: start, shift: null, patch: null },
+		{ from: start, start: null, patch: {} },
+	];
+	const series = { ...loan.series, changes };
+	const [entry] = initialState(
+		JSON.stringify({ entries: [{ ...loan, series }], holidays: false }),
+		today,
+		"en",
+	).entries;
+	if (entry?.id !== loan.id) throw new Error("Expected stored loan");
+	expect(isLocked(engine, entry, today)).toBe(false);
+	const saved = updateEntry(
+		engine,
+		entry,
+		{
+			...draftOf(engine, entry, today),
+			start: "2026-03-06",
+		},
+		today,
+	);
+	expect(engine.issues(saved.series)).toEqual([]);
+	expect([...engine.compile(saved.series).originals()]).toEqual([
+		"2026-03-06",
+		"2026-04-06",
+	]);
+	const terms = {
+		...series,
+		changes: [...changes, { from: start, payment: null }],
+	};
+	expect(isLocked(engine, { ...entry, series: terms }, today)).toBe(true);
+	expect(entry.series.changes).toEqual(changes);
+});
+
+it("empty rows after a stored restore do not block a holiday switch or strand the receipt", () => {
+	const pay = createEntry("pay", {
+		...bill,
+		start: "2026-05-01",
+		plan: { repeat: "firstBusinessDay", roll: "none", count: 2 },
+	});
+	const receipt = { date: "2026-05-01", patch: { amount: 750, paid: true } };
+	const target = "2026-05-04";
+	for (const cleared of [
+		[],
+		[{ date: target, cancelled: false }],
+		[
+			{ date: target, cancelled: true },
+			{ date: target + "T12:00Z", cancelled: false },
+			{ date: "+002026-05-04", patch: null },
+		],
+	]) {
+		const series = { ...pay.series, exceptions: [receipt, ...cleared] };
+		const state = initialState(
+			JSON.stringify({ entries: [{ ...pay, series }], holidays: false }),
+			today,
+			"en",
+		);
+		const changed = reduce(state, { type: "holidays", on: true });
+		expect(changed.holidays).toBe(true);
+		const saved = initialState(JSON.stringify(changed), today, "en");
+		const rows = monthRows(makeEngine(true), saved.entries, "2026-05", today);
+		expect(rows).toMatchObject([
+			{ occurrence: { originalDate: target }, amount: 750, status: "paid" },
+		]);
+		expect(totals(rows)).toMatchObject({ expense: 750, spent: 750 });
+	}
 });
 
 it("undoes one ledger change at a time and keeps the current settings", () => {

@@ -4,6 +4,7 @@ import {
 	createEngine,
 	type Engine,
 	type Exception,
+	mergeChange,
 	mergeException,
 	type Occurrence,
 	type PaymentPolicy,
@@ -175,8 +176,10 @@ export const createEntry = (id: string, draft: Draft): Entry => ({
 });
 
 export const untouched = (entry: Entry): boolean =>
-	!entry.series.changes?.length &&
-	!entry.series.exceptions?.length &&
+	!entry.series.changes?.some((change) =>
+		mergeChange(change.from, change, {}),
+	) &&
+	exceptionIndex(entry.series).size === 0 &&
 	entry.series.until == null;
 
 // PayRule accepts several stored rows per original date. Give the sheet and the
@@ -189,12 +192,16 @@ const exceptionCache = new WeakMap<
 function exceptionIndex(series: EntrySeries) {
 	const cached = exceptionCache.get(series);
 	if (cached) return cached;
-	const byDate = new Map<string, StoredException>();
+	const groups = new Map<string, StoredException[]>();
 	for (const row of series.exceptions ?? []) {
-		const previous = byDate.get(row.date);
-		const next = previous ? mergeException(row.date, [previous, row], {}) : row;
-		if (next) byDate.set(row.date, next);
-		else byDate.delete(row.date);
+		const group = groups.get(row.date);
+		if (group) group.push(row);
+		else groups.set(row.date, [row]);
+	}
+	const byDate = new Map<string, StoredException>();
+	for (const [date, rows] of groups) {
+		const next = mergeException(date, rows, {});
+		if (next) byDate.set(date, next);
 	}
 	exceptionCache.set(series, byDate);
 	return byDate;
