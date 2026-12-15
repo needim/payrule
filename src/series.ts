@@ -218,6 +218,7 @@ export interface InternalSeries<D, P> extends CompiledSeries<D, P> {
 		searchFrom: EpochDay;
 		searchTo: EpochDay;
 		isWeekend: BusinessCalendar["isWeekend"];
+		isHoliday: BusinessCalendar["isHoliday"];
 		withCachedYears: BusinessCalendar["withCachedYears"];
 		searchByYear: boolean;
 		build: (hit: Found<P>) => Occurrence<D, P>;
@@ -456,6 +457,7 @@ function seriesView<D, P>(
 			searchFrom,
 			searchTo,
 			isWeekend: (day) => calendar.isWeekend(day),
+			isHoliday: (day) => calendar.isHoliday(day),
 			withCachedYears: (read) => calendar.withCachedYears(read),
 			searchByYear,
 			build,

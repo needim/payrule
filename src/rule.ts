@@ -223,8 +223,8 @@ export interface CompiledRule {
 	 * Days outside the requested window may be omitted if positions allow.
 	 */
 	days(i: number, out: EpochDay[], lo: EpochDay, hi: EpochDay): number;
-	/** Test a weekday candidate without having to finish a week across New Year. */
-	weeklyMatch?: (day: EpochDay) => boolean;
+	/** Test one day against the full week's weekdays across New Year. */
+	weeklyMatch?: (day: EpochDay, week: readonly EpochDay[]) => boolean;
 	/** Periods advance by this many steps between occurrences. */
 	readonly step: number;
 }
@@ -419,29 +419,26 @@ export function compileRule(
 			// A week can span two holiday years. Count known working days on
 			// either side of the candidate. Only load the other year if its
 			// holidays can change whether either position selects this day.
-			const positioned = (positions: number[]) => (day: EpochDay) => {
+			const weeklyMatch = (day: EpochDay, week: readonly EpochDay[]) => {
 				if (calendar.isHoliday(day)) return false;
-				const first = startOfWeek(day, weekStart);
-				const year = fromEpochDay(day).year;
+				if (!setPos) return true;
+				const { year, month } = fromEpochDay(day);
 				let before = 0;
 				let after = 0;
 				const unknown: EpochDay[] = [];
-				for (const offset of offsets) {
-					const other = first + offset;
-					if (other === day || calendar.isWeekend(other)) continue;
-					const parts = fromEpochDay(other);
-					if (months && !months.has(parts.month)) continue;
-					if (parts.year !== year) unknown.push(other);
+				for (const other of week) {
+					if (other === day) continue;
+					if (fromEpochDay(other).year !== year) unknown.push(other);
 					else if (!calendar.isHoliday(other)) {
 						if (other < day) before++;
 						else after++;
 					}
 				}
 				// All unknown weekdays are on the same side of New Year.
-				const january = fromEpochDay(first).year !== year;
+				const january = month === 1;
 				const selected = (open: number) =>
-					positions.includes(1 + before + (january ? open : 0)) ||
-					positions.includes(-1 - after - (january ? 0 : open));
+					setPos.includes(1 + before + (january ? open : 0)) ||
+					setPos.includes(-1 - after - (january ? 0 : open));
 				const result = selected(0);
 				for (let n = 1; n <= unknown.length; n++)
 					if (selected(n) !== result)
@@ -452,9 +449,7 @@ export function compileRule(
 			};
 			return {
 				step,
-				...(dayType === "businessDay" && {
-					weeklyMatch: setPos ? positioned(setPos) : keepDayType,
-				}),
+				...(dayType === "businessDay" && { weeklyMatch }),
 				periodOf: (day) =>
 					Math.floor((startOfWeek(day, weekStart) - anchorWeek) / 7),
 				periodStart: (i) => anchorWeek + i * 7,

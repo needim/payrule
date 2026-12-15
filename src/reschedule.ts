@@ -11,7 +11,7 @@ import {
 import { compileRule, type Rule } from "./rule";
 import { writeBoundary } from "./search";
 import { DAYS, type InternalSeries } from "./series";
-import type { Timeline } from "./timeline";
+import { type Timeline, weekdayRule } from "./timeline";
 
 export interface ScheduleContext<D> {
 	compile: <P>(series: Series<D, P>) => InternalSeries<D, P>;
@@ -98,10 +98,10 @@ export function placeSchedule<D, P>(
 	// positions depend on which weekdays are actually open.
 	const selected = fromEpochDay(day);
 	const candidates = compileRule(
-		rule.byDayType === "businessDay" ? { ...rule, bySetPos: null } : rule,
+		rule.byDayType === "businessDay" ? weekdayRule(rule) : rule,
 		selected,
 		day,
-		{ isWeekend: compiled[DAYS].isWeekend, isHoliday: () => false },
+		compiled[DAYS],
 	);
 	const floor = Math.max(
 		candidates.periodStart(0),
@@ -110,7 +110,7 @@ export function placeSchedule<D, P>(
 	const until = rule.until == null ? Infinity : toDay(rule.until, "until");
 	const end = Math.min(day - 1, until);
 	const days: EpochDay[] = [];
-	candidates.days(0, days, floor, end);
+	candidates.days(0, days, -Infinity, Infinity);
 	let earliest = days.find((d) => d >= floor && d <= end) ?? day;
 	// In a split week, a December payment can block the replacement only
 	// if some position could land in December. Rank from the full week,
@@ -124,21 +124,11 @@ export function placeSchedule<D, P>(
 		fromEpochDay(earliest).year !== selected.year
 	) {
 		const january = toEpochDay(selected.year, 1, 1);
-		const december = candidates.days(
-			0,
-			[],
-			candidates.periodStart(0),
-			january - 1,
-		);
+		const december = days.filter((d) => d < january).length;
 		if (!positions.some((n) => n > 0 && n <= december)) {
-			const week = probe({
-				start: january,
-				calendar: series.calendar ?? null,
-				rule: { ...rule, bySetPos: null, count: null, until: null },
-			});
-			const open = [
-				...week.originalDays(january, candidates.periodStart(1) - 1),
-			].length;
+			const open = days.filter(
+				(d) => d >= january && !compiled[DAYS].isHoliday(d),
+			).length;
 			// Negative positions must reach past January, but still fit the week.
 			if (!positions.some((n) => -n > open && -n <= open + december))
 				earliest = january;
@@ -147,7 +137,7 @@ export function placeSchedule<D, P>(
 	const before = compiled[DAYS].previousOriginalDay(day - 1, earliest);
 	const lower = before === null ? earliest : before + 1;
 	// A start-only change stays on its date and resets the inherited rule's phase.
-	// The probes must see those same anchors when finding the last installment.
+	// The placement probe must see those anchors when finding the last installment.
 	const anchors = changes.filter(
 		(c): c is typeof c & { start: D } =>
 			c.rule === undefined && c.start != null && toDay(c.from, "from") > day,

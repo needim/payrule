@@ -50,6 +50,12 @@ export interface Segment<P> {
 	readonly patch: P | undefined;
 }
 
+// Holidays can change which weekday is first or last. Apply positions
+// only when selecting actual business days.
+export function weekdayRule<D>(rule: Rule<D>): Rule<D> {
+	return { ...copyRule(rule), byDayType: "weekday", bySetPos: null };
+}
+
 // A superset for bounding searches. Actual originals still require
 // the calendar and the rule's positions.
 export function withoutHolidays<P>(segment: Segment<P>): Segment<P> {
@@ -184,12 +190,8 @@ export function compileTimeline<D, P>(
 	const push = (from: EpochDay, field: string) => {
 		const compile = (r: Rule<D>) =>
 			compileRule(r, fromEpochDay(anchor), ruleFrom, calendar);
-		// A holiday can change which weekday is first or last in the period.
-		// Apply positions only when expanding the real, narrowed window.
 		const weekdayCandidates =
-			rule?.byDayType === "businessDay"
-				? compile({ ...copyRule(rule), byDayType: "weekday", bySetPos: null })
-				: null;
+			rule?.byDayType === "businessDay" ? compile(weekdayRule(rule)) : null;
 		segments.push({
 			from,
 			to: Math.min(seriesUntil, ruleEnd(rule, field)),
@@ -332,7 +334,8 @@ export function compileTimeline<D, P>(
 				candidates &&
 				(splitWeek || include || periodStart < first || i === finalPeriod)
 			) {
-				days.length = candidates.days(i, days, first, end);
+				// Weekly positions also count weekdays outside the query or segment.
+				days.length = candidates.days(i, days, -Infinity, Infinity);
 				if (!days.some(eligible)) continue;
 			}
 			if (state && !splitWeek && end > state.through) {
@@ -358,7 +361,7 @@ export function compileTimeline<D, P>(
 						end = Math.min(end, segment.to);
 						if (day > end) return;
 					}
-					if (!weekly(day)) continue;
+					if (!weekly(day, days)) continue;
 				}
 				last = day;
 				quietSince = Math.max(quietSince, day);
