@@ -7,6 +7,7 @@ import {
 	replacementDays,
 	replay,
 	storyDay,
+	storedOp,
 	targetsPayment,
 	type Op,
 	type Step,
@@ -66,7 +67,15 @@ export const encodeShared = async (shared: Shared): Promise<string> =>
 	PREFIX +
 	toBase64Url(
 		await pipe(
-			new TextEncoder().encode(JSON.stringify(shared)),
+			new TextEncoder().encode(
+				JSON.stringify({
+					...shared,
+					steps: shared.steps.map((step) => ({
+						...step,
+						op: storedOp(step.op),
+					})),
+				}),
+			),
 			new CompressionStream("deflate-raw"),
 		),
 	);

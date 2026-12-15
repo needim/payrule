@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vite-plus/test";
 import { createEngine, type Rule } from "../../src";
 import { recordStory, redoStory, undoStory } from "./history";
-import { initialState, scheduleAt, type PlaygroundState } from "./model";
+import {
+	canUndoOccurrence,
+	initialState,
+	scheduleAt,
+	type PlaygroundState,
+} from "./model";
 import { fromForm, toForm, type ScheduleForm } from "./schedule";
 import { decodeShared, encodeShared } from "./share";
 import { calendarSpec } from "./support";
@@ -923,6 +928,195 @@ describe("replaying the settings a person edited", () => {
 
 describe("keeping receipts attached to the original debt", () => {
 	const create = step({ type: "create", entry: seed() });
+	it("keeps getter-backed terms on a bulk edit and on the shared link", async () => {
+		class Loan {
+			get freq() {
+				return "daily" as const;
+			}
+			get count() {
+				return 3;
+			}
+		}
+		class Terms {
+			get grace() {
+				return 2;
+			}
+		}
+		class Receipt {
+			get date() {
+				return start;
+			}
+			get patch() {
+				return { amount: 350, paid: true };
+			}
+		}
+		const entry: PlaygroundState = {
+			data: initialState.data,
+			series: {
+				start,
+				rule: new Loan(),
+				payment: new Terms(),
+				exceptions: [new Receipt()],
+			},
+		};
+		const op = {
+			type: "editAll",
+			patch: { note: "Rent" },
+			overwrite: true,
+		} as const;
+		const steps = [step({ type: "create", entry }), step(op)];
+		const check = (state: PlaygroundState) => {
+			const plan = engine.compile(state.series);
+			expect(plan.size()).toBe(3);
+			expect(plan.occurrence(start)).toMatchObject({
+				dueDate: "2026-01-03",
+				patch: { amount: 350, paid: true },
+			});
+			expect(state.data.note).toBe("Rent");
+		};
+		check(applyOp(entry, op, engine));
+		check(replay(steps, engine)[1].state);
+		check((await reopen(steps))[1].state);
+		const update = { type: "setPayment", payment: new Terms() } as const;
+		expect(
+			previewSchedule(entry, update, engine).dates.map((d) => d.due),
+		).toEqual(["2026-01-03", "2026-01-04", "2026-01-05"]);
+	});
+
+	it("keeps a dated policy on its selected payment after sharing", async () => {
+		class Edit {
+			readonly type = "setPayment";
+			get date() {
+				return "2026-01-08";
+			}
+			get payment() {
+				return { grace: 3 };
+			}
+		}
+		const op = new Edit();
+		const steps = [create, step(op)];
+		for (const state of [
+			applyOp(seed(), op, engine),
+			(await reopen(steps))[1].state,
+		]) {
+			const plan = engine.compile(state.series);
+			expect(plan.occurrence(start)?.dueDate).toBe(start);
+			expect(plan.occurrence(op.date)?.dueDate).toBe("2026-01-11");
+		}
+	});
+
+	it("protects both ends of a postponement with alternate ISO keys", () => {
+		const state = applyOp(
+			seed({ freq: "monthly", count: 2 }),
+			{ type: "defer", date: start },
+			engine,
+		);
+		expect(canUndoOccurrence(state, start + "T12:00Z")).toBe(false);
+		expect(canUndoOccurrence(state, "2026-03-01T12:00Z")).toBe(false);
+	});
+
+	it("decides whether to offer undo from the combined changes on a day", () => {
+		const canUndo = (last: object) =>
+			canUndoOccurrence(
+				{
+					...seed(),
+					series: {
+						start,
+						exceptions: [
+							{ date: start, cancelled: true },
+							{ date: start + "T11:00Z", cancelled: false, ...last },
+						],
+					},
+				},
+				start,
+			);
+		expect(canUndo({})).toBe(false);
+		expect(canUndo({ patch: { paid: true } })).toBe(true);
+	});
+
+	it("updates the selected price on a moved receipt with an equivalent ISO key", async () => {
+		const second = "2026-01-08";
+		const entry: PlaygroundState = {
+			...seed(),
+			series: {
+				start,
+				rule: weekly,
+				exceptions: [
+					{
+						date: start + "T03:00+03:00",
+						moveTo: second,
+						patch: { amount: 300, paid: true },
+					},
+				],
+			},
+		};
+		const op = {
+			type: "editFollowing",
+			date: start,
+			patch: { amount: 400 },
+		} as const;
+		const direct = applyOp(entry, op, engine);
+		const [, reopened] = await reopen([
+			step({ type: "create", entry }),
+			step(op),
+		]);
+		for (const state of [direct, reopened.state]) {
+			const payments = engine.compile(state.series).between(second, second);
+			expect(payments.map((o) => [o.originalDate, o.patch])).toEqual([
+				[start, { amount: 400, paid: true }],
+				[second, { amount: 400 }],
+			]);
+		}
+		expect(canUndoOccurrence(entry, start)).toBe(true);
+	});
+
+	it.each([
+		{ type: "editFollowing", date: start },
+		{ type: "editAll", overwrite: true },
+		{ type: "editAll", overwrite: false },
+	] as const)(
+		"keeps tied payments and receipts when a note edit leaves fields undefined %j",
+		async (edit) => {
+			const second = "2026-01-08";
+			const steps = [
+				create,
+				step({
+					type: "editOnly",
+					date: start,
+					moveTo: second,
+					patch: { amount: 400 },
+				}),
+				step({ type: "editOnly", date: second, patch: { amount: 850 } }),
+				step({ type: "paidUpTo", date: second }),
+				step({
+					...edit,
+					patch: { note: "Rent", amount: undefined, paid: undefined },
+				}),
+			];
+			for (const story of [replay(steps, engine), await reopen(steps)]) {
+				expect(story.filter((s) => s.skipped)).toEqual([]);
+				const { state } = story.at(-1)!;
+				const plan = engine.compile(state.series);
+				expect(
+					plan.between(start, "2026-01-15").map((o) => {
+						const data = { ...state.data, ...o.patch };
+						return [
+							o.originalDate,
+							o.date,
+							data.amount,
+							!!data.paid,
+							data.note,
+						];
+					}),
+				).toEqual([
+					[start, second, 400, true, "Rent"],
+					[second, second, 850, true, "Rent"],
+					["2026-01-15", "2026-01-15", 100, false, "Rent"],
+				]);
+			}
+		},
+	);
+
 	const personal = step({
 		type: "editOnly",
 		date: start,

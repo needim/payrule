@@ -3,7 +3,6 @@ import {
 	createEngine,
 	type Engine,
 	isoDateAdapter,
-	type PaymentPolicy,
 	type Rule,
 } from "../../src";
 import { adapterRange } from "../../src/adapters";
@@ -12,14 +11,10 @@ import { readHolidayRule } from "../../src/holidays";
 import { compiledPatch } from "../../src/patch";
 import { DAYS, type InternalSeries } from "../../src/series";
 import {
-	copyChange,
-	copyFields,
-	copyRule,
-	copySeries,
-	EXCEPTION_KEYS,
-	POLICY_FIELDS,
-} from "../../src/records";
-import type { PlaygroundSeries, PlaygroundState } from "./model";
+	storedSeries,
+	type PlaygroundSeries,
+	type PlaygroundState,
+} from "./model";
 
 /**
  * What the export needs: the series, the calendar, and a range with what `between` returned for it,
@@ -175,35 +170,22 @@ function dateOrder(date: string) {
 // Code and test literals can only print own fields. Capture the same
 // schedule fields the engine reads, including getters on a prototype.
 function exportSeries(source: PlaygroundSeries) {
-	const terms = (row: {
-		rule?: Rule | null;
-		payment?: PaymentPolicy | null;
-	}) => {
-		if (row.rule) {
-			const rule = copyRule(row.rule);
-			if (rule.byMonth) rule.byMonth = [...rule.byMonth];
-			if (rule.byMonthDay) rule.byMonthDay = [...rule.byMonthDay];
-			if (rule.byWeekday) rule.byWeekday = [...rule.byWeekday];
-			if (rule.bySetPos) rule.bySetPos = [...rule.bySetPos];
-			row.rule = rule;
-		}
-		if (row.payment) row.payment = copyFields(row.payment, POLICY_FIELDS);
+	const copySelectors = (rule?: Rule | null) => {
+		if (!rule) return;
+		if (rule.byMonth) rule.byMonth = [...rule.byMonth];
+		if (rule.byMonthDay) rule.byMonthDay = [...rule.byMonthDay];
+		if (rule.byWeekday) rule.byWeekday = [...rule.byWeekday];
+		if (rule.bySetPos) rule.bySetPos = [...rule.bySetPos];
 	};
-	const series = copySeries(source);
-	terms(series);
-	if (series.changes)
-		series.changes = series.changes.map((change) => {
-			const row = copyChange(change);
-			terms(row);
-			if (row.patch) row.patch = compiledPatch(undefined, row.patch) ?? {};
-			return row;
-		});
-	if (series.exceptions)
-		series.exceptions = series.exceptions.map((e) => {
-			const row = copyFields(e, EXCEPTION_KEYS);
-			if (row.patch) row.patch = compiledPatch(undefined, row.patch) ?? {};
-			return row;
-		});
+	const series = storedSeries(source);
+	copySelectors(series.rule);
+	for (const row of series.changes ?? []) {
+		copySelectors(row.rule);
+		if (row.patch) row.patch = compiledPatch(undefined, row.patch) ?? {};
+	}
+	for (const row of series.exceptions ?? []) {
+		if (row.patch) row.patch = compiledPatch(undefined, row.patch) ?? {};
+	}
 	return series;
 }
 

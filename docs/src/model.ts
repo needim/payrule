@@ -2,7 +2,13 @@ import { termsAt } from "./timeline";
 import { epochDay } from "./date-labels";
 import { addDays } from "../../shared/dates";
 import { compareDates, hasDueOnOrAfter } from "../../shared/series-days";
-import { mergePatch, sameValue } from "../../src/patch";
+import { mergePatch, patchKeys, sameValue } from "../../src/patch";
+import {
+	copyChange,
+	copyFields,
+	copySeries,
+	EXCEPTION_KEYS,
+} from "../../src/records";
 import {
 	addMonthsToYearMonth,
 	daysInMonth,
@@ -17,6 +23,7 @@ import {
 	type Rule,
 	type Series,
 	isoDateAdapter,
+	mergeException,
 } from "../../src";
 
 export type EntryType = "income" | "expense";
@@ -34,6 +41,18 @@ export interface EntryData {
 
 export type Patch = Partial<EntryData>;
 export type PlaygroundSeries = Series<string, Patch>;
+
+// The engine can read terms from getters. Keep those fields when a story
+// copies its records or sends them through JSON, without combining rows.
+export function storedSeries(source: PlaygroundSeries): PlaygroundSeries {
+	const series = copySeries(source);
+	if (series.changes) series.changes = series.changes.map(copyChange);
+	if (series.exceptions)
+		series.exceptions = series.exceptions.map((e) =>
+			copyFields(e, EXCEPTION_KEYS),
+		);
+	return series;
+}
 
 // Replay rebuilds this from the story. A symbol survives edits by spread but stays out of the
 // stored JSON, the shared link and PayRule's series.
@@ -61,14 +80,19 @@ export interface PlaygroundState {
 export const isPostponed = (
 	state: PlaygroundState,
 	original: string,
-): boolean => state[postponed]?.has(original) ?? false;
+): boolean =>
+	state[postponed]?.has(
+		original.length === 10
+			? original
+			: isoDateAdapter.fromParts(isoDateAdapter.toParts(original)),
+	) ?? false;
 
 export const POSTPONED_HINT =
 	"Remove the postponement step from the story to restore this payment.";
 
 function replacementAt(state: PlaygroundState, date: string) {
 	for (const item of state[postponed]?.values() ?? [])
-		if (item.date === date) return item;
+		if (compareDates(item.date, date) === 0) return item;
 }
 
 /** Which original debt does each replacement represent?
@@ -244,7 +268,8 @@ export function editFollowing(
 	days?: number,
 	target?: string,
 ) {
-	const keys = Object.keys(patch) as (keyof Patch)[];
+	// An absent field must not unset a receipt or price on the selected row.
+	const keys = patchKeys(patch) as (keyof Patch)[];
 	const shift =
 		days === undefined
 			? undefined
@@ -263,7 +288,10 @@ export function editFollowing(
 		: days === undefined
 			? undefined
 			: null;
-	if (!moveTo && !next.series.exceptions?.some((e) => e.date === original))
+	if (
+		!moveTo &&
+		!next.series.exceptions?.some((e) => compareDates(e.date, original) === 0)
+	)
 		return next;
 	return overwriteCarried(
 		editException(engine, next, original, { unset: keys, moveTo }),
@@ -278,16 +306,18 @@ export function editAll(
 	patch: Patch,
 	overwrite: boolean,
 ): PlaygroundState {
-	const data = { ...state.data, ...patch } as EntryData;
+	const updates = mergePatch(undefined, patch) ?? {};
+	const data = { ...state.data, ...updates };
 	if (!overwrite) return { ...state, data };
+	const keys = Object.keys(updates) as (keyof Patch)[];
 	const strip = (p: Patch | null | undefined) => {
 		if (!p) return p;
 		const result = { ...p };
-		for (const key of Object.keys(patch)) delete result[key as keyof Patch];
+		for (const key of keys) delete result[key];
 		return result;
 	};
 	return {
-		...overwriteCarried(state, Object.keys(patch) as (keyof Patch)[]),
+		...overwriteCarried(state, keys),
 		data,
 		series: clean({
 			...state.series,
@@ -458,8 +488,13 @@ export function setPaid(
 }
 
 export function canUndoOccurrence(state: PlaygroundState, date: string) {
-	const row = state.series.exceptions?.find((e) => e.date === date);
-	if (!row || isPostponed(state, date)) return false;
+	if (isPostponed(state, date)) return false;
+	const rows = state.series.exceptions?.filter(
+		(e) => compareDates(e.date, date) === 0,
+	);
+	if (!rows?.length) return false;
+	const row = mergeException(date, rows, {});
+	if (!row) return false;
 	if (row.cancelled || row.moveTo || row.dueDate) return true;
 	const carried = replacementAt(state, date)?.carried;
 	return !sameValue(row.patch ?? {}, carried ?? {});

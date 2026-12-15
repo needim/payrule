@@ -1,5 +1,6 @@
 import { dayDiff, utc } from "../../shared/dates";
 import { compareDates, ruleDays, seriesDays } from "../../shared/series-days";
+import { copyFields, copyTerms } from "../../src/records";
 import { termsAt } from "./timeline";
 import {
 	isoDateAdapter,
@@ -31,6 +32,7 @@ import {
 	setPaid,
 	setPayment,
 	setSchedule,
+	storedSeries,
 	undoOccurrence,
 	withEnd,
 } from "./model";
@@ -124,8 +126,44 @@ export interface Step {
 export const storyDay = (raw: string) =>
 	isoDateAdapter.fromParts(isoDateAdapter.toParts(raw));
 
+const storedEntry = (entry: PlaygroundState): PlaygroundState => ({
+	...entry,
+	series: storedSeries(entry.series),
+});
+
+export function storedOp(source: Op): Op {
+	if (source.type === "create" && source.entry)
+		return { ...source, type: source.type, entry: storedEntry(source.entry) };
+	if (
+		source.type === "setSchedule" ||
+		source.type === "scheduleFrom" ||
+		source.type === "setPayment"
+	)
+		return copyTerms(source, [
+			"type",
+			"date",
+			"start",
+			"rule",
+			"payment",
+			"fields",
+			"change",
+			"end",
+		]);
+	return copyFields(source, [
+		"type",
+		"date",
+		"dates",
+		"patch",
+		"paid",
+		"days",
+		"moveTo",
+		"overwrite",
+		"scenarioId",
+	]);
+}
+
 export function opDays(source: Op): Op {
-	const op = { ...source };
+	const op = storedOp(source);
 	if ("date" in op && op.date) op.date = storyDay(op.date);
 	if ("start" in op) op.start = storyDay(op.start);
 	if ("moveTo" in op && op.moveTo) op.moveTo = storyDay(op.moveTo);
@@ -433,7 +471,7 @@ export function applyOp(
 	op: Op,
 	engine: Engine<string>,
 ): PlaygroundState {
-	return applyStep(state, op, engine).state;
+	return applyStep(storedEntry(state), op, engine).state;
 }
 
 function applyStep(
@@ -618,7 +656,7 @@ export function previewSchedule(
 			}
 			return dates;
 		};
-		const updated = applyStep(state, op, engine);
+		const updated = applyStep(storedEntry(state), op, engine);
 		const after = payments(updated.state);
 		const preview = {
 			dates: after.slice(0, 3),
