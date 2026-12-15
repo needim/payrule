@@ -14,8 +14,10 @@ import {
 	type Entry,
 	type EntryOccurrence,
 	compiledOf,
+	compiledThrough,
 	exceptionOf,
 	exceptionsOf,
+	occurrenceAt,
 } from "./model.ts";
 import { protectedPrice } from "./prices.ts";
 
@@ -112,7 +114,7 @@ export function rowOf(
 	originalDate: string,
 	today: string,
 ): Row | null {
-	const occurrence = compiledOf(engine, entry.series).occurrence(originalDate);
+	const occurrence = occurrenceAt(engine, entry.series, originalDate);
 	return occurrence ? toRow(engine, entry, occurrence, today) : null;
 }
 
@@ -138,7 +140,34 @@ export const provisional = (
 	engine: Engine<string>,
 	entry: Entry,
 	originalDate: string,
-): boolean => compiledOf(engine, entry.series).provisional(originalDate);
+): boolean =>
+	compiledThrough(engine, entry.series, originalDate).provisional(originalDate);
+
+// Moves and cancellations still use one original each. With a single count
+// we need at most that many originals through the selection, plus its neighbors.
+function nearbyPlan(
+	engine: Engine<string>,
+	{ series }: Entry,
+	originalDate: string,
+	each: number,
+) {
+	const { rule } = series;
+	if (
+		rule?.byDayType === "businessDay" &&
+		rule.count &&
+		!series.changes?.some((change) => change.rule !== undefined)
+	) {
+		const prefix = compiledThrough(engine, series, originalDate);
+		const through = prefix.size();
+		if (through !== null) {
+			if (!each || through === rule.count) return prefix;
+			const count = through + each;
+			if (count < rule.count)
+				return engine.compile({ ...series, rule: { ...rule, count } });
+		}
+	}
+	return compiledOf(engine, series);
+}
 
 // Pad both ends to keep the selected original in the center.
 export function around(
@@ -148,7 +177,7 @@ export function around(
 	today: string,
 	each: number,
 ): (Row | null)[] {
-	const compiled = compiledOf(engine, entry.series);
+	const compiled = nearbyPlan(engine, entry, originalDate, each);
 	const before: (string | null)[] = [];
 	const after: (string | null)[] = [];
 	let back: string | null = originalDate;
@@ -159,9 +188,10 @@ export function around(
 		before.unshift(back);
 		after.push(ahead);
 	}
-	return [...before, originalDate, ...after].map((date) =>
-		date ? rowOf(engine, entry, date, today) : null,
-	);
+	return [...before, originalDate, ...after].map((date) => {
+		const row = date && compiled.occurrence(date);
+		return row ? toRow(engine, entry, row, today) : null;
+	});
 }
 
 export const monthRows = (
@@ -221,15 +251,25 @@ export function remindersDue(
 	const order = new Map(entries.map((entry, i) => [entry, i]));
 	return [...groups]
 		.flatMap(([name, group]) => {
-			const [from = today] = engine
-				.calendar(name)
-				.reminderDates(today, options);
-			return engine.remindersBetween(
-				group.map(outstanding),
-				from,
-				today,
-				options,
-			);
+			const calendar = engine.calendar(name);
+			const plans = group.map(outstanding);
+			let from = today;
+			if (setting.unit === "businessDays") {
+				for (let left = setting.before; left > 0;) {
+					// A reminder sent last year is already pending. We only need
+					// to know whether the due date is within N business days,
+					// including any intervening weekends and holidays.
+					if (from.endsWith("-01-01")) {
+						const last = calendar.addBusinessDays(today, setting.before);
+						return engine.between(plans, today, last, { by: "dueDate" });
+					}
+					from = addDays(from, -1);
+					if (calendar.isBusinessDay(from)) left--;
+				}
+			} else {
+				[from = today] = calendar.reminderDates(today, options);
+			}
+			return engine.remindersBetween(plans, from, today, options);
 		})
 		.filter((row) => compareDates(row.dueDate, today) >= 0)
 		.map(({ key, ...row }) => toRow(engine, key, row, today))

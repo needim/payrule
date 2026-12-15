@@ -250,6 +250,39 @@ describe("reading", () => {
 		});
 	});
 
+	test("pending reminders in January do not need last December's calendar", () => {
+		const local = createEngine({
+			calendars: {
+				tr: {
+					holidays(year) {
+						if (year < 2025) throw new Error("Missing holidays " + year);
+						return [year + "-01-01"];
+					},
+				},
+			},
+		});
+		const entries = [
+			once("past", "2025-12-31", 100, "expense"),
+			once("holiday", "2026-01-01", 200, "expense"),
+			once("friday", "2026-01-02", 300, "expense"),
+			once("weekend", "2026-01-04", 400, "expense"),
+			once("monday", "2026-01-05", 500, "expense"),
+			once("tuesday", "2026-01-06", 600, "expense"),
+		];
+		const pending = (day: string, before: number) =>
+			remindersDue(local, entries, day, { before, unit: "businessDays" }).map(
+				(row) => row.entry.id,
+			);
+		expect(pending("2026-01-01", 1)).toEqual(["holiday", "friday"]);
+		expect(pending("2026-01-01", 2)).toEqual([
+			"holiday",
+			"friday",
+			"weekend",
+			"monday",
+		]);
+		expect(pending("2026-01-02", 1)).toEqual(["friday", "weekend", "monday"]);
+	});
+
 	test("a reminder still shows on the due day when an entry's calendar closed earlier", () => {
 		const day = "2026-05-04";
 		const calendars = createEngine({

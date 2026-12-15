@@ -10,9 +10,11 @@ import {
 } from "../src/entry-form.ts";
 import { changeCalendar, PriceConflict } from "../src/installments.ts";
 import {
+	around,
 	installment,
 	monthRows,
 	nextDue,
+	provisional,
 	rowOf,
 	totals,
 } from "../src/ledger.ts";
@@ -77,6 +79,71 @@ function active(entry: Entry, calendar = engine) {
 			: [[date, item.patch?.amount ?? entry.amount, item.patch?.paid ?? false]];
 	});
 }
+
+describe("nearby installments on a long business-day loan", () => {
+	const limited = createEngine({
+		calendars: {
+			tr: {
+				covers: { from: "2026-01-01", to: "2026-06-30" },
+				holidays(year) {
+					if (year > 2027) throw new Error("Missing year " + year);
+					return [];
+				},
+			},
+		},
+	});
+	const june = "2026-06-01";
+	const july = "2026-07-01";
+	const august = "2026-08-03";
+	const entry = loan("firstBusinessDay", june, 36);
+	it("opens the selected row without counting the last installment", () => {
+		expect(rowOf(limited, entry, june, june)).toMatchObject({
+			amount: 1000,
+			status: "today",
+			occurrence: { dueDate: june },
+		});
+	});
+	it("checks holiday coverage only through the selected installment", () => {
+		expect(provisional(limited, entry, june)).toBe(false);
+		expect(provisional(limited, entry, july)).toBe(true);
+	});
+	it("looks ahead only as far as the requested original neighbors", () => {
+		const full = makeEngine(false);
+		const cancelled = cancelOccurrence(full, entry, july, "one");
+		const moved = moveOccurrence(full, cancelled, august, june);
+		expect(
+			around(limited, moved, june, june, 2).map(
+				(row) =>
+					row && [
+						row.occurrence.originalDate,
+						row.occurrence.dueDate,
+						row.status,
+					],
+			),
+		).toEqual([
+			null,
+			null,
+			[june, june, "today"],
+			[july, july, "cancelled"],
+			[august, june, "today"],
+		]);
+		expect(
+			around(limited, moved, august, june, 2).map(
+				(row) => row?.occurrence.originalDate ?? null,
+			),
+		).toEqual([june, july, august, "2026-09-01", "2026-10-01"]);
+		const ended = { ...moved, series: { ...moved.series, until: august } };
+		expect(installment(limited, ended, august)).toEqual({
+			number: 3,
+			total: 3,
+		});
+		expect(
+			around(limited, ended, august, june, 2).map(
+				(row) => row?.occurrence.originalDate ?? null,
+			),
+		).toEqual([june, july, august, null, null]);
+	});
+});
 
 describe("the entry form on leap day", () => {
 	const day = "2028-02-01";
