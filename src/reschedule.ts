@@ -101,11 +101,11 @@ export function placeSchedule<D, P>(
 		monthly: toEpochDay(year, month, 1),
 		yearly: toEpochDay(year, 1, 1),
 	}[rule.freq];
-	const before = compiled.previousOriginal(originalDate);
-	const lower = Math.max(
-		period,
-		before === null ? toDay(series.start, "start") : toDay(before, "date") + 1,
-	);
+	// Only an earlier installment in this period can block the new date.
+	// Looking past it can require holiday data from a long-ended schedule.
+	const floor = Math.max(period, toDay(series.start, "start"));
+	const before = compiled[DAYS].previousOriginalDay(day - 1, floor);
+	const lower = before === null ? floor : before + 1;
 	// A start-only change stays on its date and resets the inherited rule's phase.
 	// The probes must see those same anchors when finding the last installment.
 	const anchors = changes.filter(

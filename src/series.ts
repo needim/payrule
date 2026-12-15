@@ -219,6 +219,7 @@ export interface InternalSeries<D, P> extends CompiledSeries<D, P> {
 		orphansWhere(include: (day: EpochDay) => boolean): Orphan<D>[];
 		continues: Timeline<P>["continues"];
 		originals: Timeline<P>["originalDays"];
+		previousOriginalDay: Timeline<P>["previousOriginalDay"];
 		tail: Timeline<P>["tail"];
 		verifyInstallments(retained: ReadonlyMap<EpochDay, number>): void;
 	};
@@ -416,6 +417,7 @@ function seriesView<D, P>(
 			listedHolidays: calendar.listedHolidays,
 			build,
 			originals: originalDays,
+			previousOriginalDay,
 			verifyInstallments(retained) {
 				const counts = new Map<EpochDay, number>();
 				for (const s of timeline.segments) {

@@ -6,6 +6,75 @@ const engine = createEngine();
 const start = "2026-01-01";
 
 describe("rescheduleFrom", () => {
+	it.each([
+		[{ freq: "daily" }, ["2026-06-15", "2026-06-16"]],
+		[{ freq: "weekly", byWeekday: ["FR"] }, ["2026-06-19", "2026-06-26"]],
+		[{ freq: "monthly", byMonthDay: [5] }, ["2026-06-05", "2026-07-05"]],
+		[
+			{ freq: "yearly", byMonth: [3], byMonthDay: [5] },
+			["2026-03-05", "2027-03-05"],
+		],
+	] satisfies [Rule, string[]][])(
+		"does not reopen a past holiday calendar when switching to %j after a pause",
+		(rule, expected) => {
+			const day = "2026-06-15";
+			const plan: Series = {
+				start: "2020-01-01",
+				rule: { freq: "daily", byDayType: "businessDay" },
+				changes: [
+					{ from: "2020-02-01", rule: null },
+					{ from: day, patch: { amount: 95 } },
+					{
+						from: day,
+						rule: { freq: "monthly", count: 2 },
+						patch: { amount: 80 },
+					},
+				],
+			};
+			const limited = createEngine({
+				calendars: {
+					default: {
+						holidays(year) {
+							throw new Error("Unexpected holiday lookup in " + year);
+						},
+					},
+				},
+			});
+			for (const input of [plan, limited.compact(plan)]) {
+				const saved = limited.rescheduleFrom(input, day, rule);
+				const next = limited.compile(saved);
+				expect([...next.originals(start)]).toEqual(expected);
+				for (const date of expected)
+					expect(next.occurrence(date)?.patch?.amount).toBe(
+						date < day ? 80 : 95,
+					);
+			}
+		},
+	);
+
+	it("still checks a business-day installment within the replacement period", () => {
+		const from = "2026-06-15";
+		const plan: Series = {
+			start: "2026-06-01",
+			rule: { freq: "daily", byDayType: "businessDay", until: "2026-06-05" },
+			changes: [{ from, rule: { freq: "monthly", count: 2 } }],
+		};
+		const rule: Rule = { freq: "monthly", byMonthDay: [5, 10] };
+		const moved = (e: typeof engine) =>
+			e.compile(e.rescheduleFrom(plan, from, rule));
+		expect([...moved(engine).originals("2026-06-06")]).toEqual([
+			"2026-06-10",
+			"2026-07-05",
+		]);
+		const closed = createEngine({
+			calendars: { default: { holidays: ["2026-06-05"] } },
+		});
+		expect([...moved(closed).originals("2026-06-05")]).toEqual([
+			"2026-06-05",
+			"2026-06-10",
+		]);
+	});
+
 	it("rejects a retained installment beyond the adapter's last date", () => {
 		const date = "+999999-12-30";
 		const plan: Series = { start: date, rule: { freq: "daily", count: 2 } };

@@ -78,7 +78,7 @@ export interface Timeline<P> {
 	originalSegment: (day: EpochDay) => Segment<P> | null;
 	originalDays: (from?: EpochDay, to?: EpochDay) => Generator<EpochDay>;
 	nextOriginalDay: (from: EpochDay) => EpochDay | null;
-	previousOriginalDay: (upTo: EpochDay) => EpochDay | null;
+	previousOriginalDay: (upTo: EpochDay, from?: EpochDay) => EpochDay | null;
 	ordinal: (day: EpochDay) => number | null;
 	size: () => number | null;
 	tail: () => { size: number; last: EpochDay | undefined } | null;
@@ -371,14 +371,17 @@ export function compileTimeline<D, P>(
 		}
 	};
 
-	/** Searched backwards in spans that double, down to the start. */
-	const previousOriginalDay = (upTo: EpochDay): EpochDay | null => {
+	/** Searched backwards in spans that double, down to the requested lower bound. */
+	const previousOriginalDay = (
+		upTo: EpochDay,
+		from = start,
+	): EpochDay | null => {
 		let i = segmentIndex(upTo);
 		for (let current = segments[i]; current; current = segments[--i]) {
 			const segment = current;
 			const byYear = segment.businessDays && calendar.irregular;
 			const [last] = searchRows(
-				segment.from,
+				Math.max(segment.from, from),
 				1,
 				Math.min(upTo, segment.to),
 				byYear,
@@ -394,6 +397,7 @@ export function compileTimeline<D, P>(
 				},
 			);
 			if (last !== undefined) return last;
+			if (segment.from <= from) break;
 		}
 		return null;
 	};
