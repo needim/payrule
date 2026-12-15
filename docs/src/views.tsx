@@ -1,14 +1,30 @@
-import { addDays, dayDiff, utc } from "../../shared/dates";
+import { addDays } from "../../shared/dates";
+import { compareDates } from "../../shared/series-days";
 import {
 	HoverCard,
 	HoverCardContent,
 	HoverCardTrigger,
 } from "@ui-sdk/react/hover-card";
 import { Fragment, type ReactElement, useMemo, useState } from "react";
-import type { Engine, Occurrence, Reminder } from "../../src";
+import {
+	isoDateAdapter,
+	type Engine,
+	type Occurrence,
+	type Reminder,
+} from "../../src";
+import {
+	addMonthsToYearMonth,
+	daysInMonth as daysIn,
+} from "../../src/calendar";
 import type { Derivation } from "./explain";
 import { initialState, type Patch, type PlaygroundState } from "./model";
-import { formatDate, MONTHS, WEEKDAYS, isoWeekday } from "./date-labels";
+import {
+	epochDay,
+	formatDate,
+	MONTHS,
+	WEEKDAYS,
+	isoWeekday,
+} from "./date-labels";
 import { type Op, replay, type Step } from "./story";
 import { Button, Modal } from "./ui";
 import {
@@ -47,14 +63,8 @@ export function WithHolidays({ text }: { text: string }) {
 	);
 }
 
-const pad = (n: number) => String(n).padStart(2, "0");
-const iso = (y: number, m: number, d: number) =>
-	`${String(y).padStart(4, "0")}-${pad(m)}-${pad(d)}`;
-function daysIn(y: number, m: number) {
-	const month = utc(iso(y, m, 1));
-	month.setUTCMonth(m, 0);
-	return month.getUTCDate();
-}
+const iso = (year: number, month: number, day: number) =>
+	isoDateAdapter.fromParts({ year, month, day });
 
 export function Derivations({ items }: { items: Derivation[] }) {
 	return (
@@ -165,40 +175,47 @@ export const statusOf = (row: Row, today: string): Status =>
 		? "deleted"
 		: row.data.paid
 			? "paid"
-			: row.occurrence.dueDate < today
+			: compareDates(row.occurrence.dueDate, today) < 0
 				? "overdue"
 				: "unpaid";
 
-const monthKey = (date: string) => date.slice(0, 7);
+// Count from January of year zero so adjacent months stay ordered across signed ISO years.
+function monthKey(date: string) {
+	const { year, month } = isoDateAdapter.toParts(date);
+	return year * 12 + month - 1;
+}
+const monthParts = (key: number) => addMonthsToYearMonth(0, 1, key);
 
 // Render months with a payment or due date. A sparse schedule or a long grace period
 // can span years, so draw each band only where it crosses a visible month.
 function monthsOf(rows: Row[]) {
-	const months = new Set<string>();
+	const months = new Set<number>();
 	const bands = rows.map((row) => {
 		const { date, dueDate } = row.occurrence;
-		months.add(monthKey(date));
-		months.add(monthKey(dueDate));
-		return date <= dueDate
-			? { row, first: date, last: dueDate }
-			: { row, first: dueDate, last: date };
+		const [first, last] =
+			compareDates(date, dueDate) <= 0 ? [date, dueDate] : [dueDate, date];
+		const from = monthKey(first),
+			to = monthKey(last);
+		months.add(from);
+		months.add(to);
+		return { row, first, last, from, to };
 	});
-	return [...months].sort().map((month) => {
-		const [y, m] = month.split("-").map(Number);
-		return {
-			y,
-			m,
-			bands: bands.filter(
-				(b) => monthKey(b.first) <= month && month <= monthKey(b.last),
-			),
-		};
-	});
+	return [...months]
+		.sort((a, b) => a - b)
+		.map((month) => {
+			const { year: y, month: m } = monthParts(month);
+			return {
+				y,
+				m,
+				bands: bands.filter((b) => b.from <= month && month <= b.to),
+			};
+		});
 }
 
 function dayRole({ date, dueDate }: Row["occurrence"], day: string) {
 	if (day === date) return day === dueDate ? "date, due" : "date";
 	if (day === dueDate) return "due";
-	return day < date ? "until date" : "until due";
+	return compareDates(day, date) < 0 ? "until date" : "until due";
 }
 
 function dayMarker(row: Row, date: string, today: string, width: number) {
@@ -216,7 +233,7 @@ function dayMarker(row: Row, date: string, today: string, width: number) {
 			),
 		};
 	}
-	const offset = dayDiff(row.occurrence.date, date);
+	const offset = epochDay(date) - epochDay(row.occurrence.date);
 	return {
 		row,
 		tag: <span className={`cal-tag ${status} is-due`}>due</span>,
@@ -305,7 +322,9 @@ export function MonthView({
 								const holiday = useHolidays ? holidayName(date) : undefined;
 								const closed = !!holiday || weekendDays.includes(weekday);
 								const here = bands.filter(
-									(b) => b.first <= date && date <= b.last,
+									(b) =>
+										compareDates(b.first, date) <= 0 &&
+										compareDates(date, b.last) <= 0,
 								);
 								const covered = here.map((b) => b.row);
 								const multiple = covered.length > 1;
@@ -590,19 +609,16 @@ export function CashFlow({
 	entries: Companion[];
 	today: string;
 }) {
-	const [ty, tm] = today.split("-").map(Number) as [number, number];
-	const months = Array.from({ length: 12 }, (_, i) => {
-		const index = ty * 12 + (tm - 1) - 5 + i;
-		return iso(Math.floor(index / 12), (index % 12) + 1, 1).slice(0, 7);
-	});
-	const from = `${months[0]}-01`;
-	const last = months[months.length - 1] ?? "";
-	const [ly, lm] = last.split("-").map(Number) as [number, number];
-	const to = iso(ly, lm, daysIn(ly, lm));
+	const now = monthKey(today);
+	const months = Array.from({ length: 12 }, (_, i) => now - 5 + i);
+	const first = monthParts(months[0]);
+	const last = monthParts(months[months.length - 1]);
+	const from = iso(first.year, first.month, 1);
+	const to = iso(last.year, last.month, daysIn(last.year, last.month));
 
 	const live = entries.filter((e) => !e.state.removed);
 	const items = live.map((e) => ({ key: e.key, series: e.state.series }));
-	const byMonth = new Map<string, Map<string, Share>>();
+	const byMonth = new Map<number, Map<string, Share>>();
 	let error: string | undefined;
 	try {
 		const occurrences = engine.between(items, from, to, { by: "dueDate" });
@@ -680,7 +696,6 @@ export function CashFlow({
 	const scale = Math.max(1, ...rows.flatMap((r) => [r.inflow, r.outflow]));
 	const totalIn = rows.reduce((a, r) => a + r.inflow, 0);
 	const totalOut = rows.reduce((a, r) => a + r.outflow, 0);
-	const now = monthKey(today);
 
 	const signed = (n: number) =>
 		n === 0 ? "—" : `${n > 0 ? "+" : "−"}${formatMoney(Math.abs(n))}`;
@@ -780,7 +795,7 @@ export function CashFlow({
 				</thead>
 				<tbody>
 					{rows.map((r) => {
-						const [y, m] = r.month.split("-").map(Number) as [number, number];
+						const { year: y, month: m } = monthParts(r.month);
 						return (
 							<Fragment key={r.month}>
 								{r.month === now && (

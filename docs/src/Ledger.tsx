@@ -1,4 +1,5 @@
 import { orderedChanges } from "../../shared/ordered-changes";
+import { compareDates } from "../../shared/series-days";
 import { termsAt, type StoredChange } from "./timeline";
 import { formatDate } from "./date-labels";
 import { CalendarClock, Pencil } from "lucide-react";
@@ -82,7 +83,7 @@ export function OccurrenceTable({
 		row.changeStarts.some(({ change }) => change.patch?.amount !== undefined);
 
 	const firstUpcoming = rows.find(
-		(r) => (r.occurrence?.date ?? r.original) >= today,
+		(r) => compareDates(r.occurrence?.date ?? r.original, today) >= 0,
 	);
 	return (
 		<div className="table-wrap">
@@ -166,7 +167,7 @@ export function OccurrenceTable({
 								<tr
 									className={[
 										row.cancelled ? "cancelled" : "",
-										date < today ? "is-past" : "",
+										compareDates(date, today) < 0 ? "is-past" : "",
 										`seg${segmentTone(row.segment)}`,
 									].join(" ")}
 									onClick={() => onOpen(row)}

@@ -1,5 +1,5 @@
-import type { WeekdayCode } from "../../src";
-import { weekdayOf } from "../../shared/dates";
+import { isoDateAdapter, type WeekdayCode } from "../../src";
+import { dayOfWeek, toEpochDay } from "../../src/calendar";
 
 export const WEEKDAYS: { code: WeekdayCode; short: string; long: string }[] = [
 	{ code: "MO", short: "Mon", long: "Monday" },
@@ -31,12 +31,17 @@ export const WEEKDAY_OPTIONS = WEEKDAYS.map(({ code, short }) => ({
 	label: short,
 }));
 
-// PayRule counts weekdays from Monday (1) to Sunday (7).
-export const isoWeekday = (iso: string) => weekdayOf(iso) || 7;
+export function epochDay(iso: string) {
+	const { year, month, day } = isoDateAdapter.toParts(iso);
+	return toEpochDay(year, month, day);
+}
+export const isoWeekday = (iso: string) => dayOfWeek(epochDay(iso));
 export const weekdayLabel = (iso: string) => WEEKDAYS[isoWeekday(iso) - 1];
 
 export function formatDate(iso: string, withWeekday = false): string {
-	const [year, month, day] = iso.split("-");
+	const year = iso.slice(0, -6),
+		month = iso.slice(-5, -3),
+		day = iso.slice(-2);
 	const text = `${day} ${MONTHS[Number(month) - 1]} ${year}`;
 	return withWeekday ? `${weekdayLabel(iso)?.short}, ${text}` : text;
 }

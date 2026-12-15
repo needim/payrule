@@ -1,9 +1,9 @@
 import { termsAt } from "./timeline";
-import { addDays } from "../../shared/dates";
-import type { Calendar, Engine } from "../../src";
+import { fromEpochDay } from "../../src/calendar";
+import { isoDateAdapter, type Calendar, type Engine } from "../../src";
 import type { PlaygroundState } from "./model";
 import { dayUnit, describe } from "./schedule";
-import { formatDate, weekdayLabel } from "./date-labels";
+import { epochDay, formatDate, weekdayLabel } from "./date-labels";
 import { HOLIDAYS_KNOWN, holidayName, type Row } from "./support";
 
 /** One step from the rule's date to the due date. */
@@ -64,7 +64,9 @@ export function derive(
 	if (shift !== 0 && shiftFrom) {
 		steps.push({
 			label: "Shifted",
-			date: addDays(row.original, shift),
+			date: isoDateAdapter.fromParts(
+				fromEpochDay(epochDay(row.original) + shift),
+			),
 			why: `${shift > 0 ? "+" : ""}${shift} ${dayUnit(shift)}, by the change from ${formatDate(shiftFrom)} on`,
 		});
 	}
@@ -95,6 +97,7 @@ export function derive(
 			engine
 				.compile({
 					start: occurrence.date,
+					calendar: series.calendar,
 					payment: { grace, graceUnit: payment?.graceUnit ?? "days" },
 				})
 				.between(occurrence.date, occurrence.date)[0]?.dueDate ??
@@ -106,7 +109,10 @@ export function derive(
 		});
 	}
 	if (occurrence.dueDate !== beforeRoll) {
-		const reason = closedBecause(beforeRoll, engine.calendar());
+		const reason = closedBecause(
+			beforeRoll,
+			engine.calendar(series.calendar ?? undefined),
+		);
 		steps.push({
 			label: "Rolled",
 			date: occurrence.dueDate,

@@ -612,9 +612,9 @@ export function scheduleAt(
 		!rule.byDayType &&
 		(rule.freq === "monthly" || rule.freq === "yearly")
 	) {
-		rule.byMonthDay = [Number(anchor.slice(8, 10))];
-		if (rule.freq === "yearly" && !rule.byMonth?.length)
-			rule.byMonth = [Number(anchor.slice(5, 7))];
+		const { month, day } = isoDateAdapter.toParts(anchor);
+		rule.byMonthDay = [day];
+		if (rule.freq === "yearly" && !rule.byMonth?.length) rule.byMonth = [month];
 	}
 	return { rule, payment, anchor, source };
 }

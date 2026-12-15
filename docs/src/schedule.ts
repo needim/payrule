@@ -2,6 +2,7 @@ import { formatDate, weekdayLabel, WEEKDAYS } from "./date-labels";
 import { parseWeekday } from "../../src/weekdays";
 import {
 	describeRule,
+	isoDateAdapter,
 	type PaymentPolicy,
 	type Rule,
 	type WeekdayCode,
@@ -126,15 +127,15 @@ export function toForm(
 	rule: Rule | null | undefined,
 	payment?: PaymentPolicy | null,
 ): ScheduleForm {
-	const startDay = Number(start.slice(8, 10));
+	const { month, day } = isoDateAdapter.toParts(start);
 	const form: ScheduleForm = {
 		freq: rule?.freq ?? "none",
 		interval: rule?.interval ?? 1,
 		weekdays: [weekdayLabel(start).code],
 		weekStart: rule?.weekStart ?? "MO",
-		months: [Number(start.slice(5, 7))],
+		months: [month],
 		dayMode: "monthDay",
-		monthDay: startDay,
+		monthDay: day,
 		position: 1,
 		target: "day",
 		start,

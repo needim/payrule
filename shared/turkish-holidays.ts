@@ -1,3 +1,6 @@
+import { isoDateAdapter } from "../src";
+import { compareDates } from "./series-days";
+
 interface Name {
 	tr: string;
 	en: string;
@@ -85,14 +88,14 @@ export const holidayNames = [
 ];
 
 function annual(year: number) {
-	return fixed.filter(({ rule }) => year >= (rule.fromYear ?? 0));
+	return fixed.filter(
+		({ rule }) => rule.fromYear === undefined || year >= rule.fromYear,
+	);
 }
 
 // A feast can coincide with a fixed holiday, as on 19 May 2027.
 export function holidaysOn(date: string): Name[] {
-	const year = Number(date.slice(0, 4)),
-		month = Number(date.slice(5, 7)),
-		day = Number(date.slice(8, 10));
+	const { year, month, day } = isoDateAdapter.toParts(date);
 	const found: Name[] = annual(year).filter(
 		({ rule }) => rule.month === month && rule.day === day,
 	);
@@ -106,18 +109,20 @@ export function holidaysBetween(
 	to: string,
 ): { date: string; name: string }[] {
 	const found: { date: string; name: string }[] = [];
-	const pad = (n: number) => String(n).padStart(2, "0");
-	for (
-		let year = Number(from.slice(0, 4));
-		year <= Number(to.slice(0, 4));
-		year++
-	) {
+	const inRange = (date: string) =>
+		compareDates(date, from) >= 0 && compareDates(date, to) <= 0;
+	const last = isoDateAdapter.toParts(to).year;
+	for (let year = isoDateAdapter.toParts(from).year; year <= last; year++) {
 		for (const { rule, en } of annual(year)) {
-			const date = `${String(year).padStart(4, "0")}-${pad(rule.month)}-${pad(rule.day)}`;
-			if (date >= from && date <= to) found.push({ date, name: en });
+			const date = isoDateAdapter.fromParts({
+				year,
+				month: rule.month,
+				day: rule.day,
+			});
+			if (inRange(date)) found.push({ date, name: en });
 		}
 	}
 	for (const [date, { en }] of feasts)
-		if (date >= from && date <= to) found.push({ date, name: en });
-	return found.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+		if (inRange(date)) found.push({ date, name: en });
+	return found.sort((a, b) => compareDates(a.date, b.date));
 }

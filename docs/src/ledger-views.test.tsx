@@ -2,6 +2,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { assert, expect, it } from "vite-plus/test";
 import { createEngine } from "../../src";
 import { describeComparison, ScheduleEditor } from "./components";
+import { OccurrenceTable } from "./Ledger";
 import { rowMarks } from "./marks";
 import type { PlaygroundState } from "./model";
 import { SCENARIOS } from "./scenarios";
@@ -21,7 +22,13 @@ import {
 	type Step,
 } from "./story";
 import { buildRows, calendarSpec } from "./support";
-import { CashFlow, flowCompanions, MonthView, type Companion } from "./views";
+import {
+	CashFlow,
+	flowCompanions,
+	MonthView,
+	statusOf,
+	type Companion,
+} from "./views";
 
 const engine = createEngine({
 	calendars: { default: calendarSpec([6, 7], true) },
@@ -309,6 +316,70 @@ const calendar = (state: PlaygroundState, limit: number) => {
 		/>,
 	);
 };
+
+it.each([
+	{
+		start: "9999-12-31",
+		payment: { grace: 1 },
+		due: "01 Jan +010000",
+		label: "Jan 10000",
+		status: "unpaid",
+		offset: "+1d",
+		months: ["Dec 9999", "Jan 10000"],
+	},
+	{
+		start: "0000-01-01",
+		payment: { roll: "preceding" },
+		due: "31 Dec -000001",
+		label: "Dec -1",
+		status: "overdue",
+		offset: "−1d",
+		months: ["Dec -1", "Jan 0"],
+	},
+] as const)(
+	"keeps a due date across the year boundary from $start in both calendars",
+	({ start, payment, due, label, status, offset, months }) => {
+		const state = {
+			data: entry(sample("invoice")).data,
+			series: { start, payment },
+		};
+		const { rows } = buildRows(state, engine.compile(state.series), 1);
+		expect(statusOf(rows[0], start)).toBe(status);
+		const html = flow(state, start);
+		expect(html).not.toContain('class="error"');
+		expect(month(html, label)).toContain(`${label} +₺48.000`);
+		const grid = calendar(state, 1);
+		expect(
+			[...grid.matchAll(/class="month" aria-label="([^"]+)"/g)].map(
+				(match) => match[1],
+			),
+		).toEqual(months);
+		expect(grid).toContain(`aria-label="${due}"`);
+		expect(text(grid)).toContain(`#01 ${offset}`);
+	},
+);
+
+it("places Today between a December payment and the next one in year 10000", () => {
+	const state: PlaygroundState = {
+		data: entry(sample("invoice")).data,
+		series: { start: "9999-12-30", rule: { freq: "monthly", count: 2 } },
+	};
+	const { rows } = buildRows(state, engine.compile(state.series), 2);
+	const html = renderToStaticMarkup(
+		<OccurrenceTable
+			rows={rows}
+			data={state.data}
+			series={state.series}
+			today="9999-12-31"
+			useHolidays={false}
+			explain={() => []}
+			onOpen={() => {}}
+			onTogglePaid={() => {}}
+		/>,
+	);
+	expect(text(html)).toMatch(/30 Dec 9999.*Today.*30 Jan \+010000/);
+	expect(html.match(/is-past/g)).toHaveLength(1);
+});
 
 it("includes the first unpaid year and extends a sparse calendar with the list", () => {
 	const insurance = entry(sample("insurance"));

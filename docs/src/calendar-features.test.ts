@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vite-plus/test";
 import { createEngine } from "../../src";
+import { formatDate } from "./date-labels";
 import { derive } from "./explain";
 import { exportCode, exportInput } from "./export";
 import { stepMark } from "./marks";
-import { deferCheck, type PlaygroundState } from "./model";
+import { deferCheck, scheduleAt, type PlaygroundState } from "./model";
 import { fromForm, toForm } from "./schedule";
 import { decodeShared, encodeShared, type Shared } from "./share";
 import { applyOp, replay, type Step } from "./story";
@@ -34,6 +35,74 @@ const entry = (series: PlaygroundState["series"]): PlaygroundState => ({
 });
 
 describe("the playground's holidays", () => {
+	it("keeps holiday names in chronological order across the four-digit years", () => {
+		expect(holidayName("+010000-01-01")).toBe("New Year's Day");
+		expect(holidaysBetween("9999-10-29", "+010000-01-01")).toEqual([
+			{ date: "9999-10-29", name: "Republic Day" },
+			{ date: "+010000-01-01", name: "New Year's Day" },
+		]);
+		expect(holidaysBetween("-000001-10-29", "0000-01-01")).toEqual([
+			{ date: "-000001-10-29", name: "Republic Day" },
+			{ date: "0000-01-01", name: "New Year's Day" },
+		]);
+	});
+
+	it("uses the entry's calendar for grace and for the reason a date rolls", () => {
+		const engine = createEngine({
+			calendars: { office: { holidays: ["2026-01-02"] } },
+		});
+		const steps = (payment: PlaygroundState["series"]["payment"]) => {
+			const state = entry({ start: "2026-01-01", calendar: "office", payment });
+			const { rows } = buildRows(state, engine.compile(state.series), 1);
+			return derive(rows[0], state, engine);
+		};
+		expect(
+			steps({ grace: 1, graceUnit: "businessDays" }).map(({ label, date }) => [
+				label,
+				date,
+			]),
+		).toEqual([
+			["Rule", "2026-01-01"],
+			["Grace", "2026-01-05"],
+			["Due", "2026-01-05"],
+		]);
+		expect(steps({ grace: 1, roll: "following" })[2]).toEqual({
+			label: "Rolled",
+			date: "2026-01-05",
+			why: "02 Jan 2026 is a holiday, so the next business day",
+		});
+	});
+
+	it("keeps shifted dates and weekdays beyond the JavaScript Date range", () => {
+		const state = entry({
+			start: "0000-01-01",
+			rule: { freq: "yearly", interval: 10_000, count: 31 },
+			changes: [{ from: "0000-01-01", shift: 1 }],
+		});
+		const { rows } = buildRows(state, without.compile(state.series), 31);
+		const row = rows[30];
+		// 300000 has the same calendar as 2000.
+		expect(formatDate(row.original, true)).toBe("Sat, 01 Jan +300000");
+		expect(derive(row, state, without)[1]).toMatchObject({
+			label: "Shifted",
+			date: "+300000-01-02",
+		});
+	});
+
+	it("reads the month and day of a yearly anchor after year 9999", () => {
+		const from = "+010000-03-21";
+		const state = entry({
+			start: "9999-03-21",
+			changes: [{ from, rule: { freq: "yearly", count: 1 } }],
+		});
+		const { rule, anchor } = scheduleAt(state.series, without, from);
+		expect(rule).toMatchObject({ byMonth: [3], byMonthDay: [21] });
+		expect(toForm(anchor, { freq: "yearly" })).toMatchObject({
+			months: [3],
+			monthDay: 21,
+		});
+	});
+
 	it("names fixed holidays in every year since they began, and feasts in the years listed", () => {
 		expect(holidayName("2031-10-29")).toBe("Republic Day");
 		expect(holidayName("2016-07-15")).toBeUndefined();
