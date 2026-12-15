@@ -1,26 +1,25 @@
-import {
-	type CompiledSeries,
-	type Engine,
-	mergeException,
-	PayruleError,
-} from "payrule";
+import { type Engine, mergeException, PayruleError } from "payrule";
 import { hasDueOnOrAfter } from "../../shared/series-days.ts";
 import { compareDates } from "./dates.ts";
 import {
 	hasPersonalAmount,
 	type Entry,
-	type EntryOccurrence,
 	type EntrySeries,
 	type Scope,
 	type Patch,
 	compiledOf,
+	compiledThrough,
 	exceptionsOf,
 	exceptionOf,
 	withSeries,
 	withCount,
 	protectPast,
 } from "./model.ts";
-import { deferredPriceToStore, protectedPrice } from "./prices.ts";
+import {
+	deferredPriceToStore,
+	protectedPrice,
+	scheduledRate,
+} from "./prices.ts";
 import { asTotal, type Row, rowOf, type Total } from "./ledger.ts";
 
 export function moveOccurrence(
@@ -42,22 +41,32 @@ export function moveOccurrence(
 	);
 }
 
-function lastPayment(plan: CompiledSeries<string, Patch>, date: string) {
-	let payment = plan.occurrence(date);
+// Deferral links use original dates. Neither a move nor its rolled due date
+// affects which installment still represents the debt.
+function lastPayment(engine: Engine<string>, entry: Entry, date: string) {
+	const scheduled = (original: string) =>
+		compiledThrough(engine, entry.series, original).isOriginal(original);
+	if (!scheduled(date)) return null;
 	const seen = new Set<string>();
+	let payment = exceptionOf(entry, date);
 	while (payment?.cancelled && payment.patch?.deferredTo) {
-		if (seen.has(payment.originalDate)) break;
-		seen.add(payment.originalDate);
-		const next = plan.occurrence(payment.patch.deferredTo);
-		if (!next) break;
-		payment = next;
+		if (seen.has(date)) break;
+		seen.add(date);
+		const next = payment.patch.deferredTo;
+		if (!scheduled(next)) break;
+		date = next;
+		payment = exceptionOf(entry, date);
 	}
-	return payment;
+	return {
+		originalDate: date,
+		cancelled: payment?.cancelled,
+		patch: payment?.patch,
+	};
 }
 
 // An older ledger may end before a shared replacement. Its missing date
 // still identifies the debt shared by the cancelled payments that remain.
-function chainEnd(last: EntryOccurrence | null) {
+function chainEnd(last: ReturnType<typeof lastPayment>) {
 	return last?.cancelled
 		? (last.patch?.deferredTo ?? last.originalDate)
 		: last?.originalDate;
@@ -69,7 +78,7 @@ export function deferredTo(
 	entry: Entry,
 	date: string,
 ): string | null {
-	const last = lastPayment(compiledOf(engine, entry.series), date);
+	const last = lastPayment(engine, entry, date);
 	return last && !last.cancelled && last.originalDate !== date
 		? last.originalDate
 		: null;
@@ -78,19 +87,18 @@ export function deferredTo(
 // Keep the remaining dates of a single obligation linked when its last date goes away.
 export function detachEnded(
 	engine: Engine<string>,
-	before: EntrySeries,
+	before: Entry,
 	ended: EntrySeries,
 ): EntrySeries {
 	const rows = exceptionsOf(ended);
 	if (!rows.some((e) => e.patch?.deferredTo)) return ended;
-	const old = compiledOf(engine, before);
 	const after = compiledOf(engine, ended);
 	const kept = new Map<string, string>();
 	const exceptions = rows
 		.map((e) => {
 			const to = e.patch?.deferredTo;
 			if (!to || after.isOriginal(to)) return e;
-			const last = chainEnd(lastPayment(old, e.date));
+			const last = chainEnd(lastPayment(engine, before, e.date));
 			const other = last && kept.get(last);
 			if (last && !other && after.isOriginal(e.date)) kept.set(last, e.date);
 			return mergeException<string, Patch>(
@@ -122,7 +130,7 @@ export function cancelOccurrence(
 		);
 	const ended = detachEnded(
 		engine,
-		entry.series,
+		entry,
 		engine.endBefore(entry.series, date),
 	);
 	protectPast(engine, entry, ended, date, today);
@@ -134,19 +142,18 @@ export function cancelledReceipts(
 	entry: Entry,
 	edited: Entry,
 ): { count: number; amount: Total } {
-	const before = compiledOf(engine, entry.series);
-	const after = compiledOf(engine, edited.series);
-
 	let count = 0;
 	let amount = 0n;
-	for (const { date, patch } of exceptionsOf(entry.series)) {
-		if (!patch?.paid) continue;
-		const paid = before.occurrence(date);
-		if (!paid?.patch?.paid || paid.cancelled) continue;
-		const next = after.occurrence(date);
-		if (next && !next.cancelled) continue;
+	for (const { date, patch, cancelled } of exceptionsOf(entry.series)) {
+		if (!patch?.paid || cancelled) continue;
+		if (
+			!exceptionOf(edited, date)?.cancelled &&
+			compiledThrough(engine, edited.series, date).isOriginal(date)
+		)
+			continue;
+		if (!compiledThrough(engine, entry.series, date).isOriginal(date)) continue;
 		count++;
-		amount += BigInt(paid.patch.amount ?? entry.amount);
+		amount += BigInt(patch.amount ?? scheduledRate(entry, date));
 	}
 	return { count, amount: asTotal(amount) };
 }
@@ -177,14 +184,14 @@ function reinstate(
 	reset: boolean,
 ): Entry {
 	if (reset && !canResetOccurrence(engine, entry, date)) return entry;
-	const plan = compiledOf(engine, entry.series);
-	const last = lastPayment(plan, date);
+	const last = lastPayment(engine, entry, date);
 	if (last && !last.cancelled && last.originalDate !== date) return entry;
 	let series = entry.series;
 	const end = chainEnd(last);
 	if (last?.cancelled && end !== date) {
 		const exceptions = exceptionsOf(series).map((e) => {
-			if (!e.cancelled || chainEnd(lastPayment(plan, e.date)) !== end) return e;
+			if (!e.cancelled || chainEnd(lastPayment(engine, entry, e.date)) !== end)
+				return e;
 			// Reversing or shortening an old chain changes which payment
 			// supplies its price. Capture it before redirecting the links.
 			const deferredAmount =
@@ -279,7 +286,7 @@ export function deferPayment(
 		throw new PayruleError("Cannot defer a paid payment");
 	// An older saved plan may still point to a date removed by an early end.
 	let series = engine.deferOccurrence(
-		detachEnded(engine, entry.series, entry.series),
+		detachEnded(engine, entry, entry.series),
 		date,
 		{
 			defaults: { amount: entry.amount },

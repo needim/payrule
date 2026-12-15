@@ -76,7 +76,7 @@ function pairInstallments(
 	const after = compiledOf(afterEngine, series);
 	const size = before.size();
 	const exceptions = exceptionsOf(
-		detachEnded(beforeEngine, entry.series, entry.series),
+		detachEnded(beforeEngine, entry, entry.series),
 	);
 	// An early end can leave a cancelled replacement outside the plan
 	// pointing back to a restored payment. Its history no longer ties two slots.

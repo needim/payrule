@@ -14,7 +14,6 @@ import {
 	exceptionOf,
 	withSeries,
 	protectPast,
-	amountOn,
 } from "./model.ts";
 
 // Old ledgers can identify an agreed price only through the deferral link.
@@ -45,7 +44,7 @@ function deferredSource(engine: Engine<string>, entry: Entry, date: string) {
 			?.find(
 				(source) =>
 					compareDates(source, date) < 0 &&
-					compiledOf(engine, series).isOriginal(source),
+					compiledThrough(engine, series, source).isOriginal(source),
 			);
 	const direct = previous(date);
 	if (direct) return direct;
@@ -211,6 +210,16 @@ export function withoutCarriedPrice(
 	});
 }
 
+// A receipt's rate depends on the original day, even after a distant move.
+export function scheduledRate(entry: Entry, date: string): number {
+	let amount = entry.amount;
+	for (const change of orderedChanges(entry.series)) {
+		if (compareDates(change.from, date) > 0) break;
+		amount = change.patch?.amount ?? amount;
+	}
+	return amount;
+}
+
 // Later receipts keep their paid totals even when their due dates are still in the future.
 function keepPaidPrices(
 	engine: Engine<string>,
@@ -224,12 +233,8 @@ function keepPaidPrices(
 		return series;
 	// A raise changes one span of the tariff. Resolve the rates by original
 	// date so a receipt never needs a holiday lookup just to read its price.
-	let previousRate = entry.amount;
+	const previousRate = scheduledRate(entry, from);
 	const until = nextRate(entry.series, from);
-	for (const change of orderedChanges(entry.series)) {
-		if (compareDates(change.from, from) > 0) break;
-		previousRate = change.patch?.amount ?? previousRate;
-	}
 	return {
 		...series,
 		exceptions: exceptions.map((e) => {
@@ -362,7 +367,8 @@ export function protectedPrice(
 	// Older entries store only the link and the amount on the replacement.
 	const source = deferredSource(engine, entry, date);
 	if (!source) return undefined;
-	const amount = amountOn(engine, entry, source);
+	const amount =
+		exceptionOf(entry, source)?.patch?.amount ?? scheduledRate(entry, source);
 	if (
 		patch.amount !== amount ||
 		entry.series.changes?.some(
@@ -370,8 +376,8 @@ export function protectedPrice(
 		)
 	)
 		return undefined;
-	const scheduled =
-		engine.compile<Patch>({ ...entry.series, exceptions: [] }).occurrence(date)
-			?.patch?.amount ?? entry.amount;
+	const scheduled = compiledThrough(engine, entry.series, date).isOriginal(date)
+		? scheduledRate(entry, date)
+		: entry.amount;
 	return amount === scheduled ? undefined : amount;
 }

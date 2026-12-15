@@ -336,6 +336,123 @@ describe("editing payments across the four-digit year boundary", () => {
 	});
 });
 
+describe("moves outside the available holiday years", () => {
+	const limited = createEngine({
+		calendars: {
+			tr: {
+				holidays(year) {
+					if (year < 2025 || year > 2027)
+						throw new Error("Missing holiday year " + year);
+					return [];
+				},
+			},
+		},
+	});
+	const base = loan("monthly", jan, 3, "following");
+	const mar = "2026-03-05";
+	it.each(["4026-02-01", "0026-02-01"])(
+		"can defer January when a move to %s is cancelled",
+		(to) => {
+			const moved = moveOccurrence(engine, base, feb, to);
+			const cancelled = cancelOccurrence(engine, moved, feb, "one");
+			const deferred = only(load(deferPayment(limited, cancelled, jan, today)));
+			expect(active(deferred)).toEqual([
+				[mar, 1000, false],
+				[apr, 1000, false],
+			]);
+			expect(deferredTo(limited, deferred, jan)).toBe(apr);
+			expect(rowOf(limited, deferred, apr, today)?.occurrence.dueDate).toBe(
+				"2026-04-06",
+			);
+			expect(rowOf(engine, deferred, feb, today)).toMatchObject({
+				status: "cancelled",
+				occurrence: { date: to },
+			});
+		},
+	);
+	it("follows a moved replacement without rolling it to decide which debt is live", () => {
+		const deferred = deferPayment(engine, base, jan, today);
+		const moved = moveOccurrence(engine, deferred, apr, "4026-04-01");
+		expect(deferredTo(limited, moved, jan)).toBe(apr);
+		expect(restoreOccurrence(limited, moved, jan)).toBe(moved);
+		const cancelled = cancelOccurrence(engine, moved, apr, "one");
+		const restored = only(load(restoreOccurrence(limited, cancelled, jan)));
+		expect(deferredTo(limited, restored, apr)).toBe(jan);
+		expect(active(restored)).toEqual([
+			[jan, 1000, false],
+			[feb, 1000, false],
+			[mar, 1000, false],
+		]);
+	});
+	it("keeps a legacy replacement's agreed rate after the cancelled source moved", () => {
+		const entry = only(
+			load({
+				...base,
+				series: {
+					...base.series,
+					rule: { freq: "monthly", count: 4 },
+					changes: [{ from: feb, patch: { amount: 1250 } }],
+					exceptions: [
+						{
+							date: jan,
+							moveTo: "4026-01-05",
+							cancelled: true,
+							patch: { deferredTo: apr },
+						},
+						{ date: apr, patch: { amount: 1000 } },
+					],
+				},
+			}),
+		);
+		expect(rowOf(limited, entry, apr, today)).toMatchObject({
+			amount: 1000,
+			ownAmount: false,
+		});
+		const discounted = changeAmount(limited, entry, apr, 750, "one");
+		const reset = only(load(resetOccurrence(limited, discounted, apr)));
+		expect(active(reset)).toEqual([
+			[feb, 1250, false],
+			[mar, 1250, false],
+			[apr, 1000, false],
+		]);
+	});
+	it("counts only lost receipts at their original rates without rolling distant moves", () => {
+		const raised = changeAmount(engine, base, feb, 1250, "following");
+		const entry = only(
+			load({
+				...raised,
+				series: {
+					...raised.series,
+					exceptions: [
+						{
+							date: jan,
+							moveTo: "0026-01-05",
+							cancelled: true,
+							patch: { paid: true },
+						},
+						{ date: feb, moveTo: "4026-02-05", patch: { paid: true } },
+						{
+							date: mar,
+							moveTo: "4026-03-05",
+							patch: { paid: true, amount: 900 },
+						},
+					],
+				},
+			}),
+		);
+		const one = cancelOccurrence(limited, entry, feb, "one");
+		const all = cancelOccurrence(limited, entry, feb, "following");
+		expect(cancelledReceipts(limited, entry, one)).toEqual({
+			count: 1,
+			amount: 1250,
+		});
+		expect(cancelledReceipts(limited, entry, all)).toEqual({
+			count: 2,
+			amount: 2150,
+		});
+	});
+});
+
 describe("each installment has at most one live payment", () => {
 	const first = deferPayment(engine, loan(), jan);
 	const twice = deferPayment(engine, first, apr);

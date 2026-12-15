@@ -320,6 +320,35 @@ describe("postponing to the end", () => {
 		expect(deferCheck(without, once, once.series.start)).toBe("once");
 	});
 
+	it.each(["0026-02-01", "4026-02-01"])(
+		"postpones without loading holidays for a cancelled move to %s",
+		(moveTo) => {
+			const engine = createEngine({
+				calendars: {
+					default: {
+						holidays(year) {
+							if (year < 2025 || year > 2031)
+								throw new Error("Missing holidays");
+							return [];
+						},
+					},
+				},
+			});
+			const date = "2026-01-01";
+			const state = entry({
+				start: date,
+				rule: { freq: "monthly", count: 3 },
+				payment: { roll: "following" },
+				exceptions: [{ date: "2026-02-01", moveTo, cancelled: true }],
+			});
+			expect(deferCheck(engine, state, date)).toBe("ok");
+			const next = applyOp(state, { type: "defer", date }, engine);
+			expect(
+				engine.compile(next.series).occurrence("2026-04-01")?.dueDate,
+			).toBe("2026-04-01");
+		},
+	);
+
 	it.each(["moveTo", "dueDate"] as const)(
 		"checks a distant %s beyond the navigation limit before postponing",
 		(key) => {

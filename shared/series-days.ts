@@ -5,14 +5,17 @@ import {
 	type Series,
 } from "../src";
 
-/** A deferral must follow every active payment. A move or an exact due date
- * can be farther away than next() searches. Bounds also include cancellations. */
+/** A deferral must follow every active payment. A move can be beyond the
+ * navigation horizon. Query active dues through the last ISO day so that
+ * a cancelled move never needs a calendar just to compute the bounds. */
 export function hasDueOnOrAfter<P>(
 	plan: CompiledSeries<string, P>,
 	date: string,
 ) {
-	const { to } = plan.bounds();
-	return to === null || plan.between(date, to, { by: "dueDate" }).length > 0;
+	return (
+		plan.size() === null ||
+		plan.between(date, "+999999-12-31", { by: "dueDate" }).length > 0
+	);
 }
 
 // Four-digit years sort as text. PayRule also returns signed six-digit years.
