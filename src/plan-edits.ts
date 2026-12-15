@@ -421,8 +421,9 @@ export function planEdits<D>(context: EditContext<D>): Edits<D> {
 		date: D,
 		allowEmpty = false,
 	): void {
-		if (compiled.isOriginal(date)) return;
 		const day = toDay(date, "date");
+		if (allowEmpty && !compiled[DAYS].mayHaveRelocation(day)) return;
+		if (compiled[DAYS].at(day)) return;
 		const shown = compiled[DAYS].collect(day, day, false, true, 1)[0];
 		if (!shown && allowEmpty) return;
 		const original = iso(date);

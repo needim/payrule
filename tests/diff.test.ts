@@ -779,6 +779,80 @@ describe("diff", () => {
 		expect(apart.added.map((o) => o.date)).toEqual(["2026-09-25"]);
 	});
 
+	describe("pairing without the historical calendar", () => {
+		const local = createEngine({
+			calendars: {
+				default: {
+					holidays(year) {
+						throw new Error("Unneeded holiday year " + year);
+					},
+				},
+			},
+		});
+		const from = "2026-01-15";
+		const start = "2021-01-01";
+		const history: Rule = {
+			freq: "daily",
+			byDayType: "businessDay",
+			until: "2021-01-31",
+		};
+		const phase = { from, rule: { freq: "monthly", count: 1 } } as const;
+
+		it("compares effective schedules after reordering or folding same-day changes", () => {
+			const old: Series = {
+				start,
+				changes: [
+					phase,
+					{ from: start, start: "2021-01-03" },
+					{ from: start, rule: null },
+					{ from: start, start: "2021-01-04" },
+					{ from: start, rule: history },
+				],
+			};
+			const next = local.rescheduleFrom(old, from, {
+				freq: "monthly",
+				byMonthDay: [16],
+			});
+			const result = local.diff(old, structuredClone(next), from, "2026-01-16");
+			expect(moves(result.changed)).toEqual(["2026-01-15>2026-01-16"]);
+			expect([result.removed, result.added]).toEqual([[], []]);
+		});
+
+		it("does not search a shared prefix for a partner, even when a later payment moves back", () => {
+			// This shared move is in pairing range but outside the preview.
+			const prior = { date: "2025-02-03", moveTo: "2026-01-14" };
+			const base: Series = {
+				start: "2025-01-01",
+				rule: { ...history, until: "2025-12-15" },
+				exceptions: [prior],
+			};
+			const old = { ...base, changes: [phase] };
+			const paused = { ...base, changes: [{ from, rule: null }] };
+			const cut = local.diff(old, paused, from, from);
+			expect(cut.removed.map((o) => o.date)).toEqual([from]);
+			const remote = "2030-01-16";
+			const later = {
+				...base,
+				changes: [{ ...phase, from: remote }],
+				exceptions: [prior, { date: remote, moveTo: "2026-01-16" }],
+			};
+			expect(moves(local.diff(old, later, from, from).changed)).toEqual([
+				"2026-01-15>2026-01-16",
+			]);
+		});
+
+		it("skips a separate schedule that ended years before the preview", () => {
+			const past = { start, rule: history };
+			const current = { start: from };
+			expect(
+				local.diff(past, current, from, from).added.map((o) => o.date),
+			).toEqual([from]);
+			expect(
+				local.diff(current, past, from, from).removed.map((o) => o.date),
+			).toEqual([from]);
+		});
+	});
+
 	it("skips the shared calendar even when both versions move a future phase into the preview", () => {
 		const local = createEngine({
 			calendars: {

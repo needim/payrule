@@ -206,7 +206,10 @@ export interface InternalSeries<D, P> extends CompiledSeries<D, P> {
 		): InternalSeries<D, P>;
 		collect: RangeIndex<P>["collect"];
 		navigate: RangeIndex<P>["collect"];
+		mayHaveRelocation: RangeIndex<P>["mayHaveRelocation"];
+		searchFrom: EpochDay;
 		searchTo: EpochDay;
+		isWeekend: BusinessCalendar["isWeekend"];
 		searchByYear: boolean;
 		listedHolidays: BusinessCalendar["listedHolidays"];
 		build: (hit: Found<P>) => Occurrence<D, P>;
@@ -410,9 +413,12 @@ function seriesView<D, P>(
 			},
 			collect,
 			navigate,
+			mayHaveRelocation: index.mayHaveRelocation,
 			hasException: (day) => exceptions.has(day),
 			orphansWhere,
+			searchFrom,
 			searchTo,
+			isWeekend: (day) => calendar.isWeekend(day),
 			searchByYear,
 			listedHolidays: calendar.listedHolidays,
 			build,

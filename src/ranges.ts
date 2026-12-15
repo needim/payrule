@@ -19,8 +19,10 @@ export interface RangeIndex<P> {
 		byDue: boolean,
 		includeCancelled?: boolean,
 		limit?: number | "last",
+		originalFrom?: EpochDay,
 	) => Found<P>[];
 
+	mayHaveRelocation: (day: EpochDay) => boolean;
 	searchFrom: EpochDay;
 	searchTo: EpochDay;
 	mayHaveLaterPayment: (after: EpochDay, through: EpochDay) => boolean;
@@ -138,8 +140,7 @@ export function indexRanges<P>({
 			// Reject impossible originals (including weekend orphans) before
 			// checking the roll. A possible business day may be years away,
 			// so don't load its holidays until the move can reach this window.
-			const probe = withoutHolidays(source);
-			if (segmentOriginals(probe, p.original, p.original).next().done) {
+			if (!couldBeOriginal(source, p.original)) {
 				p.hit = null;
 				return null;
 			}
@@ -214,6 +215,26 @@ export function indexRanges<P>({
 				}
 			: segment;
 
+	const couldBeOriginal = (segment: Segment<P>, day: EpochDay) =>
+		!segmentOriginals(withoutHolidays(segment), day, day).next().done;
+
+	// An independent edit is valid on an empty day too. Only a move or a
+	// shift landing here could make the caller's date ambiguous.
+	function mayHaveRelocation(day: EpochDay) {
+		return (
+			placing.some(([original, e]) => {
+				if (e.moveTo !== day || original === day) return false;
+				const source = segments[firstSegment(original)];
+				return source && couldBeOriginal(source, original);
+			}) ||
+			segments.some(
+				(s) =>
+					s.shift !== 0 &&
+					!ordinary(withoutHolidays(s), day, day, false, true).next().done,
+			)
+		);
+	}
+
 	// A distant end, cancelled installment or exact due date can leave a gap
 	// with no payments to roll. Look only as far as this reminder could reach.
 	// Don't read holidays just to decide which side to search from.
@@ -282,6 +303,7 @@ export function indexRanges<P>({
 		byDue: boolean,
 		includeCancelled = false,
 		request: number | "last" = Number.POSITIVE_INFINITY,
+		originalFrom: EpochDay = -Infinity,
 	): Found<P>[] => {
 		const found: Found<P>[] = [];
 		const ordered = lo === hi && request !== Infinity;
@@ -302,10 +324,10 @@ export function indexRanges<P>({
 				.sort((a, b) =>
 					backward ? b.original - a.original : a.original - b.original,
 				);
-			let min = -Infinity;
+			let min = originalFrom;
 			let max = Infinity;
 			for (const p of moves) {
-				if (p.cancelled && !includeCancelled) continue;
+				if (p.original < min || (p.cancelled && !includeCancelled)) continue;
 				collectOrdinary(
 					backward ? p.original + 1 : min,
 					backward ? max : p.original - 1,
@@ -320,7 +342,7 @@ export function indexRanges<P>({
 			if (found.length < limit) collectOrdinary(min, max);
 			return uniqueOriginals(backward ? found.slice(-1) : found);
 		}
-		collectOrdinary();
+		collectOrdinary(originalFrom);
 		// One ordinary stream is already in date order and limited.
 		if (!byDue && segments.length === 1 && !placing.length)
 			return uniqueOriginals(found);
@@ -333,7 +355,8 @@ export function indexRanges<P>({
 			for (; k < index.length; k++) {
 				const p = index[k] as Placement<P>;
 				if (p.day > high) break;
-				if (p.cancelled && !includeCancelled) continue;
+				if (p.original < originalFrom || (p.cancelled && !includeCancelled))
+					continue;
 				const hit = resolvePlacement(p, byDue, lo, hi);
 				if (!hit || hit.day < lo || hit.day > hi) continue;
 				found.push(hit);
@@ -345,7 +368,7 @@ export function indexRanges<P>({
 		if (found.length > limit) found.length = limit;
 		return uniqueOriginals(found);
 
-		function collectOrdinary(min = -Infinity, max = Infinity) {
+		function collectOrdinary(min: EpochDay, max = Infinity) {
 			const first = firstSegment(Math.max(min, lo + earliestOffset));
 			const last = backward
 				? firstSegment(Math.min(max, hi + latestOffset))
@@ -493,5 +516,12 @@ export function indexRanges<P>({
 		cached = { from, to: Math.max(from, to) };
 		return cached;
 	};
-	return { collect, searchFrom, searchTo, mayHaveLaterPayment, bounds };
+	return {
+		collect,
+		searchFrom,
+		searchTo,
+		mayHaveRelocation,
+		mayHaveLaterPayment,
+		bounds,
+	};
 }

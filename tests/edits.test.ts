@@ -449,6 +449,55 @@ describe("editing stored records and validating their dates", () => {
 		).toThrow("not an original date");
 	});
 
+	it("records an independent price change without resolving unrelated business days", () => {
+		const e = createEngine({
+			calendars: {
+				default: {
+					holidays(year) {
+						throw new Error("Unexpected year " + year);
+					},
+				},
+			},
+		});
+		const plan: Series = {
+			start: "2026-01-01",
+			rule: { freq: "daily", byDayType: "businessDay" },
+			changes: [
+				{ from: "2026-01-01", shift: 1 },
+				{ from: "2026-02-01", shift: 0 },
+			],
+			exceptions: [
+				{ date: "2026-01-02", moveTo: "2026-02-01" },
+				// A Saturday cannot supply a payment, even if a move was stored.
+				{ date: "2026-01-03", moveTo: "2031-01-06" },
+			],
+		};
+		const from = "2031-01-06";
+		const saved = e.editFollowing(plan, from, { patch: { amount: 90 } });
+		for (const holidays of [[], [from]]) {
+			const local = createEngine({ calendars: { default: { holidays } } });
+			const first = holidays.length ? "2031-01-07" : from;
+			const compiled = local.compile(saved);
+			expect(compiled.occurrence("2031-01-03")?.patch).toBeUndefined();
+			expect(compiled.occurrence(first)?.patch).toEqual({ amount: 90 });
+		}
+		// The shifted Friday still makes Saturday an ambiguous input.
+		expect(() => e.editFollowing(plan, "2026-01-10", { shift: 2 })).toThrow(
+			"Unexpected year",
+		);
+		expect(() =>
+			engine.editFollowing(plan, "2026-01-10", { shift: 2 }),
+		).toThrow("the occurrence of 2026-01-09");
+		// If Friday was closed there is no payment to shift onto Saturday.
+		const closed = createEngine({
+			calendars: { default: { holidays: ["2026-01-09"] } },
+		});
+		const changed = closed.editFollowing(plan, "2026-01-10", { shift: 2 });
+		expect(closed.compile(changed).occurrence("2026-01-12")?.date).toBe(
+			"2026-01-14",
+		);
+	});
+
 	it("explains a moved date without consulting the payment's due calendar", () => {
 		const e = createEngine({
 			calendars: {

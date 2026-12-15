@@ -90,13 +90,13 @@ export function placeSchedule<D, P>(
 	// period (anchored on the occurrence, so the phase of an interval holds), after
 	// the occurrence before. Earlier than the occurrence: the change starts there.
 	// Only an installment on or after the earliest candidate can block it.
-	// Avoid consulting either holiday calendar for this bound. Keep every
-	// day type and defer positions that depend on which dates are open.
+	// Weekends are known even without holiday data. Only business-day
+	// positions depend on which weekdays are actually open.
 	const candidates = compileRule(
-		rule.byDayType == null ? rule : { ...rule, bySetPos: null },
+		rule.byDayType === "businessDay" ? { ...rule, bySetPos: null } : rule,
 		fromEpochDay(day),
 		day,
-		{ isWeekend: () => rule.byDayType === "weekend", isHoliday: () => false },
+		{ isWeekend: compiled[DAYS].isWeekend, isHoliday: () => false },
 	);
 	const floor = Math.max(
 		candidates.periodStart(0),

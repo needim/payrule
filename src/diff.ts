@@ -2,7 +2,7 @@ import type { ReadDay } from "./adapters";
 import type { Engine, SeriesDiff } from "./api";
 import type { EpochDay } from "./calendar";
 import { sameValue } from "./patch";
-import { type Change, type Series, copyRule } from "./records";
+import { type Series, copyRule } from "./records";
 import type { Found } from "./ranges";
 import type { Rule } from "./rule";
 import { boundary } from "./search";
@@ -43,40 +43,48 @@ export function compareSeries<D>(
 			toDay(a.start, "start") !== toDay(b.start, "start")
 		)
 			return different;
-		const schedule = (s: Series<D, P>) =>
-			(s.changes ?? []).filter((c) => c.rule !== undefined || c.start != null);
+		// Rescheduling can reorder the stored records and fold duplicates.
+		// Compare the last rule on each day, with any independent anchor
+		// applied after it, just as the timeline does.
+		type Phase = { rule?: Rule<D> | null; start?: EpochDay; anchor?: EpochDay };
+		const schedule = (s: Series<D, P>) => {
+			const phases = new Map<EpochDay, Phase>();
+			for (const c of s.changes ?? []) {
+				const from = toDay(c.from, "from");
+				const phase = phases.get(from) ?? {};
+				if (c.rule !== undefined) {
+					phase.rule = c.rule;
+					phase.start = optionalDay(c.start) ?? from;
+				} else {
+					if (c.start == null) continue;
+					phase.anchor = toDay(c.start, "start");
+				}
+				phases.set(from, phase);
+			}
+			return phases;
+		};
 		const left = schedule(a);
 		const right = schedule(b);
 		// With no restart or new anchor, count, until and a final pause
 		// can only trim the same sequence. There is no second side to pair.
-		const pause = (c: Change<D, P>) => c.rule === null;
-		const single = left.every(pause) && right.every(pause);
+		const single = [...left.values(), ...right.values()].every(
+			(p) => p.rule === null,
+		);
 		if (!sameRule(a.rule, b.rule)) {
 			if (single && sameRule(a.rule, b.rule, true))
 				return { ...different, scanFrom: Infinity };
 			return different;
 		}
-		let shared = 0;
-		for (const change of left) {
-			const other = right[shared];
+		let first = Infinity;
+		for (const day of new Set([...left.keys(), ...right.keys()])) {
+			const l = left.get(day);
+			const r = right.get(day);
 			if (
-				!other ||
-				(change !== other &&
-					(toDay(change.from, "from") !== toDay(other.from, "from") ||
-						optionalDay(change.start) !== optionalDay(other.start) ||
-						!sameRule(change.rule, other.rule)))
+				(l?.anchor ?? l?.start) !== (r?.anchor ?? r?.start) ||
+				!sameRule(l?.rule, r?.rule)
 			)
-				break;
-			shared++;
+				first = Math.min(first, day);
 		}
-		// Storage order need not be chronological. Check every unshared change.
-		const edge = (changes: Change<D, P>[]) => {
-			let first = Infinity;
-			for (const [i, change] of changes.entries())
-				if (i >= shared) first = Math.min(first, toDay(change.from, "from"));
-			return first;
-		};
-		const first = Math.min(edge(left), edge(right));
 		const aEnd = optionalDay(a.until) ?? Infinity;
 		const bEnd = optionalDay(b.until) ?? Infinity;
 		const end = Math.min(aEnd, bEnd);
@@ -151,14 +159,23 @@ export function compareSeries<D>(
 		};
 		if (!result.removed.length && !result.added.length) return sorted();
 		if (scanFrom === Infinity) return sorted();
+		const margin = MAX_SHIFT + PAIR_DAYS;
+		for (const side of [old, now]) {
+			if (
+				side[DAYS].searchTo < first - margin ||
+				side[DAYS].searchFrom > last + margin
+			)
+				return sorted();
+		}
 		const lone = (
 			side: typeof old,
 			other: typeof old,
 			lo: EpochDay,
 			hi: EpochDay,
+			originalFrom = scanFrom,
 		) =>
 			side[DAYS]
-				.collect(lo, hi, false, true)
+				.collect(lo, hi, false, true, Infinity, originalFrom)
 				.filter((o) => !other[DAYS].at(o.original));
 		const firstLone = (side: typeof old, other: typeof old, visible: Row[]) => {
 			const find = (lo: EpochDay | undefined, hi: EpochDay) => {
@@ -168,16 +185,14 @@ export function compareSeries<D>(
 			};
 			// Any visible unmatched payment bounds the search for the first one.
 			if (visible[0]) return find(scanFrom, day(visible[0].originalDate));
-			const margin = MAX_SHIFT + PAIR_DAYS;
 			const end = last + margin;
 			const hit = find(scanFrom, end);
 			if (hit) return hit;
 			// A distant original may have moved or shifted into pairing range.
 			// Only extend the walk to an actual candidate, never by a raw shift.
-			const [remote] = lone(side, other, first - margin, end);
-			return remote
-				? find(Math.max(scanFrom ?? -Infinity, end + 1), remote.original)
-				: null;
+			const beyond = Math.max(scanFrom ?? -Infinity, end + 1);
+			const [remote] = lone(side, other, first - margin, end, beyond);
+			return remote ? find(beyond, remote.original) : null;
 		};
 		// A rule still running after a year or a later restart with a payment
 		// leaves room for any allowed shift. Keep both searches bounded.

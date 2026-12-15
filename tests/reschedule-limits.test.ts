@@ -21,6 +21,11 @@ describe("rescheduleFrom", () => {
 	it.each([
 		[{ freq: "weekly" }, ["2026-01-01", "2026-01-08"]],
 		[{ freq: "weekly", byWeekday: ["FR"] }, ["2026-01-02", "2026-01-09"]],
+		[{ freq: "weekly", byDayType: "weekend" }, ["2026-01-03", "2026-01-04"]],
+		[
+			{ freq: "weekly", byDayType: "weekday", bySetPos: [-1] },
+			["2026-01-02", "2026-01-09"],
+		],
 		[
 			{ freq: "weekly", byWeekday: ["FR"], byDayType: "businessDay" },
 			["2026-01-02", "2026-01-09"],
@@ -38,6 +43,24 @@ describe("rescheduleFrom", () => {
 			expect([...limited.compile(saved).originals(start)]).toEqual(expected);
 		},
 	);
+
+	it("uses the plan's own weekend when moving an installment earlier", () => {
+		const e = createEngine({ calendars: { local: { weekendDays: [3, 4] } } });
+		const plan: Series = {
+			start: "2025-12-01",
+			calendar: "local",
+			changes: [{ from: start, rule: { freq: "weekly", count: 2 } }],
+		};
+		const saved = e.rescheduleFrom(plan, start, {
+			freq: "weekly",
+			byDayType: "weekend",
+		});
+		expect([...e.compile(saved).originals()]).toEqual([
+			plan.start,
+			"2025-12-31",
+			start,
+		]);
+	});
 
 	it("checks holidays for a new business-day rule only after the prior installment", () => {
 		const prior = "2025-12-31";
