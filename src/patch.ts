@@ -1,5 +1,22 @@
 import { PayruleError } from "./errors";
 
+// Another window has its own Object.prototype. Recognize its built-in
+// Object constructor without treating a class instance as a plain record.
+function plainRecord(value: object): boolean {
+	const proto: object | null = Object.getPrototypeOf(value);
+	if (proto === null || proto === Object.prototype) return true;
+	const ctor: unknown = Object.getOwnPropertyDescriptor(
+		proto,
+		"constructor",
+	)?.value;
+	return (
+		typeof ctor === "function" &&
+		ctor.prototype === proto &&
+		Function.prototype.toString.call(ctor) ===
+			Function.prototype.toString.call(Object)
+	);
+}
+
 /**
  * A copy of a patch's plain objects and arrays, all the way down, frozen: what a compiled
  * series keeps, so changing the input afterwards, or a patch it returned, changes nothing.
@@ -7,10 +24,7 @@ import { PayruleError } from "./errors";
  */
 function frozenCopy<T>(value: T, ancestors?: Set<object>): T {
 	if (value === null || typeof value !== "object") return value;
-	if (!Array.isArray(value)) {
-		const prototype: unknown = Object.getPrototypeOf(value);
-		if (prototype !== Object.prototype && prototype !== null) return value;
-	}
+	if (!Array.isArray(value) && !plainRecord(value)) return value;
 	const path = ancestors ?? new Set<object>();
 	if (path.has(value))
 		throw new PayruleError("Cannot copy a cyclic patch value");
@@ -81,24 +95,33 @@ function canonical(value: unknown, ancestors = new Set<object>()): string {
 			// Numbers (with -0 and NaN as themselves) and booleans.
 			return `${typeof value}${Object.is(value, -0) ? "-0" : String(value as number | boolean)}`;
 	}
-	if (value instanceof Date) return `t${value.getTime()}`;
 	const tag = Object.prototype.toString.call(value);
-	if (tag === "[object Temporal.PlainDate]")
-		return `p${(value as { toJSON(): string }).toJSON()}`;
+	// A tag can be supplied by a user class. The built-in methods check
+	// the actual Date and Map slots, including across realms.
+	let rows: IterableIterator<[unknown, unknown]> | undefined;
+	try {
+		if (value instanceof Date || tag === "[object Date]")
+			return `t${Date.prototype.getTime.call(value)}`;
+		if (tag === "[object Temporal.PlainDate]")
+			return `p${(value as { toJSON(): string }).toJSON()}`;
+		if (value instanceof Map || tag === "[object Map]")
+			rows = Map.prototype.entries.call(value);
+	} catch {
+		throw new PayruleError(`Cannot compare a patch value of type ${tag}`);
+	}
 	if (ancestors.has(value))
 		throw new PayruleError("Cannot compare a cyclic patch value");
 	ancestors.add(value);
 	const inner = (v: unknown) => canonical(v, ancestors);
 	let result: string;
 	if (Array.isArray(value)) result = `[${Array.from(value, inner).join(",")}]`;
-	else if (value instanceof Map) {
-		const entries = Array.from(value, ([k, v]) =>
+	else if (rows) {
+		const entries = Array.from(rows, ([k, v]) =>
 			JSON.stringify([inner(k), inner(v)]),
 		);
 		result = `m[${entries.sort().join(",")}]`;
 	} else {
-		const proto: unknown = Object.getPrototypeOf(value);
-		if (proto !== null && proto !== Object.prototype)
+		if (!plainRecord(value))
 			throw new PayruleError(`Cannot compare a patch value of type ${tag}`);
 		const fields = fieldsOf(value)
 			.sort(([a], [b]) => (a < b ? -1 : 1))

@@ -1,3 +1,5 @@
+/// <reference types="node" />
+import { runInNewContext } from "node:vm";
 import { Temporal } from "temporal-polyfill";
 import { describe, expect, it } from "vite-plus/test";
 import { createEngine, PayruleError, type Series } from "../src";
@@ -33,6 +35,55 @@ it("allows a shared record in two branches of a patch", () => {
 		later: [{ amount: 100 }],
 	});
 });
+
+it("keeps a snapshot of nested payment data from another JavaScript realm", () => {
+	const invoice = runInNewContext("({ lines: [{ amount: 100 }] })") as {
+		lines: [{ amount: number }];
+	};
+	const plan = engine.compile(stored(invoice));
+	invoice.lines[0].amount = 300;
+	const saved = plan.occurrence(start)?.patch?.value;
+	expect(saved).toEqual({ lines: [{ amount: 100 }] });
+	expect(Object.isFrozen(saved)).toBe(true);
+	expect(Object.isFrozen(invoice)).toBe(false);
+});
+
+it("checks cycles in records from another realm", () => {
+	const cycle = runInNewContext("const data = {}; data.info = data; data");
+	expect(() => engine.compile(stored(cycle))).toThrow(/cyclic patch/);
+});
+
+it.each(["Date", "Map", "Temporal.PlainDate"])(
+	"does not mistake a class with a %s tag for the built-in",
+	(tag) => {
+		class Receipt {
+			readonly [Symbol.toStringTag] = tag;
+		}
+		const receipt = new Receipt();
+		const record = stored(receipt);
+		expect(engine.compile(record).occurrence(start)?.patch?.value).toBe(
+			receipt,
+		);
+		expect(() => engine.diff(record, stored(null), start, start)).toThrow(
+			PayruleError,
+		);
+	},
+);
+
+it.each([
+	["({ amount: 42 })", { amount: 42 }],
+	["new Date(7)", new Date(7)],
+	["new Map([['line', { amount: 42 }]])", new Map([["line", { amount: 42 }]])],
+] as const)("compares %s by value across realms", (source, expected) => {
+	const record = stored(runInNewContext(source));
+	expect(engine.diff(record, stored(expected), start, start).changed).toEqual(
+		[],
+	);
+	expect(engine.diff(record, stored(null), start, start).changed).toHaveLength(
+		1,
+	);
+});
+
 it.each([
 	["Temporal.PlainDate", (n: number) => new Temporal.PlainDate(2026, 1, n)],
 	["Map", (n: number) => new Map([["day", n]])],
