@@ -145,9 +145,16 @@ export function createBusinessCalendar(
 	const { rules, byYear } = yearly;
 	const hasNext = rules.some((r) => r.observed === "next");
 	let cachedOnly = false;
+	const provided =
+		byYear &&
+		byYearCache((year) => {
+			if (cachedOnly) throw NARROW_WINDOW;
+			return [...byYear(year)];
+		});
+	// Only rules request substitutes. Looking back for pending requests must not
+	// require holiday data for years in which we never check an available day.
 	const own = byYearCache((year) => {
-		if (cachedOnly) throw NARROW_WINDOW;
-		const fixed = byYear ? [...byYear(year)] : [];
+		const fixed: EpochDay[] = [];
 		const next: EpochDay[] = [];
 		for (const { day, observed } of ruleHolidays(rules, year)) {
 			fixed.push(day);
@@ -159,28 +166,31 @@ export function createBusinessCalendar(
 	});
 	// Easter offsets and nearest weekdays can cross into the adjacent civil year. Providers
 	// have the same one-year allowance. Index by actual date before assigning substitutes.
-	const civil = byYearCache((year) => {
-		const near = [own(year - 1), own(year), own(year + 1)];
+	const fixedDays = byYearCache((year) => {
 		const lo = toEpochDay(year, 1, 1);
 		const hi = toEpochDay(year, 12, 31);
-		const within = (day: EpochDay) => day >= lo && day <= hi;
-		return {
-			fixed: new Set(near.flatMap((y) => y.fixed.filter(within))),
-			next: near.flatMap((y) => y.next.filter(within)).sort((a, b) => a - b),
+		const dates = new Set<EpochDay>();
+		const add = (days: readonly EpochDay[]) => {
+			for (const day of days) if (day >= lo && day <= hi) dates.add(day);
 		};
+		for (let y = year - 1; y <= year + 1; y++) {
+			if (provided) add(provided(y));
+			add(own(y).fixed);
+		}
+		return dates;
 	});
 	const fixed = (day: EpochDay) =>
 		holidaySet.has(day) ||
 		((rules.length > 0 || byYear !== null) &&
-			civil(fromEpochDay(day).year).fixed.has(day));
+			fixedDays(fromEpochDay(day).year).has(day));
 	const available = (day: EpochDay) => !isWeekend(day) && !fixed(day);
 	const requests = (lo: EpochDay, hi: EpochDay) => {
 		const dates: EpochDay[] = [];
 		const endYear = fromEpochDay(hi).year;
-		for (let y = fromEpochDay(lo).year; y <= endYear; y++)
-			for (const day of civil(y).next)
+		for (let y = fromEpochDay(lo).year - 1; y <= endYear + 1; y++)
+			for (const day of own(y).next)
 				if (day >= lo && day <= hi) dates.push(day);
-		return dates;
+		return dates.sort((a, b) => a - b);
 	};
 	const substitutes = byYearCache((year) => {
 		const jan = toEpochDay(year, 1, 1);
@@ -207,7 +217,13 @@ export function createBusinessCalendar(
 		let last = from - 1;
 		for (const day of dates.slice(k)) {
 			let next = Math.max(day, last) + 1;
-			while (next - day <= MAX_SUBSTITUTE && !available(next)) next++;
+			// Later assignments cannot affect this year. Rebuild them from the
+			// same queue when the next year's provider data is actually needed.
+			while (next - day <= MAX_SUBSTITUTE) {
+				if (provided && next > dec) return placed;
+				if (available(next)) break;
+				next++;
+			}
 			if (next - day > MAX_SUBSTITUTE)
 				throw new CalendarSearchError(
 					`No day to observe the holiday of ${isoDateAdapter.fromParts(fromEpochDay(day))} on within ${MAX_SUBSTITUTE} days; check the holidays`,

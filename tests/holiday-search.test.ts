@@ -83,6 +83,73 @@ describe("observed holidays", () => {
 		expect(following(e, "2026-06-11")).toBe("2026-06-11");
 		expect(asked).toEqual([2025, 2026, 2027]);
 	});
+	it("reads past substitute requests from rules without asking for years before the rule starts", () => {
+		const asked: number[] = [];
+		const e = make({
+			holidayRules: [{ month: 1, day: 3, fromYear: 2026, observed: "next" }],
+			holidays(year) {
+				asked.push(year);
+				if (year < 2025) throw new Error("No historical calendar");
+				return year === 2025 ? ["2026-01-05"] : [];
+			},
+		});
+		// Saturday's substitute takes Tuesday because Monday is already closed.
+		expect(following(e, "2026-01-03")).toBe("2026-01-07");
+		expect(
+			e.calendar().reminderDates("2026-01-07", {
+				before: [1],
+				unit: "businessDays",
+			}),
+		).toEqual(["2026-01-02"]);
+		expect(asked).toEqual([2025, 2026, 2027]);
+	});
+	it("defers a December substitute's January provider lookup until January is needed", () => {
+		const asked: number[] = [];
+		let published = false;
+		const e = make({
+			holidayRules: [{ month: 12, day: 31, fromYear: 2022, observed: "next" }],
+			holidays(year) {
+				asked.push(year);
+				if (year === 2024 && !published) throw new Error("Not published");
+				return year === 2024 ? ["2023-01-02"] : [];
+			},
+		});
+		expect(following(e, "2022-12-30")).toBe("2022-12-30");
+		expect(asked).toEqual([2021, 2022, 2023]);
+		expect(() => following(e, "2022-12-31")).toThrow("Not published");
+		published = true;
+		expect(following(e, "2022-12-31")).toBe("2023-01-04");
+		expect(e.calendar().isHoliday("2023-01-03")).toBe(true);
+		expect(asked).toEqual([2021, 2022, 2023, 2024, 2024]);
+	});
+	it("keeps the 366-day substitute deadline across two provider year boundaries", () => {
+		const closed = Array.from({ length: 365 }, (_, day) =>
+			new Date(Date.UTC(2023, 0, day + 1)).toISOString().slice(0, 10),
+		);
+		const calendar = (firstOpen: boolean) =>
+			make({
+				holidayRules: [
+					{
+						month: 12,
+						day: 31,
+						fromYear: 2022,
+						toYear: 2022,
+						observed: "next",
+					},
+				],
+				holidays(year) {
+					if (year === 2023) return closed;
+					return year === 2024 && !firstOpen ? ["2024-01-01"] : [];
+				},
+			}).calendar();
+		const open = calendar(true);
+		expect(open.isBusinessDay("2022-12-30")).toBe(true);
+		expect(open.isHoliday("2024-01-01")).toBe(true);
+		expect(open.isBusinessDay("2024-01-02")).toBe(true);
+		expect(() => calendar(false).isHoliday("2024-01-02")).toThrow(
+			"No day to observe the holiday of 2022-12-31 on within 366 days",
+		);
+	});
 	it("marks a business-day selection provisional when a substitute can move into coverage", () => {
 		const e = make({
 			holidayRules: [{ month: 1, day: 3, observed: "next" }],
