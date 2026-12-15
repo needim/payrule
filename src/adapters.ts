@@ -6,7 +6,12 @@ import {
 	toEpochDay,
 	isValidCivil,
 } from "./calendar";
-import { invalidValue, PayruleError, quotedValue } from "./errors";
+import {
+	failureMessage,
+	invalidValue,
+	PayruleError,
+	quotedValue,
+} from "./errors";
 
 /**
  * Connects a date type to PayRule. PayRule only ever needs a date's
@@ -136,7 +141,12 @@ export function temporalAdapter<D extends PlainDateLike>(PlainDate: {
 			try {
 				return new PlainDate(year, month, day);
 			} catch (error) {
-				if (!(error instanceof RangeError)) throw error;
+				if (
+					!(error instanceof RangeError) &&
+					(Object.prototype.toString.call(error) !== "[object Error]" ||
+						(error as Error).name !== "RangeError")
+				)
+					throw error;
 				throw new PayruleError(
 					`PlainDate out of range: ${year}-${month}-${day}`,
 				);
@@ -148,9 +158,15 @@ export function temporalAdapter<D extends PlainDateLike>(PlainDate: {
 }
 
 function assertValidDate(date: Date): void {
-	if (!(date instanceof Date))
+	// A Date from another window has a different Date.prototype. Check
+	// the date's internal value instead of the constructor's identity.
+	let time: number;
+	try {
+		time = Date.prototype.getTime.call(date);
+	} catch {
 		throw new PayruleError(`Invalid Date: ${invalidValue(date)}.`);
-	if (Number.isNaN(date.getTime())) throw new PayruleError("Invalid Date");
+	}
+	if (Number.isNaN(time)) throw new PayruleError("Invalid Date");
 }
 
 /**
@@ -274,7 +290,7 @@ export function readDay<D>(
 		}
 		return quotedValue(parts);
 	} catch (error) {
-		return error instanceof Error ? error.message : invalidValue(error);
+		return failureMessage(error);
 	}
 }
 

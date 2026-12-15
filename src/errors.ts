@@ -21,6 +21,12 @@ export function invalidValue(value: unknown): string {
 	return quotedValue(value);
 }
 
+/** Adapters and holiday providers can throw across realms or throw non-Errors. */
+export function failureMessage(error: unknown): string {
+	const message = (error as { message?: unknown } | null)?.message;
+	return typeof message === "string" ? message : invalidValue(error);
+}
+
 /** Invalid inputs can include a cycle or BigInt that JSON cannot encode. */
 export function quotedValue(value: unknown): string {
 	try {

@@ -1,3 +1,5 @@
+/// <reference types="node" />
+import { runInNewContext } from "node:vm";
 import { describe, it, expect } from "vite-plus/test";
 import { Temporal } from "temporal-polyfill";
 import {
@@ -142,6 +144,15 @@ describe("temporalAdapter", () => {
 		}
 	});
 
+	it("recognizes a PlainDate range error from another realm", () => {
+		const PlainDate = runInNewContext(
+			"(class { constructor() { throw new RangeError('outside'); } })",
+		) as new (year: number, month: number, day: number) => CivilDate;
+		expect(() =>
+			temporalAdapter(PlainDate).fromParts({ year: 300000, month: 1, day: 1 }),
+		).toThrow(PayruleError);
+	});
+
 	it("preserves unrelated failures from a PlainDate implementation", () => {
 		const failure = new Error("Failed to load calendar");
 		class BrokenDate {
@@ -214,6 +225,37 @@ describe("temporalAdapter", () => {
 });
 
 describe("Date adapters", () => {
+	it("keeps the diagnostic from a date adapter in another realm", () => {
+		const engine = createEngine({
+			adapter: {
+				toParts(_date: string): CivilDate {
+					throw runInNewContext("new Error('date not available')");
+				},
+				fromParts: () => "",
+			},
+		});
+		expect(engine.validate({ start: "input" })).toEqual([
+			"Invalid start: date not available",
+		]);
+	});
+
+	it.each([utcDateAdapter, localDateAdapter])(
+		"accepts Date instances created in another JavaScript realm",
+		(adapter) => {
+			const date = runInNewContext("new Date('2026-01-05T12:00:00Z')") as Date;
+			const local = new Date("2026-01-05T12:00:00Z");
+			expect(date).not.toBeInstanceOf(Date);
+			expect(adapter.toParts(date)).toEqual(adapter.toParts(local));
+			const plan = createEngine({ adapter }).compile({ start: date });
+			expect(plan.occurrence(local)?.date).toEqual(
+				adapter.fromParts(adapter.toParts(local)),
+			);
+			expect(() => adapter.toParts(runInNewContext("new Date(NaN)"))).toThrow(
+				PayruleError,
+			);
+		},
+	);
+
 	it("utcDateAdapter reads and writes UTC midnight", () => {
 		const date = new Date("2024-03-31");
 		expect(utcDateAdapter.toParts(date)).toEqual({
