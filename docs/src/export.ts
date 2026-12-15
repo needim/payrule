@@ -5,10 +5,21 @@ import {
 	type Engine,
 	formatICS,
 	isoDateAdapter,
+	type PaymentPolicy,
+	type Rule,
 } from "../../src";
 import { adapterRange } from "../../src/adapters";
 import { fromEpochDay, toEpochDay } from "../../src/calendar";
 import { readHolidayRule } from "../../src/holidays";
+import { DAYS, type InternalSeries } from "../../src/series";
+import {
+	copyChange,
+	copyFields,
+	copyRule,
+	copySeries,
+	EXCEPTION_KEYS,
+	POLICY_FIELDS,
+} from "../../src/records";
 import {
 	type PlaygroundSeries,
 	type PlaygroundState,
@@ -82,7 +93,7 @@ const calendarLiteral = (input: ExportInput, indent: string) => {
 				[series.calendar ?? "default"]: {
 					...rest,
 					holidays(year) {
-						const days = [...holidays(year)];
+						const days = [...holidays.call(calendar, year)];
 						for (const day of days) dates.add(day);
 						return days;
 					},
@@ -154,6 +165,31 @@ function dateOrder(date: string) {
 	return toEpochDay(year, month, day);
 }
 
+// Code and test literals can only print own fields. Capture the same
+// schedule fields the engine reads, including getters on a prototype.
+function exportSeries(source: PlaygroundSeries) {
+	const terms = (row: {
+		rule?: Rule | null;
+		payment?: PaymentPolicy | null;
+	}) => {
+		if (row.rule) row.rule = copyRule(row.rule);
+		if (row.payment) row.payment = copyFields(row.payment, POLICY_FIELDS);
+	};
+	const series = copySeries(source);
+	terms(series);
+	if (series.changes)
+		series.changes = series.changes.map((change) => {
+			const row = copyChange(change);
+			terms(row);
+			return row;
+		});
+	if (series.exceptions)
+		series.exceptions = series.exceptions.map((e) =>
+			copyFields(e, EXCEPTION_KEYS),
+		);
+	return series;
+}
+
 function deletedSeries(series: PlaygroundSeries): PlaygroundSeries {
 	const day = dateOrder(series.start);
 	// The first supported ISO date has no predecessor. Pause on that day.
@@ -177,8 +213,26 @@ export function exportInput(
 	calendar: CalendarSpec<string>,
 	limit: number,
 ): ExportInput {
-	const series = state.removed ? deletedSeries(state.series) : state.series;
+	const stored = exportSeries(state.series);
+	const series = state.removed ? deletedSeries(stored) : stored;
 	const compiled = engine.compile(series);
+	// A generator may already have been consumed when creating the engine.
+	// Capture a replayable list for both snippets, without adding substitutes.
+	const { holidays } = calendar;
+	if (holidays && typeof holidays !== "function" && !Array.isArray(holidays)) {
+		const days = (compiled as Partial<InternalSeries<string, unknown>>)[DAYS];
+		const listed = days
+			? Array.from(days.listedHolidays(), (day) =>
+					isoDateAdapter.fromParts(fromEpochDay(day)),
+				)
+			: [...holidays];
+		calendar = {
+			weekendDays: calendar.weekendDays,
+			holidayRules: calendar.holidayRules,
+			covers: calendar.covers,
+			holidays: listed,
+		};
+	}
 	let from = series.start;
 	let last = from;
 	const originals = compiled.originals();
@@ -231,11 +285,14 @@ export function exportICS(
 	// “Cancel it and all following” hides originals. Resume only that cutoff to recover
 	// their event IDs, keeping the rule's own end, exceptions and due-date window.
 	const { until } = state.series;
+	const cutoff = until == null ? null : dateOrder(until);
 	const occurrences = engine.between(
 		[
 			{
 				key: `entry-${created?.type === "create" && created.id ? created.id : hash(JSON.stringify(created) ?? "")}`,
-				series: until ? resumeSeries(state).series : state.series,
+				series: until
+					? resumeSeries({ ...state, series: copySeries(state.series) }).series
+					: state.series,
 			},
 		],
 		today,
@@ -244,7 +301,7 @@ export function exportICS(
 	);
 	return formatICS(
 		occurrences.map((o) =>
-			state.removed || (until && o.originalDate > until)
+			state.removed || (cutoff !== null && dateOrder(o.originalDate) > cutoff)
 				? { ...o, cancelled: true }
 				: o,
 		),

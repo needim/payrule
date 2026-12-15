@@ -93,6 +93,73 @@ describe("playground exports", () => {
 		run(exportTest(input));
 	});
 
+	it("uses the same holiday table when recording a calendar method for export", () => {
+		class Calendar {
+			#days = new Map([[2026, [start]]]);
+			holidays(year: number) {
+				return this.#days.get(year) ?? [];
+			}
+		}
+		const calendar = new Calendar();
+		const source = createEngine({ calendars: { default: calendar } });
+		const state: PlaygroundState = {
+			...entry,
+			series: { start, payment: { roll: "following" } },
+		};
+		const input = exportInput(source, state, "Rent", calendar, 1);
+		expect(run(exportCode(input))).toMatchObject([{ dueDate: "2026-01-02" }]);
+		run(exportTest(input));
+	});
+
+	it("reuses a one-shot list without turning substitute days into extra holidays", () => {
+		let consumed = false;
+		const calendar = {
+			holidays: {
+				*[Symbol.iterator]() {
+					if (consumed) throw new Error("Already consumed");
+					consumed = true;
+					yield "2026-01-05";
+				},
+			},
+			holidayRules: [{ month: 1, day: 3, observed: "next" as const }],
+		};
+		const source = createEngine({ calendars: { default: calendar } });
+		const state: PlaygroundState = {
+			...entry,
+			series: { start: "2026-01-03", payment: { roll: "following" } },
+		};
+		for (let i = 0; i < 2; i++) {
+			const input = exportInput(source, state, "Rent", calendar, 1);
+			expect(input.occurrences[0]?.dueDate).toBe("2026-01-07");
+			expect(run(exportCode(input))).toMatchObject([{ dueDate: "2026-01-07" }]);
+			run(exportTest(input));
+		}
+	});
+
+	it("includes inherited schedule, policy and exception fields in generated code", () => {
+		const state: PlaygroundState = {
+			...entry,
+			series: Object.create({
+				start,
+				rule: Object.create({ freq: "daily", count: 3 }),
+				payment: Object.create({ grace: 1 }),
+				changes: [
+					Object.create({
+						from: "2026-01-02",
+						payment: Object.create({ grace: 4 }),
+					}),
+				],
+				exceptions: [Object.create({ date: "2026-01-03", cancelled: true })],
+			}),
+		};
+		const input = exportInput(engine, state, "Updated", {}, 3);
+		expect(run(exportCode(input))).toMatchObject([
+			{ originalDate: start, dueDate: "2026-01-02" },
+			{ originalDate: "2026-01-02", dueDate: "2026-01-06" },
+		]);
+		run(exportTest(input));
+	});
+
 	it("keeps the exported range chronological across extended ISO years", () => {
 		const state: PlaygroundState = {
 			...entry,
@@ -160,6 +227,28 @@ describe("playground exports", () => {
 			expected.map((uid) => [uid, true]),
 		);
 		expect(events(resumeSeries(cut))).toEqual(events(entry));
+	});
+
+	it("compares a signed cutoff with original dates by civil day in calendar exports", () => {
+		const file = exportICS(
+			engine,
+			{
+				...entry,
+				series: {
+					start,
+					rule: { freq: "monthly", count: 3 },
+					until: "+002026-02-01",
+				},
+			},
+			start,
+			undefined,
+		);
+		expect(
+			file
+				.split("BEGIN:VEVENT")
+				.slice(1)
+				.map((event) => event.includes("STATUS:CANCELLED")),
+		).toEqual([false, false, true]);
 	});
 
 	it("cancels by original even if due dates cross the cutoff or export window", () => {
