@@ -14,6 +14,7 @@ import {
 	type Exception,
 	type Series,
 	CHANGE_FIELDS,
+	EXCEPTION_KEYS,
 	copyChange,
 	copyFields,
 	copyRule,
@@ -25,6 +26,7 @@ import { type Rule, validateRule } from "./rule";
 import { DAYS, type InternalSeries } from "./series";
 
 interface EditContext<D> extends ScheduleContext<D> {
+	immutableDates: boolean;
 	iso: (date: D) => string;
 	select: <P>(
 		series: Series<D, P>,
@@ -44,7 +46,7 @@ type Edits<D> = Pick<
 >;
 
 export function planEdits<D>(context: EditContext<D>): Edits<D> {
-	const { compile, select, toDay, dateOf, copy, iso } = context;
+	const { compile, select, toDay, dateOf, iso } = context;
 	const edits: Edits<D> = {
 		deferOccurrence<P>(
 			series: Series<D, P>,
@@ -54,13 +56,17 @@ export function planEdits<D>(context: EditContext<D>): Edits<D> {
 				carry?: readonly (keyof P & string)[] | null;
 			},
 		) {
-			const compiled = compile(series);
-			const deferred = compiled[DAYS].paymentData(
+			const selected = select(series);
+			const deferred = selected[DAYS].paymentData(
 				toDay(originalDate, "originalDate"),
 			);
-			if (!deferred) requireOriginal(compiled, originalDate);
+			if (!deferred) requireOriginal(selected, originalDate);
 			if (deferred?.cancelled)
 				throw new PayruleError(`${iso(originalDate)} is already cancelled`);
+			// Only a valid deferral needs the full count of later phases.
+			const compiled = selected[DAYS].hasPendingCounts
+				? compile(series)
+				: selected;
 			const tail = compiled[DAYS].tail();
 			if (tail?.last == null)
 				throw new PayruleError(
@@ -133,13 +139,13 @@ export function planEdits<D>(context: EditContext<D>): Edits<D> {
 				limit?.count != null && segment?.consumed === limit.count
 					? { ...copyRule(limit), count: limit.count + 1 }
 					: limit?.until != null && toDay(limit.until, "until") < nextDay
-						? { ...copyRule(limit), until: copy(next) }
+						? { ...copyRule(limit), until: dateOf(nextDay) }
 						: rule;
 			const lengthened = {
 				...withRule(extended),
 				...(same.length && { exceptions: others }),
 				...(series.until != null && toDay(series.until, "until") < nextDay
-					? { until: copy(next) }
+					? { until: dateOf(nextDay) }
 					: {}),
 			};
 			// The payment's data goes with it, where the new date would have other data.
@@ -190,7 +196,7 @@ export function planEdits<D>(context: EditContext<D>): Edits<D> {
 			)) {
 				const date = (records[0] as Exception<D, P>).date;
 				if (day < before && !compiled.isOriginal(date)) continue;
-				const next = mergeException(copy(date), records, {});
+				const next = mergeException(dateOf(day), records, {});
 				if (next) exceptions.push(next);
 			}
 			// A value a change repeats stays: it holds that value if an earlier change is edited.
@@ -209,8 +215,16 @@ export function planEdits<D>(context: EditContext<D>): Edits<D> {
 			if (!editOptions?.allowOrphan)
 				requireOriginal(select(series), originalDate);
 			const { same, others } = split(series.exceptions, (e) => e.date, day);
-			// Every record stored for that date, in order, then the edit: as compile reads them.
-			const next = mergeException(copy(originalDate), same, edit);
+			// A mutable adapter can return the input object from both conversions.
+			// Write fresh parts from the validated day, including for the storage key.
+			if (!context.immutableDates) {
+				edit = copyFields(edit, [...EXCEPTION_KEYS, "unset"]);
+				if (edit.moveTo != null)
+					edit.moveTo = dateOf(toDay(edit.moveTo, "moveTo"));
+				if (edit.dueDate != null)
+					edit.dueDate = dateOf(toDay(edit.dueDate, "dueDate"));
+			}
+			const next = mergeException(dateOf(day), same, edit);
 			if (next) others.push(next);
 			return {
 				...copySeries(series),
@@ -253,7 +267,7 @@ export function planEdits<D>(context: EditContext<D>): Edits<D> {
 			const { same: there, others: rest } = split(others, (e) => e.date, to);
 			// Fold each date separately, just as compact does. An empty active
 			// flag on the source must not attach to the target's other fields.
-			const destination = copy(toOriginalDate);
+			const destination = dateOf(to);
 			const target = mergeException(destination, there, {});
 			if (target && moveOptions?.onCollision !== "merge")
 				throw new PayruleError(
@@ -307,7 +321,7 @@ export function planEdits<D>(context: EditContext<D>): Edits<D> {
 					return (
 						remainingDatedChange(change, at === day ? edit : undefined) ?? []
 					);
-				return { ...copyChange(change), from: copy(from) };
+				return { ...copyChange(change), from: dateOf(fromDay) };
 			});
 			// A pause or an empty phase and its successor may be pushed to the
 			// same day. Fold the schedules in order, keeping independent terms apart.
@@ -320,7 +334,7 @@ export function planEdits<D>(context: EditContext<D>): Edits<D> {
 					rule: next,
 					// Terms can come from a wider stored record. Only the selected
 					// occurrence anchors the rule, as it did in the placement probe.
-					start: from === originalDate ? null : copy(originalDate),
+					start: fromDay === day ? null : dateOf(day),
 				},
 			);
 			if (retained.size)
@@ -383,6 +397,17 @@ export function planEdits<D>(context: EditContext<D>): Edits<D> {
 		if (day < toDay(series.start, "start"))
 			throw new PayruleError("from is before the series start");
 		const { same, others } = split(series.changes, (c) => c.from, day);
+		// Only the engine has the adapter needed to copy the editor's dates.
+		if (!context.immutableDates) {
+			change = copyFields(change, [...CHANGE_FIELDS, "unset"]);
+			if (change.start != null)
+				change.start = dateOf(toDay(change.start, "start"));
+			if (change.rule?.until != null)
+				change.rule = {
+					...copyRule(change.rule),
+					until: dateOf(toDay(change.rule.until, "until")),
+				};
+		}
 		others.push(...changesOn(day, same, change));
 		return {
 			...copySeries(series),

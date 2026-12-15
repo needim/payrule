@@ -20,7 +20,6 @@ export interface ScheduleContext<D> {
 	toDay: ReadDay<D>;
 	dateOf: (day: EpochDay) => D;
 	skipped: (day: EpochDay) => boolean;
-	copy: (date: D) => D;
 }
 
 function countBefore<D, P>(
@@ -53,7 +52,7 @@ function takeOriginals(
 // Compute the replacement and its displaced boundaries against the unedited series.
 // The caller applies the dated terms and verifies the counts on the final plan.
 export function placeSchedule<D, P>(
-	{ compile, probe, toDay, dateOf, copy, skipped }: ScheduleContext<D>,
+	{ compile, probe, toDay, dateOf, skipped }: ScheduleContext<D>,
 	series: Series<D, P>,
 	compiled: InternalSeries<D, P>,
 	changes: Change<D, P>[],
@@ -214,7 +213,9 @@ export function placeSchedule<D, P>(
 			const replacement: Change<D, P> = {
 				...copyChange(change),
 				from: dateOf(start),
-				...(change.rule === null ? {} : { start: copy(anchor) }),
+				...(change.rule === null
+					? {}
+					: { start: dateOf(toDay(anchor, "start")) }),
 			};
 			pushed.set(change, replacement);
 			if (change.rule == null) continue;

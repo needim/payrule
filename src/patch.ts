@@ -19,29 +19,36 @@ function plainRecord(value: object): boolean {
 }
 
 /**
- * A copy of a patch's plain objects and arrays, all the way down, frozen: what a compiled
- * series keeps, so changing the input afterwards, or a patch it returned, changes nothing.
+ * Copy plain objects and arrays all the way down. Stored edits stay editable.
+ * A compiled series can return its copies directly because it freezes them.
  * Other values (a `Date`, a `Map`, a class instance) are kept as they are.
  */
-function frozenCopy<T>(value: T, ancestors?: Set<object>): T {
+function copyValue<T>(value: T, freeze: boolean, ancestors?: Set<object>): T {
 	if (value === null || typeof value !== "object") return value;
 	if (!Array.isArray(value) && !plainRecord(value)) return value;
 	const path = ancestors ?? new Set<object>();
 	if (path.has(value))
 		throw new PayruleError("Cannot copy a cyclic patch value");
 	path.add(value);
-	const child = (inner: unknown) => frozenCopy(inner, path);
+	const child = (inner: unknown) => copyValue(inner, freeze, path);
 	const copy = Array.isArray(value)
 		? value.map(child)
 		: Object.fromEntries(
 				Object.entries(value).map(([key, inner]) => [key, child(inner)]),
 			);
 	path.delete(value);
-	return Object.freeze(copy) as T;
+	return (freeze ? Object.freeze(copy) : copy) as T;
 }
 
 const fieldsOf = (patch: unknown) =>
 	Object.entries(patch ?? {}).filter(([, value]) => value !== undefined);
+
+/** Capture the fields supplied by the edit before the caller reuses its draft. */
+export function storedPatch(patch: unknown): Record<string, unknown> {
+	return Object.fromEntries(
+		fieldsOf(patch).map(([key, value]) => [key, copyValue(value, false)]),
+	);
+}
 
 export function patchKeys(patch: unknown): string[] {
 	return fieldsOf(patch).map(([key]) => key);
@@ -66,7 +73,7 @@ export function compiledPatch<P>(
 	const fields = fieldsOf(patch);
 	if (!fields.length) return previous;
 	const copied = Object.fromEntries(
-		fields.map(([key, value]) => [key, frozenCopy(value)]),
+		fields.map(([key, value]) => [key, copyValue(value, true)]),
 	);
 	return Object.freeze(
 		previous === undefined ? copied : { ...previous, ...copied },

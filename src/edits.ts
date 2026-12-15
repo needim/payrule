@@ -4,11 +4,14 @@ import {
 	type Exception,
 	copyChange,
 	copyFields,
+	copyRule,
+	isRecord,
+	POLICY_FIELDS,
 	EXCEPTION_KEYS,
 	CHANGE_FIELDS,
 	EXCEPTION_FIELDS,
 } from "./records";
-import { mergePatch, patchKeys } from "./patch";
+import { mergePatch, patchKeys, storedPatch } from "./patch";
 
 /**
  * An edit to one occurrence: an `Exception` without its date. A field left out stays as it
@@ -38,6 +41,15 @@ export type ChangeEdit<D = string, P = Record<string, unknown>> = Omit<
 
 const list = <T>(stored: T | readonly T[] | null | undefined): readonly T[] =>
 	stored == null ? [] : Array.isArray(stored) ? stored : [stored as T];
+
+function copyEdit<T extends { patch?: unknown }>(
+	edit: T,
+	fields: readonly string[],
+): T {
+	const saved = copyFields(edit, fields);
+	if (saved.patch != null) saved.patch = storedPatch(saved.patch);
+	return saved;
+}
 
 /**
  * `current` with the set fields of `edit` over it: `undefined` leaves a field, `null` removes
@@ -125,10 +137,7 @@ export function mergeException<D = string, P = Record<string, unknown>>(
 	// not revive it and override a cancellation carried onto this date.
 	if (folded.cancelled === false && !says(tidy(folded, null), EXCEPTION_FIELDS))
 		delete folded.cancelled;
-	const next = tidy(
-		merge(folded, copyFields(edit, EXCEPTION_KEYS)),
-		edit.unset,
-	);
+	const next = tidy(merge(folded, copyEdit(edit, EXCEPTION_KEYS)), edit.unset);
 	next.date = date;
 	// Restoring a payment clears the flag. A stored false on a retained row
 	// still overrides a cancellation carried onto this date by moveException.
@@ -182,11 +191,18 @@ export function mergeChange<D = string, P = Record<string, unknown>>(
 			);
 		before = fold(anchored(before, record), record, VALUES);
 	}
-	const folded = merge(
-		anchored(before, change),
-		copyFields(change, CHANGE_FIELDS),
-		VALUES,
-	);
+	const saved = copyEdit(change, CHANGE_FIELDS);
+	if (isRecord(saved.payment))
+		saved.payment = copyFields(saved.payment, POLICY_FIELDS);
+	if (isRecord(saved.rule)) {
+		const rule = copyRule(saved.rule);
+		if (Array.isArray(rule.byMonth)) rule.byMonth = [...rule.byMonth];
+		if (Array.isArray(rule.byMonthDay)) rule.byMonthDay = [...rule.byMonthDay];
+		if (Array.isArray(rule.byWeekday)) rule.byWeekday = [...rule.byWeekday];
+		if (Array.isArray(rule.bySetPos)) rule.bySetPos = [...rule.bySetPos];
+		saved.rule = rule;
+	}
+	const folded = merge(anchored(before, saved), saved, VALUES);
 	const next = tidy(folded, change.unset);
 	next.from = from;
 	return says(next, CHANGE_FIELDS) ? next : null;

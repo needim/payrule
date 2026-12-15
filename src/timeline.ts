@@ -79,6 +79,7 @@ const QUIET_DAYS = 146_097;
 
 export interface Timeline<P> {
 	start: EpochDay;
+	hasPendingCounts: boolean;
 	calendar: BusinessCalendar;
 	segments: readonly Segment<P>[];
 	exceptions: ReadonlyMap<EpochDay, CompiledException<P>>;
@@ -516,6 +517,7 @@ export function compileTimeline<D, P>(
 	}
 	return {
 		start,
+		hasPendingCounts: pending !== undefined,
 		calendar,
 		segments,
 		exceptions,

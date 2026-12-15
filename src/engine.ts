@@ -95,9 +95,9 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 			select,
 			toDay,
 			dateOf,
+			immutableDates: adapter.immutable === true,
 			skipped: (day) => skippedLocalDay(adapter, day),
 			iso: (date) => isoDateAdapter.fromParts(adapter.toParts(date)),
-			copy: (date) => adapter.fromParts(adapter.toParts(date)),
 		}),
 	};
 }

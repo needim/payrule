@@ -1,5 +1,11 @@
 import { describe, it, expect } from "vite-plus/test";
-import { createEngine, type Series, utcDateAdapter } from "../src";
+import {
+	createEngine,
+	type CivilDate,
+	type Rule,
+	type Series,
+	utcDateAdapter,
+} from "../src";
 
 const engine = createEngine();
 type Bill = { amount?: number; paid?: boolean; note?: string };
@@ -60,6 +66,19 @@ describe("edits before a later counted business-day schedule", () => {
 		expect(ended.until).toBe(start);
 		expect([...e.compile(ended).originals()]).toEqual([start]);
 		expect(() => e.endBefore(series, remote)).toThrow("Unavailable year 2030");
+	});
+
+	it("checks a deferral target before loading the last installment's calendar", () => {
+		const cancelled = e.editOccurrence(series, start, { cancelled: true });
+		expect(() => e.deferOccurrence(cancelled, start)).toThrow(
+			"already cancelled",
+		);
+		expect(() => e.deferOccurrence(series, "2026-01-07")).toThrow(
+			"not an original date",
+		);
+		expect(() => e.deferOccurrence(series, second)).toThrow(
+			"Unavailable year 2030",
+		);
 	});
 
 	it("verifies only the inherited installments when the later schedule stays put", () => {
@@ -639,6 +658,122 @@ describe("editing stored records and validating their dates", () => {
 		expect(change.changes?.[0]?.from.toISOString()).toBe(
 			"2026-01-15T00:00:00.000Z",
 		);
+	});
+
+	it("detaches the original and the move even if the adapter returns its input", () => {
+		const dates = createEngine<CivilDate>({
+			adapter: { toParts: (d) => d, fromParts: (d) => d },
+		});
+		const start = { year: 2026, month: 1, day: 1 };
+		const original = { ...start };
+		const moveTo = { ...start, day: 9 };
+		const moved = dates.editOccurrence({ start }, original, { moveTo });
+		original.day = 5;
+		moveTo.day = 10;
+		expect(dates.compile(moved).occurrence(start)).toMatchObject({
+			originalDate: start,
+			date: { ...start, day: 9 },
+			moved: true,
+		});
+	});
+
+	it("checks dates before passing them to an adapter that normalizes overflow", () => {
+		const dates = createEngine<CivilDate>({
+			adapter: {
+				toParts: (d) => d,
+				fromParts: (d) => utcDateAdapter.toParts(utcDateAdapter.fromParts(d)),
+			},
+		});
+		const start = { year: 2026, month: 1, day: 1 };
+		const invalid = { year: 2026, month: 2, day: 30 };
+		expect(() =>
+			dates.editOccurrence({ start }, start, { dueDate: invalid }),
+		).toThrow("Invalid dueDate");
+		expect(() =>
+			dates.editFollowing({ start }, start, {
+				rule: { freq: "daily", until: invalid },
+			}),
+		).toThrow("Invalid until");
+	});
+
+	it("keeps a move and an exact due date when the editor reuses its dates", () => {
+		const dates = createEngine({ adapter: utcDateAdapter });
+		const start = new Date("2026-01-15");
+		const moveTo = new Date("2026-01-22");
+		const dueDate = new Date("2026-01-26");
+		const moved = dates.editOccurrence({ start }, start, { moveTo, dueDate });
+		const paid = dates.editOccurrence(moved, start, { patch: { paid: true } });
+		moveTo.setUTCDate(28);
+		dueDate.setUTCDate(30);
+		for (const saved of [moved, paid]) {
+			expect(dates.compile(saved).occurrence(start)).toMatchObject({
+				date: new Date("2026-01-22"),
+				dueDate: new Date("2026-01-26"),
+			});
+		}
+	});
+
+	it("keeps the saved anchor, end and policy when a draft changes", () => {
+		const dates = createEngine({ adapter: utcDateAdapter });
+		const start = new Date("2026-01-15");
+		const anchor = new Date("2026-01-17");
+		const until = new Date("2026-03-31");
+		const rule: Rule<Date> = { freq: "monthly", until };
+		const payment = { grace: 1 };
+		const saved = dates.editFollowing({ start }, start, {
+			start: anchor,
+			rule,
+			payment,
+		});
+		anchor.setUTCDate(23);
+		until.setUTCMonth(4);
+		rule.freq = "weekly";
+		payment.grace = 5;
+		const plan = dates.compile(saved);
+		expect([...plan.originals()]).toEqual(
+			["01", "02", "03"].map((m) => new Date(`2026-${m}-17`)),
+		);
+		expect(plan.occurrence(new Date("2026-02-17"))?.dueDate).toEqual(
+			new Date("2026-02-18"),
+		);
+	});
+
+	it("keeps the selected dates and payment policy after rescheduling with a mutable draft", () => {
+		const byMonth = [1, 2, 3];
+		const byMonthDay = [20, 21];
+		const bySetPos = [1];
+		const byWeekday = ["TU", "FR"] as ("TU" | "FR")[];
+		const payment = { grace: 1 };
+		const saved = engine.rescheduleFrom(
+			rent,
+			rent.start,
+			{
+				freq: "monthly",
+				byMonth,
+				byMonthDay,
+				bySetPos,
+				byWeekday,
+				until: "2026-03-31",
+			},
+			{ payment },
+		);
+		byMonth.splice(0);
+		byMonthDay[0] = 24;
+		bySetPos[0] = 2;
+		byWeekday.pop();
+		payment.grace = 7;
+		expect(saved.changes?.[0]?.rule).toMatchObject({
+			byMonth: [1, 2, 3],
+			byMonthDay: [20, 21],
+			bySetPos: [1],
+			byWeekday: ["TU", "FR"],
+		});
+		expect(
+			engine
+				.compile(saved)
+				.between(rent.start, "2026-03-31")
+				.map((o) => o.dueDate),
+		).toEqual(["2026-01-21", "2026-02-21", "2026-03-21"]);
 	});
 
 	it("cancelled must be true or false", () => {

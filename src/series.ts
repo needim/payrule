@@ -231,6 +231,7 @@ export interface InternalSeries<D, P> extends CompiledSeries<D, P> {
 		originals: Timeline<P>["originalDays"];
 		previousOriginalDay: Timeline<P>["previousOriginalDay"];
 		tail: Timeline<P>["tail"];
+		hasPendingCounts: boolean;
 		verifyInstallments(retained: ReadonlyMap<EpochDay, number>): void;
 	};
 }
@@ -457,6 +458,7 @@ function seriesView<D, P>(
 				checkInstallments(retained, counts);
 			},
 			tail: timeline.tail,
+			hasPendingCounts: timeline.hasPendingCounts,
 			continues: timeline.continues,
 			paymentData(original) {
 				const segment = originalSegment(original);
