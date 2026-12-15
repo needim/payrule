@@ -250,6 +250,104 @@ describe("reading", () => {
 		});
 	});
 
+	test("a reminder still shows on the due day when an entry's calendar closed earlier", () => {
+		const day = "2026-05-04";
+		const calendars = createEngine({
+			calendars: { tr: {}, default: { holidays: ["2026-05-01"] } },
+		});
+		const bill = once("bill", day, 500, "expense");
+		const { calendar: _, ...series } = bill.series;
+		const legacy = { ...bill, id: "legacy", series };
+		// Monday's reminders went out on Thursday and Friday respectively.
+		for (const entries of [[legacy], [legacy, bill], [bill, legacy]]) {
+			const due = remindersDue(calendars, entries, day, {
+				before: 1,
+				unit: "businessDays",
+			});
+			expect(due.map((row) => row.entry.id)).toEqual(entries.map((e) => e.id));
+		}
+	});
+
+	test.each(["paid", "cancelled"])(
+		"overdue payments and reminders do not roll a %s installment in an unavailable year",
+		(status) => {
+			const limited = createEngine({
+				calendars: {
+					tr: {
+						holidays(year) {
+							if (year < 2025 || year > 2027)
+								throw new Error("Missing holiday year " + year);
+							return [];
+						},
+					},
+				},
+			});
+			const day = "2026-12-31";
+			const bill = createEntry("bill", {
+				...rent,
+				start: day,
+				plan: { repeat: "weekly", roll: "following", count: 2 },
+			});
+			const inactive =
+				status === "paid" ? { patch: { paid: true } } : { cancelled: true };
+			for (const moveTo of ["1899-12-01", "2027-01-01", "2028-12-01"]) {
+				const series = {
+					...bill.series,
+					exceptions: [
+						{ date: day, moveTo, ...inactive },
+						{ date: "2027-01-07", dueDate: day },
+					],
+				};
+				const entries = [{ ...bill, series }];
+				for (const unit of ["days", "businessDays"] as const)
+					expect(
+						remindersDue(limited, entries, day, { before: 1, unit }).map(
+							(row) => row.id,
+						),
+					).toEqual(["bill:2027-01-07"]);
+				expect(
+					overdueBefore(limited, entries, "2027-01-01", "2027-01-02").map(
+						(row) => row.id,
+					),
+				).toEqual(["bill:2027-01-07"]);
+			}
+		},
+	);
+
+	test("ledger windows need only the installments up to the selected month", () => {
+		const limited = createEngine({
+			calendars: {
+				tr: {
+					holidays(year) {
+						if (year > 2027) throw new Error("Missing holiday year " + year);
+						return [];
+					},
+				},
+			},
+		});
+		const entries = [
+			createEntry("loan", {
+				...rent,
+				start: "2026-05-01",
+				plan: { repeat: "firstBusinessDay", roll: "none", count: 36 },
+			}),
+		];
+		const day = "2026-06-01";
+		expect(
+			monthRows(limited, entries, "2026-06", day).map((row) => row.id),
+		).toEqual(["loan:2026-06-01"]);
+		expect(forecast(limited, entries, "2026-06", 1, day)[0]?.net).toBe(-1000);
+		expect(
+			overdueBefore(limited, entries, day, day).map((row) => row.id),
+		).toEqual(["loan:2026-05-01"]);
+		expect(
+			remindersDue(limited, entries, day, {
+				before: 1,
+				unit: "businessDays",
+			}).map((row) => row.id),
+		).toEqual(["loan:2026-06-01"]);
+	});
+
 	test.each(["paid", "cancelled"])(
 		"finding the next payment does not roll a %s payment in a missing holiday year",
 		(status) => {

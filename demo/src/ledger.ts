@@ -12,7 +12,6 @@ import {
 	hasPersonalAmount,
 	type Entry,
 	type EntryOccurrence,
-	calendarOf,
 	compiledOf,
 	exceptionOf,
 	exceptionsOf,
@@ -65,18 +64,19 @@ function toRow(
 	};
 }
 
-function queryEntries(engine: Engine<string>, entries: readonly Entry[]) {
-	const byId = new Map<string, Entry>();
-	const plans = entries.map((entry) => {
-		byId.set(entry.id, entry);
-		return { key: entry.id, series: compiledOf(engine, entry.series) };
-	});
-	function entryOf({ key }: { key: string }) {
-		const entry = byId.get(key);
-		if (!entry) throw new Error("Unknown entry " + key);
-		return entry;
-	}
-	return { plans, entryOf };
+// Hide receipts only while searching for unpaid payments. A paid move
+// should not load holidays for a date the caller will never see.
+function outstanding(key: Entry) {
+	const edits = exceptionsOf(key.series);
+	const series = edits.some((e) => e.patch?.paid)
+		? {
+				...key.series,
+				exceptions: edits.map((e) =>
+					e.patch?.paid ? { date: e.date, cancelled: true } : e,
+				),
+			}
+		: key.series;
+	return { key, series };
 }
 
 const byName = (a: Entry, b: Entry) => a.name.localeCompare(b.name);
@@ -91,10 +91,17 @@ export function rowsBetween(
 	to: string,
 	today: string,
 ): Row[] {
-	const { plans, entryOf } = queryEntries(engine, entries);
+	const plans = entries.map((key) => {
+		const { series } = key;
+		// A range needs only the count up to its end. Compiling the entire
+		// plan could require the final installment's holiday calendar.
+		const counted =
+			series.rule?.count || series.changes?.some((c) => c.rule?.count);
+		return { key, series: counted ? series : compiledOf(engine, series) };
+	});
 	return engine
 		.between(plans, from, to, { by: "dueDate", includeCancelled: true })
-		.map((row) => toRow(engine, entryOf(row), row, today))
+		.map(({ key, ...row }) => toRow(engine, key, row, today))
 		.sort(dueOrder);
 }
 
@@ -170,15 +177,15 @@ export function overdueBefore(
 	before: string,
 	today: string,
 ): Row[] {
-	// Include moved and rolled payments due before the series start.
-	const first = entries.reduce<string | null>((min, entry) => {
-		const from = compiledOf(engine, entry.series).bounds().from;
-		return min === null || compareDates(from, min) < 0 ? from : min;
-	}, null);
-	if (first === null || compareDates(first, before) >= 0) return [];
-	return rowsBetween(engine, entries, first, addDays(before, -1), today).filter(
-		(row) => row.status === "overdue",
-	);
+	// Moves and rolls can predate the start. Query from the ISO adapter's
+	// lower limit so bounds() need not resolve any future installments.
+	const end = compareDates(before, today) < 0 ? before : today;
+	return engine
+		.between(entries.map(outstanding), "-999999-01-01", addDays(end, -1), {
+			by: "dueDate",
+		})
+		.map(({ key, ...row }) => toRow(engine, key, row, today))
+		.sort(dueOrder);
 }
 
 export interface ReminderSetting {
@@ -201,15 +208,30 @@ export function remindersDue(
 	setting: ReminderSetting,
 ): Row[] {
 	const options = reminderOptions(setting);
-	const [from = today] = calendarOf(engine).reminderDates(today, options);
-	const { plans, entryOf } = queryEntries(engine, entries);
+	const groups = new Map<string, Entry[]>();
+	for (const entry of entries) {
+		const name = entry.series.calendar ?? "default";
+		const group = groups.get(name);
+		if (group) group.push(entry);
+		else groups.set(name, [entry]);
+	}
 	// Different calendars can send reminders on different days for the same
 	// due date. Break name ties in ledger order, independent of send date.
 	const order = new Map(entries.map((entry, i) => [entry, i]));
-	return engine
-		.remindersBetween(plans, from, today, options)
-		.filter((row) => compareDates(row.dueDate, today) >= 0 && !row.patch?.paid)
-		.map((row) => toRow(engine, entryOf(row), row, today))
+	return [...groups]
+		.flatMap(([name, group]) => {
+			const [from = today] = engine
+				.calendar(name)
+				.reminderDates(today, options);
+			return engine.remindersBetween(
+				group.map(outstanding),
+				from,
+				today,
+				options,
+			);
+		})
+		.filter((row) => compareDates(row.dueDate, today) >= 0)
+		.map(({ key, ...row }) => toRow(engine, key, row, today))
 		.sort(
 			(a, b) =>
 				dueOrder(a, b) || (order.get(a.entry) ?? 0) - (order.get(b.entry) ?? 0),
@@ -267,22 +289,7 @@ export function nextDue(
 	today: string,
 ): Row | null {
 	// upcoming breaks ties in input order. Use the ledger's name order.
-	const ordered = [...entries].sort(byName);
-	// Hide receipts in the query only. This lets upcoming stop at the
-	// first unpaid due even when many installments were paid in advance.
-	const plans = ordered.map((key) => {
-		const edits = exceptionsOf(key.series);
-		const series = edits.some((e) => e.patch?.paid)
-			? {
-					...key.series,
-					exceptions: edits.map((e) =>
-						e.patch?.paid ? { date: e.date, cancelled: true } : e,
-					),
-				}
-			: key.series;
-		// Let upcoming count only as far as the first unpaid installment.
-		return { key, series };
-	});
+	const plans = [...entries].sort(byName).map(outstanding);
 	const [due] = engine.upcoming(plans, today, 1, { by: "dueDate" });
 	if (due) {
 		const { key, ...occurrence } = due;
