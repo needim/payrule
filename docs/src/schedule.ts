@@ -114,9 +114,17 @@ export function visibleFields(form: ScheduleForm): ScheduleField[] {
 // matches a hidden default. Keep edits to controls that stayed visible partial.
 export function editedFields(before: ScheduleForm, after: ScheduleForm) {
 	const visible = visibleFields(before);
+	// "Fifth day" is one calendar date, just like "day 5". Replaying
+	// just its position could turn it into the fifth Thursday.
+	const calendarDay =
+		after.dayMode === "position" &&
+		after.target === "day" &&
+		(before.target !== after.target || before.position !== after.position);
 	return visibleFields(after).filter(
 		(key) =>
 			!visible.includes(key) ||
+			(calendarDay &&
+				(key === "dayMode" || key === "target" || key === "position")) ||
 			JSON.stringify(before[key]) !== JSON.stringify(after[key]),
 	);
 }
@@ -192,7 +200,9 @@ export interface ScheduleValue {
 
 export function fromForm(
 	form: ScheduleForm,
-	replayed: readonly ScheduleField[] = [],
+	changes: readonly ScheduleField[] = form.source
+		? editedFields(toForm(form.source.start, form.source.rule), form)
+		: visibleFields(form),
 ): ScheduleValue {
 	const payment: PaymentPolicy = {};
 	if (form.grace > 0) payment.grace = form.grace;
@@ -207,18 +217,13 @@ export function fromForm(
 	const { source } = form;
 	// An explicit frequency switch starts a new rule. Removing an earlier
 	// step can leave the same frequency here, with unrelated hidden filters.
-	const original = replayed.includes("freq") ? undefined : source?.rule;
-	const changes = source
-		? editedFields(toForm(source.start, source.rule), form)
-		: fields;
+	const original = changes.includes("freq") ? undefined : source?.rule;
 	// A rule may have more paydays than the controls can display. Keep
 	// them all when the user changes the start or the selected months.
 	// On replay, an explicit choice can match the first visible payday.
 	const keepDays =
 		original?.freq === form.freq &&
-		!daySelectors.some(
-			(key) => changes.includes(key) || replayed.includes(key),
-		);
+		!daySelectors.some((key) => changes.includes(key));
 	// The weekly checkboxes replace only byWeekday. They cannot edit a
 	// day-type filter or positions within the week.
 	const editWeekdays = original?.freq === "weekly" && form.freq === "weekly";
@@ -249,7 +254,7 @@ export function fromForm(
 	// choice explicit before moving that lower bound.
 	const writeDays =
 		!keepDays ||
-		(changes.includes("start") &&
+		(form.start !== source?.start &&
 			!rule.byWeekday?.length &&
 			!rule.byMonthDay?.length &&
 			!rule.byDayType);
@@ -298,7 +303,6 @@ export function fromForm(
 				form.freq === "yearly" &&
 				original?.freq === "yearly" &&
 				!changes.includes("dayMode") &&
-				!replayed.includes("dayMode") &&
 				(original.byMonthDay?.length ?? 0) <= 1 &&
 				original.bySetPos?.length
 			) {

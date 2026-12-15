@@ -6,12 +6,7 @@ import { OccurrenceTable } from "./Ledger";
 import { rowMarks } from "./marks";
 import type { PlaygroundState } from "./model";
 import { SCENARIOS } from "./scenarios";
-import {
-	describeEnd,
-	describeScheduleEdit,
-	fromForm,
-	toForm,
-} from "./schedule";
+import { describeEnd, describeScheduleEdit, toForm } from "./schedule";
 import { decodeShared, encodeShared } from "./share";
 import {
 	applyOp,
@@ -69,18 +64,21 @@ it("shows the earlier start in the form alongside the previewed payments", () =>
 		data: entry(sample("salary")).data,
 		series: { start: "2026-03-15", rule: { freq: "monthly", count: 4 } },
 	};
-	const prior = fromForm(toForm(selected, { freq: "monthly", count: 3 }));
+	const prior = toForm(selected, { freq: "monthly", count: 3 });
+	const { op, value } = scheduleEdit(
+		{ ...prior, monthDay: 1 },
+		prior,
+		selected,
+	);
 	const html = renderToStaticMarkup(
 		<ScheduleEditor
 			start={selected}
-			minStart={selected}
-			rule={{ freq: "monthly", byMonthDay: [1], count: 3 }}
+			original={selected}
+			rule={value.rule}
 			payment={null}
 			submitLabel="Apply from #02"
 			onSubmit={() => {}}
-			preview={(value) =>
-				previewSchedule(state, scheduleEdit(value, prior, selected), engine)
-			}
+			preview={() => previewSchedule(state, op, engine)}
 		/>,
 	);
 	expect(text(html)).toContain("Monthly on the 1st, from 01 Apr 2026, 3 times");
@@ -93,7 +91,7 @@ it.each([{ freq: "none" }, { freq: "daily" }, { grace: 2 }] as const)(
 		const state = entry(sample("course-fees"));
 		const { start, rule, payment } = state.series;
 		const form = toForm(start, rule, payment);
-		const op = scheduleEdit(fromForm({ ...form, ...edit }), fromForm(form));
+		const { op } = scheduleEdit({ ...form, ...edit }, form);
 		const { dates, comparison } = previewSchedule(state, op, engine, 18);
 		assert.isDefined(comparison);
 		expect(describeComparison(comparison, true)).toBe(
@@ -155,9 +153,9 @@ it.each([
 ] as const)("names an end-only change %o in the ledger", (end, label) => {
 	const start = "2026-01-08";
 	const state = entry(sample("course-fees").slice(0, 1));
-	const op = scheduleEdit(
-		{ start, rule: { freq: "weekly", ...end } },
-		{ start, rule: { freq: "weekly", count: 3 } },
+	const { op } = scheduleEdit(
+		toForm(start, { freq: "weekly", ...end }),
+		toForm(start, { freq: "weekly", count: 3 }),
 		start,
 	);
 	assert(op.type === "scheduleFrom");
@@ -172,10 +170,7 @@ it("does not hardcode the postponed installment count into a recurrence step", (
 	const state = entry(sample("phone-installments"));
 	const { start, rule } = state.series;
 	const form = toForm(start, rule);
-	const op = scheduleEdit(
-		fromForm({ ...form, start: "2026-03-01" }),
-		fromForm(form),
-	);
+	const { op } = scheduleEdit({ ...form, start: "2026-03-01" }, form);
 	assert(op.type === "setSchedule");
 	expect(describeScheduleEdit(op).detail).toContain("01 Mar 2026");
 	expect(describeScheduleEdit(op).detail).not.toContain("7 times");

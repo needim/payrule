@@ -10,7 +10,7 @@ import {
 	type History,
 } from "./history";
 import { initialState, scheduleAt } from "./model";
-import { fromForm, toForm } from "./schedule";
+import { toForm } from "./schedule";
 import {
 	followingEdit,
 	followingSchedule,
@@ -160,11 +160,7 @@ const playground: Model<State, Action> = model<State, Action>({
 			const { series } = replay(steps, engine)[index].state;
 			const { rule, payment } = scheduleAt(series, engine, selected);
 			const form = toForm(selected, rule, payment);
-			op = scheduleEdit(
-				fromForm({ ...form, grace: a.grace }),
-				fromForm(form),
-				selected,
-			);
+			op = scheduleEdit({ ...form, grace: a.grace }, form, selected).op;
 			for (const r of rows)
 				if (r.original >= selected) r.due = addDays(r.date, a.grace);
 			s.shareNext = true;

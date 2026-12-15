@@ -14,17 +14,15 @@ import {
 	type DayTarget,
 	dayUnit,
 	describe,
-	fromForm,
 	POSITIONS,
 	ROLLS,
 	type ScheduleForm,
 	visibleFields,
-	type ScheduleValue,
 	TARGETS,
 	toForm,
 } from "./schedule";
 import { diffLines } from "./support";
-import type { DateComparison } from "./story";
+import { scheduleEdit, type DateComparison, type ScheduleOp } from "./story";
 import {
 	Button,
 	Chips,
@@ -125,26 +123,23 @@ export function ScheduleEditor({
 	onSubmit,
 	preview,
 	lockStart,
-	minStart,
+	original,
 	note,
 }: {
 	start: string;
 	rule: Rule | null | undefined;
 	payment: PaymentPolicy | null | undefined;
 	submitLabel: string;
-	onSubmit: (value: ScheduleValue, initial: ScheduleValue) => void;
+	onSubmit: (op: ScheduleOp) => void;
 	/** The first few dates the form would produce, to show before saving. */
-	preview: (
-		value: ScheduleValue,
-		initial: ScheduleValue,
-	) => {
+	preview: (op: ScheduleOp) => {
 		dates: PreviewDate[];
 		error?: string;
 		comparison?: DateComparison;
 		effectiveFrom?: string;
 	};
 	lockStart?: boolean;
-	minStart?: string;
+	original?: string;
 	note?: ReactNode | ((start: string) => ReactNode);
 }) {
 	const initial = useMemo(
@@ -164,10 +159,9 @@ export function ScheduleEditor({
 		setForm((f) => ({ ...f, [key]: value }));
 
 	const fields = visibleFields(form);
-	const result = fromForm(form);
-	const saved = fromForm(initial);
+	const { value: result, saved, op } = scheduleEdit(form, initial, original);
 	const issues = result.rule ? validateRule(result.rule) : [];
-	const dateIssue = scheduleDateIssue(result.start, result.rule, minStart);
+	const dateIssue = scheduleDateIssue(result.start, result.rule, original);
 	if (dateIssue) issues.push(dateIssue);
 	if (fields.includes("weekdays") && form.weekdays.length === 0)
 		issues.push("Pick at least one weekday.");
@@ -177,7 +171,7 @@ export function ScheduleEditor({
 	const dirty = invalid || JSON.stringify(result) !== JSON.stringify(saved);
 	const unit = UNIT[form.freq] ?? "";
 	const { dates, error, comparison, effectiveFrom } =
-		!invalid && issues.length === 0 ? preview(result, saved) : { dates: [] };
+		!invalid && issues.length === 0 ? preview(op) : { dates: [] };
 	if (error) issues.push(error);
 	const canSubmit = dirty && !invalid && issues.length === 0;
 
@@ -199,7 +193,7 @@ export function ScheduleEditor({
 			className="sheet schedule"
 			onSubmit={(event) => {
 				event.preventDefault();
-				if (canSubmit) onSubmit(result, saved);
+				if (canSubmit) onSubmit(op);
 			}}
 		>
 			<div className="group">

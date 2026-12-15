@@ -76,7 +76,6 @@ import {
 	type Scope,
 	bindPayments,
 	followingEdit,
-	scheduleEdit,
 	newStory,
 	numberOf,
 	type Op,
@@ -735,10 +734,10 @@ function Playground() {
 											? "Update base schedule"
 											: "Update for all occurrences"
 									}
-									preview={(value, initial) =>
+									preview={(op) =>
 										previewSchedule(
 											state,
-											scheduleEdit(value, initial),
+											op,
 											engine,
 											hasOverrides ? INITIAL_ROWS : undefined,
 										)
@@ -746,8 +745,7 @@ function Playground() {
 									note={(start) =>
 										startNotice(state.series, start, compiled.series)
 									}
-									onSubmit={(value, initial) => {
-										const op = scheduleEdit(value, initial);
+									onSubmit={(op) => {
 										if (op.type === "setPayment")
 											run(
 												op,
@@ -1252,17 +1250,11 @@ function Playground() {
 				>
 					<ScheduleEditor
 						start={modal.row.original}
-						minStart={modal.row.original}
+						original={modal.row.original}
 						rule={selectedSchedule.rule}
 						payment={selectedSchedule.payment}
 						submitLabel={`Apply from ${formatIndex(modal.row.n, width)}`}
-						preview={(value, initial) =>
-							previewSchedule(
-								state,
-								scheduleEdit(value, initial, modal.row.original),
-								engine,
-							)
-						}
+						preview={(op) => previewSchedule(state, op, engine)}
 						note={
 							<p className="hint">
 								{state.series.until
@@ -1270,8 +1262,7 @@ function Playground() {
 									: "An earlier day can move this payment back within the same period."}
 							</p>
 						}
-						onSubmit={(value, initial) => {
-							const op = scheduleEdit(value, initial, modal.row.original);
+						onSubmit={(op) => {
 							if (op.type === "setPayment") {
 								run(
 									op,

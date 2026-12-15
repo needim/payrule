@@ -7,7 +7,7 @@ import {
 	scheduleAt,
 	type PlaygroundState,
 } from "./model";
-import { fromForm, toForm, type ScheduleForm } from "./schedule";
+import { toForm, type ScheduleForm } from "./schedule";
 import { decodeShared, encodeShared } from "./share";
 import { calendarSpec } from "./support";
 import {
@@ -38,7 +38,7 @@ const edit = (
 		? scheduleAt(state.series, engine, date)
 		: state.series;
 	const form = toForm(date ?? state.series.start, rule, payment);
-	return scheduleEdit(fromForm({ ...form, ...update }), fromForm(form), date);
+	return scheduleEdit({ ...form, ...update }, form, date).op;
 };
 async function reopen(steps: Step[]) {
 	const link = await encodeShared({
@@ -539,6 +539,40 @@ describe("replaying the settings a person edited", () => {
 			expect(plan.occurrence(date)?.patch?.paid).toBe(true);
 			expect(plan.nextOriginal(date)).toBe("2025-12-15");
 			expect(plan.orphans()).toEqual([]);
+		}
+	});
+
+	it("keeps the fifth calendar day after removing a step that replaced Thursdays", async () => {
+		const entry = seed({ freq: "monthly", byWeekday: ["-1TH"], count: 3 });
+		const numbered = applyOp(
+			entry,
+			edit(entry, { dayMode: "monthDay", monthDay: 15 }),
+			engine,
+		);
+		const penultimate = applyOp(
+			entry,
+			edit(entry, { target: "day", position: -2 }),
+			engine,
+		);
+		const fifth = edit(numbered, { dayMode: "position", position: 5 });
+		expect(fifth.fields).toEqual(["dayMode", "target", "position"]);
+		const legacy: Op = { ...fifth, fields: ["dayMode", "monthDay", "target"] };
+		for (const op of [
+			fifth,
+			edit(penultimate, { position: 5 }),
+			edit(entry, { dayMode: "monthDay", monthDay: 5 }),
+			legacy,
+		]) {
+			const [, after] = await reopen([
+				step({ type: "create", entry }),
+				step(op),
+			]);
+			expect(after.skipped).toBeUndefined();
+			expect([...engine.compile(after.state.series).originals()]).toEqual([
+				"2026-01-05",
+				"2026-02-05",
+				"2026-03-05",
+			]);
 		}
 	});
 
@@ -1295,6 +1329,21 @@ describe("keeping receipts attached to the original debt", () => {
 			step(edit(restored, { grace: 2 }, date)),
 		);
 		const current = await reopen([create, cancel, restore, action]);
+		const legacy: Op = {
+			type: "setPayment",
+			date,
+			payment: { grace: 2 },
+			fields: ["grace"],
+		};
+		const [, , dated] = await reopen([
+			create,
+			cancel,
+			step({ ...legacy, target: "date" }),
+		]);
+		expect(dated.skipped).toBeUndefined();
+		expect(
+			engine.compile(dated.state.series).occurrence("2026-01-15")?.dueDate,
+		).toBe("2026-01-17");
 		const later = "2026-01-15";
 		expect(
 			engine.compile(current[3].state.series).occurrence(later)?.dueDate,
@@ -1303,6 +1352,7 @@ describe("keeping receipts attached to the original debt", () => {
 		for (const [, before, after] of [
 			replay(removed, engine),
 			await reopen(removed),
+			await reopen([create, cancel, step(legacy)]),
 		]) {
 			expect(after.skipped).toMatch(/cancelled/);
 			expect(after.state).toBe(before.state);
@@ -1323,6 +1373,7 @@ describe("keeping receipts attached to the original debt", () => {
 				kind === "move"
 					? followingEdit(date, { amount: 200 }, date, "2026-01-11")
 					: edit(restored, { count: 2 }, date);
+			expect(op).toMatchObject({ target: "payment" });
 			const action = bindPayments(restored, step(op));
 			const payments = (state: PlaygroundState) => {
 				const plan = engine.compile(state.series);

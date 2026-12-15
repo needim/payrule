@@ -88,7 +88,7 @@ function scheduleStep(
 		: state.series;
 	const form = toForm(date ?? state.series.start, rule, payment);
 	return {
-		op: scheduleEdit(fromForm({ ...form, ...changes }), fromForm(form), date),
+		op: scheduleEdit({ ...form, ...changes }, form, date).op,
 		text: "schedule",
 	};
 }
@@ -524,7 +524,7 @@ describe("editing due dates separately from the schedule", () => {
 			? scheduleAt(state.series, engine, date)
 			: state.series;
 		const form = toForm(date ?? state.series.start, rule, payment);
-		return scheduleEdit(fromForm({ ...form, grace }), fromForm(form), date);
+		return scheduleEdit({ ...form, grace }, form, date).op;
 	};
 
 	it.each([undefined, "2026-06-15", "2026-09-15"])(
@@ -565,10 +565,7 @@ describe("editing due dates separately from the schedule", () => {
 
 	it("keeps an explicit new count in an older full schedule step", async () => {
 		const form = toForm("2026-03-15", { freq: "monthly", count: 6 });
-		const op = scheduleEdit(
-			fromForm({ ...form, count: 7, grace: 1 }),
-			fromForm(form),
-		);
+		const { op } = scheduleEdit({ ...form, count: 7, grace: 1 }, form);
 		expect(op.type).toBe("setSchedule");
 		const after = await reopen([
 			...steps().filter((s) => s.op.type !== "defer"),
@@ -580,9 +577,9 @@ describe("editing due dates separately from the schedule", () => {
 	it("retains a Friday start and the last paid Friday in a Thursday/Friday phase", async () => {
 		const date = "2026-01-09";
 		const form = toForm("2026-01-08", { freq: "weekly", count: 3 });
-		const start = scheduleEdit(
-			fromForm({ ...form, start: date, weekdays: ["TH", "FR"] }),
-			fromForm(form),
+		const { op: start } = scheduleEdit(
+			{ ...form, start: date, weekdays: ["TH", "FR"] },
+			form,
 			form.start,
 		);
 		const story: Step[] = [
@@ -634,6 +631,7 @@ describe("editing due dates separately from the schedule", () => {
 		expect(clear).toEqual({
 			type: "setPayment",
 			date,
+			target: "payment",
 			payment: null,
 			fields: ["grace"],
 		});

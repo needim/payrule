@@ -122,6 +122,15 @@ const validPatch = (p: Patch) =>
 // have the fields needed to display it, even when the user selects an earlier step.
 function validOp(op: Op, engine: Engine<string>): boolean {
 	if (
+		"target" in op &&
+		((op.target !== "payment" && op.target !== "date") ||
+			(op.type !== "editFollowing" &&
+				op.type !== "scheduleFrom" &&
+				op.type !== "setPayment") ||
+			op.date === undefined)
+	)
+		return false;
+	if (
 		"fields" in op &&
 		((op.type !== "setPayment" &&
 			op.type !== "setSchedule" &&
@@ -198,7 +207,7 @@ function validOp(op: Op, engine: Engine<string>): boolean {
 			// is that same key, even when the series has crossed year 9999.
 			const selected =
 				op.type === "scheduleFrom" &&
-				op.change !== undefined &&
+				targetsPayment(op) &&
 				isPaymentDate(op.date) &&
 				storyDay(op.start) === storyDay(op.date);
 			return (

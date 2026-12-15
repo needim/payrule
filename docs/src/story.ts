@@ -41,6 +41,7 @@ import {
 	describeScheduleEdit,
 	fromForm,
 	toForm,
+	type ScheduleForm,
 	type ScheduleValue,
 	type ScheduleField,
 	editedFields,
@@ -51,6 +52,7 @@ import {
 export type Scope = "only" | "following" | "all";
 
 type Fields = { fields?: ScheduleField[] };
+type Target = "payment" | "date";
 
 /**
  * One user action. Occurrences are addressed by their original date, the key
@@ -70,6 +72,7 @@ export type Op =
 	| {
 			type: "editFollowing";
 			date: string;
+			target?: Target;
 			patch: Patch;
 			days?: number;
 			moveTo?: string;
@@ -87,6 +90,7 @@ export type Op =
 	| (Fields & {
 			type: "setPayment";
 			date?: string;
+			target?: Target;
 			payment: PaymentPolicy | null;
 	  })
 	| (Fields & {
@@ -100,6 +104,7 @@ export type Op =
 			type: "scheduleFrom";
 			change?: ScheduleChange;
 			date: string;
+			target?: Target;
 			start: string;
 			rule: Rule | null;
 			payment?: PaymentPolicy | null;
@@ -108,7 +113,7 @@ export type Op =
 	/** Only the unused edits shown when the action was taken. Older links omit the list. */
 	| { type: "removeOrphans"; dates?: string[] };
 
-type ScheduleOp = Extract<
+export type ScheduleOp = Extract<
 	Op,
 	{ type: "setPayment" | "scheduleFrom" | "setSchedule" }
 >;
@@ -142,6 +147,7 @@ export function storedOp(source: Op): Op {
 		return copyTerms(source, [
 			"type",
 			"date",
+			"target",
 			"start",
 			"rule",
 			"payment",
@@ -152,6 +158,7 @@ export function storedOp(source: Op): Op {
 	return copyFields(source, [
 		"type",
 		"date",
+		"target",
 		"dates",
 		"patch",
 		"paid",
@@ -194,20 +201,21 @@ function orphanDates(state: PlaygroundState, engine: Engine<string>) {
 		.map((e) => e.date);
 }
 
-const needsActivePayment = (op: Op) =>
-	op.type === "paid" ||
-	op.type === "paidUpTo" ||
-	op.type === "editOnly" ||
-	// A row's schedule form selects a payment even when it changes only
-	// grace or rolling. Independently authored policies stay on their dates.
-	(op.type === "editFollowing" && op.moveTo !== undefined) ||
-	(op.type === "scheduleFrom" && op.change !== undefined) ||
-	(op.type === "setPayment" &&
-		op.date !== undefined &&
-		op.fields !== undefined) ||
-	op.type === "defer" ||
-	op.type === "deleteOnly" ||
-	op.type === "undo";
+// A payment follows the selected installment. A dated change stays on
+// its original day. Older stories only recorded the operation's contents.
+export function targetsPayment(op: Op): boolean {
+	if ("target" in op && op.target !== undefined) return op.target === "payment";
+	switch (op.type) {
+		case "editFollowing":
+			return op.moveTo !== undefined;
+		case "scheduleFrom":
+			return op.change !== undefined;
+		case "setPayment":
+			return op.date !== undefined && op.fields !== undefined;
+		default:
+			return "date" in op;
+	}
+}
 
 // Cancellation belongs to the original day. Resolving the occurrence here
 // would also roll a date that may be cancelled or about to be replaced.
@@ -219,13 +227,6 @@ function cancelledDates(state: PlaygroundState) {
 	}
 	return dates;
 }
-
-// Restore acts on a cancellation. A temporary end can hide a cancelled
-// installment and all later payments until Resume.
-export const targetsPayment = (op: Op) =>
-	needsActivePayment(op) ||
-	op.type === "deleteFollowing" ||
-	op.type === "restore";
 
 /** Capture which debts and edits the user selected before replay changes the schedule. */
 export function bindPayments(
@@ -297,8 +298,8 @@ export function followingEdit(
 		date,
 		patch,
 		...(target && target !== current
-			? { days: dayDiff(current, target), moveTo: target }
-			: {}),
+			? { target: "payment", days: dayDiff(current, target), moveTo: target }
+			: { target: "date" }),
 	};
 }
 
@@ -310,6 +311,7 @@ export function followingSchedule(
 	return {
 		type: "scheduleFrom",
 		date,
+		target: "date",
 		start: compareDates(start, date) < 0 ? date : start,
 		rule,
 		...(choice && { end: choice }),
@@ -320,29 +322,23 @@ export function followingSchedule(
 // An unchanged count or last day may include a postponement that is later
 // removed. Remember which fields the user chose instead of reapplying it.
 export function scheduleEdit(
+	form: ScheduleForm,
+	initial: ScheduleForm,
+	date?: string,
+) {
+	const fields = editedFields(initial, form);
+	const value = fromForm(form, fields);
+	const saved = fromForm(initial, []);
+	return { value, saved, op: scheduleOperation(value, saved, fields, date) };
+}
+
+function scheduleOperation(
 	value: ScheduleValue,
 	initial: ScheduleValue,
+	fields: ScheduleField[],
 	date?: string,
 ): ScheduleOp {
 	const { start, rule, payment } = value;
-	const prior = toForm(initial.start, initial.rule, initial.payment);
-	// Defaults shown for an unrepresented weekday or month come from the
-	// original form. Moving the start alone didn't edit those controls.
-	const next = toForm(initial.start, rule, payment);
-	next.start = start;
-	const fields = editedFields(prior, next);
-	// "Position → fifth day" and "Day of month → 5" both reopen as 5.
-	// If the visible edits alone would retain other paydays or a yearly
-	// position, replay the explicit day selection too.
-	if (
-		rule?.byMonthDay?.length === 1 &&
-		visibleFields(next).includes("monthDay") &&
-		!fields.includes("dayMode") &&
-		!sameRule(rule, fromForm({ ...next, source: prior.source }).rule)
-	) {
-		fields.push("dayMode");
-		if (!fields.includes("monthDay")) fields.push("monthDay");
-	}
 	if (
 		start === initial.start &&
 		value.end === initial.end &&
@@ -351,7 +347,7 @@ export function scheduleEdit(
 		return {
 			type: "setPayment",
 			fields,
-			...(date !== undefined && { date }),
+			...(date !== undefined && { date, target: "payment" }),
 			payment: payment ?? null,
 		};
 	let change: ScheduleChange = "both";
@@ -377,6 +373,7 @@ export function scheduleEdit(
 		? { type: "setSchedule", start, rule, change, fields, ...terms }
 		: {
 				...followingSchedule(date, { start, rule, end: value.end }),
+				target: "payment",
 				fields,
 				change,
 				...terms,
@@ -486,18 +483,23 @@ function applyStep(
 		throw new Error("the entry is deleted");
 	op = opDays(op);
 	const target = targetOf(op);
+	const payment = targetsPayment(op);
 	// An authored phase may restart a paused series on an arbitrary date.
 	// A form opened from a payment must still find that payment.
-	if (target !== undefined && (op.type !== "scheduleFrom" || op.change)) {
+	if (target !== undefined && (op.type !== "scheduleFrom" || payment)) {
 		const plan = engine.compile(state.series);
 		if (!plan.isOriginal(target)) {
 			throw new Error(
 				`the schedule no longer has an occurrence on ${formatDay(target)}`,
 			);
 		}
-		// Removing Restore or reviving a skipped postponement can leave the
-		// original cancelled. A payment action cannot implicitly restore it.
-		if (needsActivePayment(op) && cancelledDates(state).has(target))
+		// Only Restore and a temporary end may select a cancelled payment.
+		if (
+			payment &&
+			op.type !== "restore" &&
+			op.type !== "deleteFollowing" &&
+			cancelledDates(state).has(target)
+		)
 			throw new Error(
 				isPostponed(state, target)
 					? POSTPONED_HINT
