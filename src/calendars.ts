@@ -26,6 +26,16 @@ export function bindCalendars<D>(
 	// A count and a roll can independently need the same source year.
 	// Share a failed read only for this query. A later query can retry it.
 	let failures: Map<string, unknown> | undefined;
+	function runQuery<T>(read: () => T): T {
+		// A compiled series can be queried directly or inside a keyed query.
+		if (failures) return read();
+		failures = new Map();
+		try {
+			return read();
+		} finally {
+			failures = undefined;
+		}
+	}
 	// Named calendars may share a single iterator but have different
 	// weekends or observance rules. Only the source dates are shared.
 	const lists = new Map<Iterable<D>, EpochDay[]>();
@@ -78,27 +88,21 @@ export function bindCalendars<D>(
 			if (covers.from > covers.to)
 				throw new PayruleError(`covers in ${name} ends before it starts`);
 		}
-		calendars.set(
-			name,
-			createBusinessCalendar(spec.weekendDays ?? [6, 7], holidays, {
+		const calendar = createBusinessCalendar(
+			spec.weekendDays ?? [6, 7],
+			holidays,
+			{
 				rules,
 				byYear,
 				covers,
-			}),
+			},
 		);
+		calendars.set(name, byYear ? { ...calendar, runQuery } : calendar);
 	}
 
 	return {
 		calendars,
-		runQuery(read) {
-			const previous = failures;
-			failures = new Map();
-			try {
-				return read();
-			} finally {
-				failures = previous;
-			}
-		},
+		runQuery,
 		calendar(name = "default") {
 			const calendar = calendars.get(name);
 			if (!calendar)

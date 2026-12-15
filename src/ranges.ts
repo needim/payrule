@@ -1,4 +1,4 @@
-import { dueDay, dueOffsets, dueWindow } from "./business";
+import { dueDay, dueOffsets, dueWindow, MAX_RUN } from "./business";
 import { type EpochDay, fromEpochDay, toEpochDay } from "./calendar";
 import { uniqueOriginals } from "./invariants";
 import { boundary } from "./search";
@@ -126,6 +126,39 @@ export function indexRanges<P>({
 			? dueWindow(lo, hi, policy, calendar)
 			: { first: lo, last: hi };
 	};
+	// A moved or shifted business-day rule can originate in a different
+	// holiday year. A fully closed window excludes both rolled dates and
+	// positive business-day grace without requiring the original's calendar.
+	function closedForPolicy(
+		segment: Segment<P>,
+		lo: EpochDay,
+		hi: EpochDay,
+		from = segment.from + segment.shift,
+		to = segment.to + segment.shift,
+	) {
+		const { policy } = segment;
+		if (
+			!calendar.hasHolidayProvider ||
+			!segment.businessDays ||
+			((policy.roll ?? "none") === "none" &&
+				!(policy.graceUnit === "businessDays" && policy.grace))
+		)
+			return false;
+		const offsets = dueOffsets(policy);
+		lo = Math.max(lo, from - offsets.last);
+		hi = Math.min(hi, to - offsets.first);
+		// Leave longer closures to the normal bounded roll search.
+		if (hi - lo + 1 >= MAX_RUN) return false;
+		try {
+			for (let day = lo; day <= hi; day++)
+				if (calendar.isBusinessDay(day)) return false;
+			return true;
+		} catch {
+			// The original can still be an orphan. Let a real match require
+			// the target year's holidays, as in the ordinary roll search.
+			return false;
+		}
+	}
 	const resolvePlacement = (
 		p: Placement<P>,
 		byDue: boolean,
@@ -135,11 +168,9 @@ export function indexRanges<P>({
 		if (p.hit !== undefined) return p.hit;
 		const window = placementWindow(p, lo, hi);
 		if (p.day < window.first || p.day > window.last) return null;
-		const source =
-			p.applyPolicy &&
-			(p.day < lo || p.day > hi) &&
-			segments[firstSegment(p.original)];
-		if (source) {
+		const source = p.applyPolicy && segments[firstSegment(p.original)];
+		const outside = p.day < lo || p.day > hi;
+		if (source && (outside || source.businessDays)) {
 			// Reject impossible originals (including weekend orphans) before
 			// checking the roll. A possible business day may be years away,
 			// so don't load its holidays until the move can reach this window.
@@ -147,6 +178,9 @@ export function indexRanges<P>({
 				p.hit = null;
 				return null;
 			}
+			if (closedForPolicy(source, lo, hi, p.day, p.day)) return null;
+		}
+		if (source && outside) {
 			try {
 				const narrowed = dueWindow(lo, hi, source.policy, calendar, {
 					from: p.day,
@@ -162,7 +196,9 @@ export function indexRanges<P>({
 			}
 		}
 		const segment =
-			source && !source.businessDays ? source : originalSegment(p.original);
+			source && outside && !source.businessDays
+				? source
+				: originalSegment(p.original);
 		if (!segment) {
 			p.hit = null;
 			return null;
@@ -414,6 +450,7 @@ export function indexRanges<P>({
 					segment.from > window.last - segment.shift
 				)
 					continue;
+				if (needsPolicy && closedForPolicy(segment, lo, hi)) continue;
 				// Only consult the calendar at the query edges when a payment
 				// outside the requested dates might be due inside them.
 				if (
@@ -543,8 +580,9 @@ export function indexRanges<P>({
 		cached = { from, to: Math.max(from, to) };
 		return cached;
 	};
+	const { runQuery } = calendar;
 	return {
-		collect,
+		collect: runQuery ? (...args) => runQuery(() => collect(...args)) : collect,
 		searchFrom,
 		searchTo,
 		mayHaveRelocation,

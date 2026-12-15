@@ -767,6 +767,30 @@ describe("materializing only the payments selected", () => {
 		);
 	});
 
+	it("reports a moved payment's impossible roll when the window covers all 366 days", () => {
+		const start = "2031-01-06";
+		const moveTo = "2026-01-02";
+		const closed = Array.from({ length: 366 }, (_, i) => iso(i + 1));
+		const plan = createEngine({
+			calendars: {
+				default: {
+					holidays: (year) => closed.filter((d) => d.startsWith(String(year))),
+				},
+			},
+		}).compile({
+			start,
+			until: start,
+			rule: { freq: "daily", byDayType: "businessDay" },
+			payment: { roll: "following" },
+			exceptions: [{ date: start, moveTo }],
+		});
+		const due = { by: "dueDate" } as const;
+		expect(plan.between(moveTo, moveTo, due)).toEqual([]);
+		expect(() => plan.between(moveTo, "2027-01-02", due)).toThrow(
+			"No business day within 366 days of 2026-01-02",
+		);
+	});
+
 	it.each([
 		{ roll: "following" },
 		{ roll: "preceding" },
@@ -1452,6 +1476,129 @@ describe("materializing only the payments selected", () => {
 			]);
 		},
 	);
+
+	it.each([
+		"following",
+		"preceding",
+		"modifiedFollowing",
+		"modifiedPreceding",
+	] as const)(
+		"rejects a closed %s due window before opening a moved or shifted original's year",
+		(roll) => {
+			const original = "2031-01-06";
+			const holiday = "2026-01-05";
+			const actual =
+				roll === "following" || roll === "modifiedFollowing"
+					? "2026-01-06"
+					: "2026-01-02";
+			const due = { by: "dueDate" } as const;
+			for (const moved of [true, false]) {
+				const series: Series = {
+					start: original,
+					until: original,
+					rule: { freq: "daily", byDayType: "businessDay" },
+					payment: { roll },
+					...(moved
+						? { exceptions: [{ date: original, moveTo: holiday }] }
+						: { changes: [{ from: original, shift: -1827 }] }),
+				};
+				const local = only2026([holiday]);
+				const plan = local.compile(series);
+				for (const source of [series, plan, plan]) {
+					const items = [
+						{ key: "rolled", series: source },
+						{ key: "exact", series: { start: holiday } },
+					];
+					expect(
+						local.between(items, "2026-01-03", holiday, due).map((o) => o.key),
+					).toEqual(["exact"]);
+					expect(
+						local.upcoming(items, holiday, 1, due).map((o) => o.key),
+					).toEqual(["exact"]);
+					expect(
+						local.remindersBetween(items, holiday, holiday).map((o) => o.key),
+					).toEqual(["exact"]);
+				}
+				expect(() => plan.between(actual, actual, due)).toThrow(
+					"Unneeded year 2030",
+				);
+				const full = createEngine({
+					calendars: {
+						default: { holidays: (y) => (y === 2026 ? [holiday] : []) },
+					},
+				}).compile(series);
+				expect(full.between(holiday, holiday, due)).toEqual([]);
+				expect(full.between("2025-01-01", "2027-12-31", due)).toMatchObject([
+					{ originalDate: original, date: holiday, dueDate: actual },
+				]);
+				expect(full.between(actual, actual, due)).toMatchObject([
+					{ originalDate: original, date: holiday, dueDate: actual },
+				]);
+			}
+		},
+	);
+
+	it("excludes closed days after a move with business-day grace but keeps zero grace literal", () => {
+		const original = "2031-01-06";
+		const saturday = "2026-01-03";
+		const monday = "2026-01-05";
+		const tuesday = "2026-01-06";
+		const due = { by: "dueDate" } as const;
+		const series: Series = {
+			start: original,
+			until: original,
+			rule: { freq: "daily", byDayType: "businessDay" },
+			payment: { grace: 1, graceUnit: "businessDays" },
+			exceptions: [{ date: original, moveTo: saturday }],
+		};
+		const local = only2026([monday]);
+		const plan = local.compile(series);
+		expect(plan.between(saturday, monday, due)).toEqual([]);
+		expect(() => plan.between(tuesday, tuesday, due)).toThrow(
+			"Unneeded year 2030",
+		);
+		const literal = local.compile({
+			...series,
+			payment: { grace: 0, graceUnit: "businessDays" },
+		});
+		expect(() => literal.between(saturday, monday, due)).toThrow(
+			"Unneeded year 2030",
+		);
+		const full = createEngine({
+			calendars: { default: { holidays: (y) => (y === 2026 ? [monday] : []) } },
+		});
+		expect(full.compile(series).between(tuesday, tuesday, due)).toMatchObject([
+			{ originalDate: original, date: saturday, dueDate: tuesday },
+		]);
+	});
+
+	it("retries a failed holiday lookup for a moved due date only on the next query", () => {
+		const original = "2031-01-06";
+		const day = "2026-01-06";
+		let requests = 0;
+		const plan = createEngine({
+			calendars: {
+				default: {
+					holidays(year) {
+						if (year === 2025 && ++requests === 1)
+							throw new Error("Missing holidays");
+						return [];
+					},
+				},
+			},
+		}).compile({
+			start: original,
+			until: original,
+			rule: { freq: "daily", byDayType: "businessDay" },
+			payment: { roll: "following" },
+			exceptions: [{ date: original, moveTo: day }],
+		});
+		const read = () => plan.between(day, day, { by: "dueDate" });
+		expect(read).toThrow("Missing holidays");
+		expect(requests).toBe(1);
+		expect(read()).toMatchObject([{ originalDate: original, dueDate: day }]);
+		expect(requests).toBe(2);
+	});
 
 	it("ignores a weekend orphan without consulting either holiday year", () => {
 		const remote = "2031-01-05";

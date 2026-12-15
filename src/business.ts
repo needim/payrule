@@ -67,6 +67,8 @@ export interface ReminderOptions {
 }
 
 export interface BusinessCalendar {
+	/** Share a failed provider read across probes in a single range query. */
+	readonly runQuery?: <T>(read: () => T) => T;
 	/** Probe an internal range without calling a provider for another year. */
 	withCachedYears<T>(read: () => T): T;
 	/** Explicit dates captured from the input, apart from rules and substitutes. */
