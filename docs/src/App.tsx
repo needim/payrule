@@ -232,13 +232,13 @@ function Playground() {
 	const [ready, setReady] = useState(() => !isSharedLink(opening));
 	const [weekendDays, setWeekendDays] = useState<number[]>([6, 7]);
 	const [useHolidays, setUseHolidays] = useState(true);
-	const engine = useMemo(
-		() =>
-			createEngine({
-				calendars: { default: calendarSpec(weekendDays, useHolidays) },
-			}),
-		[weekendDays, useHolidays],
-	);
+	const { calendar, engine } = useMemo(() => {
+		const calendar = calendarSpec(weekendDays, useHolidays);
+		return {
+			calendar,
+			engine: createEngine({ calendars: { default: calendar } }),
+		};
+	}, [weekendDays, useHolidays]);
 
 	// Every story's steps, built once, for the menu's preview pane.
 	const scenarioSteps = useMemo(
@@ -598,13 +598,7 @@ function Playground() {
 	};
 	const share = (action: string) => {
 		const input = () =>
-			exportInput(
-				engine,
-				state,
-				titleOf(selected),
-				calendarSpec(weekendDays, useHolidays),
-				limit,
-			);
+			exportInput(engine, state, titleOf(selected), calendar, limit);
 		if (action === "link")
 			return pendingLink.current?.then(
 				(hash) => copy(new URL(hash, window.location.href).href, "Link"),

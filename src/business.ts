@@ -71,8 +71,6 @@ export interface BusinessCalendar {
 	readonly runQuery?: <T>(read: () => T) => T;
 	/** Probe an internal range without calling a provider for another year. */
 	withCachedYears<T>(read: () => T): T;
-	/** Explicit dates captured from the input, apart from rules and substitutes. */
-	readonly listedHolidays: () => IterableIterator<EpochDay>;
 	isWeekend(day: EpochDay): boolean;
 	isHoliday(day: EpochDay): boolean;
 	isBusinessDay(day: EpochDay): boolean;
@@ -270,7 +268,6 @@ export function createBusinessCalendar(
 				cachedOnly = previous;
 			}
 		},
-		listedHolidays: () => holidaySet.values(),
 		isWeekend,
 		isHoliday,
 		isBusinessDay: (day) => !isWeekend(day) && !isHoliday(day),

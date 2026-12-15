@@ -9,7 +9,7 @@ import { adapterRange } from "../../src/adapters";
 import { fromEpochDay, toEpochDay } from "../../src/calendar";
 import { readHolidayRule } from "../../src/holidays";
 import { compiledPatch } from "../../src/patch";
-import { DAYS, type InternalSeries } from "../../src/series";
+import type { PlaygroundCalendar } from "./support";
 import {
 	storedSeries,
 	type PlaygroundSeries,
@@ -209,29 +209,12 @@ export function exportInput(
 	engine: Engine<string>,
 	state: PlaygroundState,
 	title: string,
-	calendar: CalendarSpec<string>,
+	calendar: PlaygroundCalendar,
 	limit: number,
 ): ExportInput {
 	const stored = exportSeries(state.series);
 	const series = state.removed ? deletedSeries(stored) : stored;
 	const compiled = engine.compile(series);
-	// A generator may already have been consumed when creating the engine.
-	// Capture a replayable list for both snippets, without adding substitutes.
-	const { holidays } = calendar;
-	if (holidays && typeof holidays !== "function" && !Array.isArray(holidays)) {
-		const days = (compiled as Partial<InternalSeries<string, unknown>>)[DAYS];
-		const listed = days
-			? Array.from(days.listedHolidays(), (day) =>
-					isoDateAdapter.fromParts(fromEpochDay(day)),
-				)
-			: [...holidays];
-		calendar = {
-			weekendDays: calendar.weekendDays,
-			holidayRules: calendar.holidayRules,
-			covers: calendar.covers,
-			holidays: listed,
-		};
-	}
 	let from = series.start;
 	let last = from;
 	const originals = compiled.originals();

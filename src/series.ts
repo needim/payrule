@@ -220,7 +220,6 @@ export interface InternalSeries<D, P> extends CompiledSeries<D, P> {
 		isWeekend: BusinessCalendar["isWeekend"];
 		withCachedYears: BusinessCalendar["withCachedYears"];
 		searchByYear: boolean;
-		listedHolidays: BusinessCalendar["listedHolidays"];
 		build: (hit: Found<P>) => Occurrence<D, P>;
 		/** Read an installment's terms without calculating its due date. */
 		paymentData(
@@ -459,7 +458,6 @@ function seriesView<D, P>(
 			isWeekend: (day) => calendar.isWeekend(day),
 			withCachedYears: (read) => calendar.withCachedYears(read),
 			searchByYear,
-			listedHolidays: calendar.listedHolidays,
 			build,
 			originals: originalDays,
 			previousOriginalDay,

@@ -19,11 +19,31 @@ export {
 
 export const HOLIDAYS_KNOWN = turkishCalendar.covers;
 
-export const calendarSpec = (
-	weekendDays: number[],
-	useHolidays: boolean,
-): CalendarSpec<string> =>
-	useHolidays ? { weekendDays, ...turkishCalendar } : { weekendDays };
+export type PlaygroundCalendar = Omit<CalendarSpec<string>, "holidays"> & {
+	holidays?: readonly string[] | ((year: number) => Iterable<string>);
+};
+
+// The engine and both exports need the same source dates. Consume a
+// one-shot list here, before compiling, and keep providers bound to their owner.
+export function prepareCalendar(
+	spec: CalendarSpec<string>,
+): PlaygroundCalendar {
+	const { weekendDays, holidayRules, covers, holidays } = spec;
+	return {
+		weekendDays,
+		holidayRules,
+		covers,
+		holidays:
+			typeof holidays === "function"
+				? holidays.bind(spec)
+				: holidays && [...holidays],
+	};
+}
+
+export const calendarSpec = (weekendDays: number[], useHolidays: boolean) =>
+	prepareCalendar(
+		useHolidays ? { weekendDays, ...turkishCalendar } : { weekendDays },
+	);
 
 export function holidayName(date: string): string | undefined {
 	return (

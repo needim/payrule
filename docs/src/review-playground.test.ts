@@ -9,7 +9,7 @@ import { exportCode, exportTest, exportInput } from "./export";
 import { type PlaygroundState, removeEntry } from "./model";
 import { applyOp, followingEdit, replay, type Op } from "./story";
 import { encodeShared, decodeShared } from "./share";
-import { buildRows } from "./support";
+import { buildRows, prepareCalendar } from "./support";
 import { termsAt } from "./timeline";
 
 const engine = createEngine();
@@ -232,7 +232,7 @@ describe("playground exports", () => {
 				return this.#days.get(year) ?? [];
 			}
 		}
-		const calendar = new Calendar();
+		const calendar = prepareCalendar(new Calendar());
 		const source = createEngine({ calendars: { default: calendar } });
 		const state: PlaygroundState = {
 			...entry,
@@ -245,7 +245,7 @@ describe("playground exports", () => {
 
 	it("reuses a one-shot list without turning substitute days into extra holidays", () => {
 		let consumed = false;
-		const calendar = {
+		const calendar = prepareCalendar({
 			holidays: {
 				*[Symbol.iterator]() {
 					if (consumed) throw new Error("Already consumed");
@@ -254,7 +254,7 @@ describe("playground exports", () => {
 				},
 			},
 			holidayRules: [{ month: 1, day: 3, observed: "next" as const }],
-		};
+		});
 		const source = createEngine({ calendars: { default: calendar } });
 		const state: PlaygroundState = {
 			...entry,
@@ -262,6 +262,7 @@ describe("playground exports", () => {
 		};
 		for (let i = 0; i < 2; i++) {
 			const input = exportInput(source, state, "Rent", calendar, 1);
+			expect(input.calendar.holidays).toEqual(["2026-01-05"]);
 			expect(input.occurrences[0]?.dueDate).toBe("2026-01-07");
 			expect(run(exportCode(input))).toMatchObject([{ dueDate: "2026-01-07" }]);
 			run(exportTest(input));
