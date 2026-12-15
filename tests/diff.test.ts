@@ -77,6 +77,97 @@ describe("diff", () => {
 		]);
 	});
 
+	it("reports the receipt lost when the new calendar closes its business day", () => {
+		const start = "2026-01-05";
+		const next = "2026-01-06";
+		const local = createEngine({
+			calendars: { office: { holidays: [start] } },
+		});
+		const before: Series<string, Bill> = {
+			start,
+			until: next,
+			rule: { freq: "daily", byDayType: "businessDay" },
+			exceptions: [{ date: start, patch: { paid: true } }],
+		};
+		const diff = local.diff(
+			before,
+			{ ...before, calendar: "office" },
+			start,
+			start,
+		);
+		expect(diff.removed).toMatchObject([
+			{ originalDate: start, patch: { paid: true } },
+		]);
+		expect(diff.orphans).toEqual([{ date: start, before: null, after: next }]);
+		expect(diff.changed).toEqual([]);
+	});
+
+	it("keeps receipts under a shared restart independent of an earlier reschedule", () => {
+		const local = createEngine({
+			calendars: {
+				default: {
+					holidays(year) {
+						throw new Error("Unavailable year " + year);
+					},
+				},
+			},
+		});
+		const start = "2026-01-06";
+		const remote = "2031-01-06";
+		const old: Series<string, Bill> = {
+			start,
+			rule: { freq: "monthly", count: 2 },
+			changes: [
+				{
+					from: remote,
+					rule: { freq: "daily", byDayType: "businessDay", count: 2 },
+				},
+			],
+			exceptions: [{ date: remote, patch: { paid: true } }],
+		};
+		const updated = structuredClone(
+			local.rescheduleFrom(old, start, { freq: "weekly", interval: 3 }),
+		);
+		const end = "2026-03-01";
+		const result = local.diff(old, updated, start, end);
+		expect(result.orphans).toEqual([]);
+		expect(moves(result.changed)).toEqual(["2026-02-06>2026-01-27"]);
+		expect(moves(local.diff(updated, old, start, end).changed)).toEqual([
+			"2026-01-27>2026-02-06",
+		]);
+		// A cutoff can still orphan the same receipt, even outside the preview.
+		const cut = { ...updated, until: end };
+		expect(() => local.diff(old, cut, start, end)).toThrow(
+			"Unavailable year 2030",
+		);
+		expect(engine.diff(old, cut, start, end).orphans).toEqual([
+			{ date: remote, before: "2026-01-27", after: null },
+		]);
+	});
+
+	it("checks receipts across a shared anchor and later changes after a restart", () => {
+		const start = "2026-01-01";
+		const plan = (count: number, pause: string): Series => ({
+			start,
+			rule: { freq: "daily", count },
+			changes: [
+				{ from: pause, rule: null },
+				{ from: "2026-01-10", rule: { freq: "daily" } },
+				{ from: "2026-01-03", start: "2026-01-03" },
+			],
+			exceptions: ["2026-01-04", "2026-01-10", "2026-01-11"].map((date) => ({
+				date,
+				patch: { paid: true },
+			})),
+		});
+		const old = plan(4, "2026-01-12");
+		const updated = plan(3, "2026-01-11");
+		expect(engine.diff(old, updated, start, start).orphans).toEqual([
+			{ date: "2026-01-04", before: "2026-01-03", after: "2026-01-10" },
+			{ date: "2026-01-11", before: "2026-01-10", after: null },
+		]);
+	});
+
 	it.each([false, true])(
 		"compares a cutoff and its removal without consulting other years (reload %s)",
 		(reload) => {

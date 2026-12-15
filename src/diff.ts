@@ -51,12 +51,8 @@ export function compareSeries<D>(
 	// Only rules and anchors can give each version originals the other lacks.
 	// A cutoff alone leaves one schedule a prefix of the other.
 	function compareSchedules<P>(a: Series<D, P>, b: Series<D, P>) {
-		const different = { scanFrom: undefined, differFrom: -Infinity };
-		if (
-			(a.calendar ?? "default") !== (b.calendar ?? "default") ||
-			toDay(a.start, "start") !== toDay(b.start, "start")
-		)
-			return different;
+		if ((a.calendar ?? "default") !== (b.calendar ?? "default"))
+			return { scanFrom: undefined, mayDiffer: () => true };
 		// Rescheduling can reorder the stored records and fold duplicates.
 		// Compare the last rule on each day, with any independent anchor
 		// applied after it, just as the timeline does.
@@ -84,28 +80,38 @@ export function compareSeries<D>(
 		const single = [...left.values(), ...right.values()].every(
 			(p) => p.rule === null,
 		);
-		if (!sameRule(a.rule, b.rule)) {
-			if (single && sameRule(a.rule, b.rule, true))
-				return { ...different, scanFrom: Infinity };
-			return different;
-		}
-		let first = Infinity;
-		for (const day of new Set([...left.keys(), ...right.keys()])) {
+		const aStart = toDay(a.start, "start");
+		const bStart = toDay(b.start, "start");
+		const cutOnly =
+			single && aStart === bStart && sameRule(a.rule, b.rule, true);
+		// A shared restart resets both the anchor and installment count.
+		// A shared start-only change still inherits each side's remaining count.
+		// Record alternating starts and ends of the ranges that may differ.
+		const boundaries: EpochDay[] = [];
+		let different = aStart !== bStart || !sameRule(a.rule, b.rule);
+		if (different) boundaries.push(Math.min(aStart, bStart));
+		const days = [...new Set([...left.keys(), ...right.keys()])];
+		for (const day of days.sort((x, y) => x - y)) {
 			const l = left.get(day);
 			const r = right.get(day);
-			if (
+			const differs =
 				(l?.anchor ?? l?.start) !== (r?.anchor ?? r?.start) ||
-				!sameRule(l?.rule, r?.rule)
-			)
-				first = Math.min(first, day);
+				!sameRule(l?.rule, r?.rule);
+			if (l?.rule === undefined && !differs) continue;
+			if (different !== differs) boundaries.push(day);
+			different = differs;
 		}
+		const first = boundaries[0] ?? Infinity;
 		const aEnd = optionalDay(a.until) ?? Infinity;
 		const bEnd = optionalDay(b.until) ?? Infinity;
 		const end = Math.min(aEnd, bEnd);
 		return {
-			scanFrom: single || first > end ? Infinity : first,
+			scanFrom: cutOnly || first > end ? Infinity : first,
 			// A cutoff can orphan an exception even when nothing needs pairing.
-			differFrom: aEnd === bEnd ? first : Math.min(first, end + 1),
+			mayDiffer: (day: EpochDay) =>
+				day > end
+					? day <= aEnd
+					: boundary(boundaries, (d) => d <= day) % 2 === 1,
 		};
 	}
 
@@ -156,13 +162,13 @@ export function compareSeries<D>(
 			if (!match) result.added.push(o);
 			else result.changed.push({ before: match, after: o });
 		}
-		const { scanFrom, differFrom } = compareSchedules(before, after);
+		const { scanFrom, mayDiffer } = compareSchedules(before, after);
 		// Shared exceptions on an unchanged schedule can't be new orphans.
 		// Never look up neighbours for removed or already orphaned edits.
 		result.orphans = now[DAYS].orphansWhere(
 			(date) =>
 				!old[DAYS].hasException(date) ||
-				(date >= differFrom && old[DAYS].at(date) !== null),
+				(mayDiffer(date) && old[DAYS].at(date) !== null),
 		);
 		const sorted = () => {
 			const by = (o: Row) => day(o.date);
