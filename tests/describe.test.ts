@@ -829,6 +829,63 @@ describe("describeRule", () => {
 		).not.toBe("No occurrences");
 	});
 
+	it("checks the full calendar phase before promising a filtered day or week", () => {
+		const cases: [Rule, string, string, string, (d: Date) => boolean][] = [
+			[
+				{
+					freq: "daily",
+					interval: 27,
+					byMonth: [2],
+					byMonthDay: [29],
+					skip: "omit",
+					byWeekday: ["SU"],
+				},
+				"2000-01-01",
+				"2000-01-03",
+				"2032-02-29",
+				(d) =>
+					d.getUTCMonth() === 1 && d.getUTCDate() === 29 && d.getUTCDay() === 0,
+			],
+			[
+				{ freq: "weekly", interval: 2319, byMonth: [4] },
+				"2000-01-03",
+				"2000-01-10",
+				"2222-04-01",
+				(d) => d.getUTCMonth() === 3,
+			],
+		];
+		for (const [rule, start, reachable, first, matches] of cases) {
+			// Walk the actual interval modulo 400 Gregorian years independently.
+			const step = (rule.interval ?? 1) * (rule.freq === "weekly" ? 7 : 1);
+			for (let n = 0; ; n += step) {
+				const day = new Date(Date.parse(start) + (n % 146097) * 86400000);
+				if (matches(day)) throw new Error(day.toISOString());
+				if ((n + step) % 146097 === 0) break;
+			}
+			expect(describeRule(rule, { start })).toBe("No occurrences");
+			expect(describeRule(rule, { start, locale: trLocale })).toBe(
+				"Ödeme oluşmaz",
+			);
+			expect(describeRule(rule)).not.toBe("No occurrences");
+			expect(describeRule(rule, { start: reachable })).not.toBe(
+				"No occurrences",
+			);
+			expect(
+				engine.compile({ start: reachable, rule }).originals().next().value,
+			).toBe(first);
+		}
+		const monday: Rule = {
+			freq: "daily",
+			interval: 2,
+			byWeekday: ["MO"],
+			byDayType: "weekend",
+			byMonth: [1],
+		};
+		expect(describeRule(monday, { start: "2000-01-03" })).not.toBe(
+			"No occurrences",
+		);
+	});
+
 	it("leaves one weekday open when counting the most possible weekend days", () => {
 		const custom = createEngine({
 			calendars: { default: { weekendDays: [1, 2, 3, 4, 5, 6] } },

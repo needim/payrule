@@ -143,7 +143,14 @@ function hasPeriodMatch(rule: Rule, start: CivilDate | null) {
 	const anchored = start && (rule.interval ?? 1) > 1;
 	const schedule = anchored ? rule : { ...copyRule(rule), interval: 1 };
 	const anchor = anchored ? start : { year: 2000, month: 1, day: 1 };
-	const periods = (anchored ? 400 : 28) * (rule.freq === "monthly" ? 12 : 1);
+	const years = anchored ? 400 : 28;
+	// Days and weeks are probed only with a known interval and anchor.
+	const periods = {
+		daily: 146_097,
+		weekly: 146_097 / 7,
+		monthly: years * 12,
+		yearly: years,
+	}[rule.freq];
 	const days: number[] = [];
 	// Only the largest possible candidate sets matter. All seven days may
 	// be business days, but a weekend must leave at least one weekday open.
@@ -157,9 +164,11 @@ function hasPeriodMatch(rule: Rule, start: CivilDate | null) {
 			if ((i + probe.step) % periods === 0) return false;
 		}
 	};
-	return rule.byDayType === "weekend"
-		? WEEKDAYS.some((_, i) => matches(i + 1))
-		: matches(null);
+	if (rule.byDayType !== "weekend") return matches(null);
+	// Without positions a single candidate suffices. Any given day can
+	// belong to a weekend, so no weekday needs to be excluded in this probe.
+	if (!rule.bySetPos?.length) return matches(0);
+	return WEEKDAYS.some((_, i) => matches(i + 1));
 }
 
 /**
@@ -289,17 +298,21 @@ export function describeRule(
 		: freq === "weekly"
 			? Math.min(weekdays.length || 7, dayType === "weekend" ? 6 : 7)
 			: maxDays;
+	const monthOrYear = yearly || freq === "monthly";
+	const checkPhase =
+		start !== null &&
+		interval > 1 &&
+		(monthOrYear || named.length > 0 || monthDays.length > 0);
+	const checkPositions =
+		monthOrYear &&
+		((weekdays.length > 0 && (positions.length > 0 || monthDays.length > 0)) ||
+			(dayType === "weekend" && positions.length > 0));
 	const empty =
 		maxDays === 0 ||
 		(named.length > 0 && !months.length) ||
 		(byWeekday.size > 0 && !weekdays.length) ||
 		(positions.length > 0 && positions.every((n) => Math.abs(n) > capacity)) ||
-		((yearly || freq === "monthly") &&
-			((weekdays.length > 0 &&
-				(positions.length > 0 || monthDays.length > 0)) ||
-				(dayType === "weekend" && positions.length > 0) ||
-				(start !== null && interval > 1)) &&
-			!hasPeriodMatch(rule, start));
+		((checkPhase || checkPositions) && !hasPeriodMatch(rule, start));
 	// What "the last" counts within, when one phrase can say it: a month ("the last Friday"),
 	// a week, or a year with no months named. Positions over several named months of a year
 	// are spelled out instead.
