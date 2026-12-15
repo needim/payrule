@@ -121,7 +121,9 @@ export function indexRanges<P>({
 	// holidays for a faraway original, so check its own policy first.
 	const placementWindow = (p: Placement<P>, lo: EpochDay, hi: EpochDay) => {
 		const policy = p.applyPolicy && segments[firstSegment(p.original)]?.policy;
-		return policy ? dueWindow(lo, hi, policy) : { first: lo, last: hi };
+		return policy
+			? dueWindow(lo, hi, policy, calendar)
+			: { first: lo, last: hi };
 	};
 	const resolvePlacement = (
 		p: Placement<P>,
@@ -145,14 +147,10 @@ export function indexRanges<P>({
 				return null;
 			}
 			try {
-				const narrowed = dueWindow(
-					lo,
-					hi,
-					source.policy,
-					calendar,
-					p.day,
-					p.day,
-				);
+				const narrowed = dueWindow(lo, hi, source.policy, calendar, {
+					from: p.day,
+					to: p.day,
+				});
 				if (p.day < narrowed.first || p.day > narrowed.last) return null;
 			} catch (error) {
 				// A move stored on a holiday has no occurrence to roll. Only
@@ -168,7 +166,11 @@ export function indexRanges<P>({
 			p.hit = null;
 			return null;
 		}
-		const day = p.applyPolicy ? dueDay(p.day, segment.policy, calendar) : p.day;
+		const day = p.applyPolicy
+			? dueDay(p.day, segment.policy, calendar, lo, hi)
+			: p.day;
+		// A roll stopped at this query's edge can still match another window.
+		if (day === null) return null;
 		p.hit = {
 			day,
 			original: p.original,
@@ -246,7 +248,7 @@ export function indexRanges<P>({
 			// Only a policy that can roll back extends the search past
 			// the last possible due date.
 			const last = Math.min(
-				dueWindow(after, through, segment.policy).last,
+				dueWindow(after, through, segment.policy, calendar).last,
 				segment.to + segment.shift,
 			);
 			if (first > last) continue;
@@ -383,7 +385,7 @@ export function indexRanges<P>({
 				if (!segment || segment.from > Math.min(max, hi + latestOffset)) break;
 				if (byDue && (finalDues.get(segment) ?? Infinity) < lo) continue;
 				const window = byDue
-					? dueWindow(lo, hi, segment.policy)
+					? dueWindow(lo, hi, segment.policy, calendar)
 					: { first: lo, last: hi };
 				window.first = Math.max(window.first, min + segment.shift);
 				window.last = Math.min(window.last, max + segment.shift);
@@ -426,14 +428,10 @@ export function indexRanges<P>({
 									includeCancelled,
 								)
 							: end;
-					const narrowed = dueWindow(
-						lo,
-						hi,
-						segment.policy,
-						calendar,
+					const narrowed = dueWindow(lo, hi, segment.policy, calendar, {
 						from,
 						to,
-					);
+					});
 					// A roll can reach across a move. Keep both sides of the
 					// original-date interval clipped to this part of the stream.
 					window.first = Math.max(window.first, narrowed.first);
@@ -455,7 +453,10 @@ export function indexRanges<P>({
 						: limit;
 				for (const original of originals) {
 					const date = original + segment.shift;
-					const day = byDue ? dueDay(date, segment.policy, calendar) : date;
+					const day = byDue
+						? dueDay(date, segment.policy, calendar, lo, hi)
+						: date;
+					if (day === null) continue;
 					if (byDue && original === segment.to) finalDues.set(segment, day);
 					if (day < lo || day > hi) continue;
 					found.push({ day, original, segment, due: byDue ? day : undefined });

@@ -98,6 +98,7 @@ export function compileTimeline<D, P>(
 	series: Series<D, P>,
 	calendars: ReadonlyMap<string, BusinessCalendar>,
 	read: ReadDay<D>,
+	upcoming: boolean,
 ): Timeline<P> {
 	const fail = (message: string): never => {
 		throw new PayruleError(message);
@@ -221,15 +222,48 @@ export function compileTimeline<D, P>(
 		const next = segments[k + 1];
 		if (next) segment.to = Math.min(segment.to, next.from - 1);
 	}
+	// Raw entries prepared for upcoming() never escape the query. Their
+	// business-day counts must not load years beyond the requested results.
+	type PendingCount = { left: number; through: EpochDay; parts: Segment<P>[] };
+	const pending =
+		upcoming && calendar.hasHolidayProvider
+			? new Map<Segment<P>, PendingCount>()
+			: undefined;
+
+	function countThrough(state: PendingCount, end: EpochDay) {
+		for (const part of state.parts) {
+			if (part.from > end) break;
+			if (part.to <= state.through) continue;
+			// Count every original, including moved and cancelled payments.
+			// A speculative read can stop at an uncached year. Only advance
+			// the cursor past originals that have actually been counted.
+			for (const day of segmentOriginals(
+				part,
+				state.through + 1,
+				end,
+				undefined,
+				true,
+			)) {
+				state.through = day;
+				if (--state.left === 0) {
+					for (const s of state.parts) s.to = Math.min(s.to, day);
+					return;
+				}
+			}
+			state.through = Math.min(part.to, end);
+		}
+	}
+
 	/** Original days of a segment in `[lo, hi]`, ascending. */
 	function* segmentOriginals(
 		segment: Segment<P>,
 		lo: EpochDay,
 		hi: EpochDay = Number.POSITIVE_INFINITY,
 		include?: (original: EpochDay) => boolean,
+		counting = false,
 	): Generator<EpochDay> {
 		const first = Math.max(lo, segment.from);
-		const end = Math.min(hi, segment.to);
+		let end = Math.min(hi, segment.to);
 		if (first > end) return;
 		if (segment.single !== null) {
 			if (
@@ -256,6 +290,7 @@ export function compileTimeline<D, P>(
 		// A partial period or an exception may exclude every possible weekday.
 		// Only then can we skip selecting positions over the full calendar.
 		const candidates = calendar.hasHolidayProvider && segment.weekdayCandidates;
+		const state = !counting && pending?.get(segment);
 		const finalPeriod =
 			candidates && Number.isFinite(end) && compiled.periodOf(end);
 		const eligible = (day: EpochDay) =>
@@ -278,6 +313,11 @@ export function compileTimeline<D, P>(
 				days.length = candidates.days(i, days, first, end);
 				if (!days.some(eligible)) continue;
 			}
+			if (state && end > state.through) {
+				countThrough(state, end);
+				end = Math.min(end, segment.to);
+				if (periodStart > end || first > end) return;
+			}
 			days.length = compiled.days(i, days, first, end);
 			for (const day of days) {
 				if (day < first || day <= last) continue;
@@ -297,16 +337,24 @@ export function compileTimeline<D, P>(
 	{
 		let count: number | null | undefined = series.rule?.count;
 		let remaining = count ?? 0;
+		let state: PendingCount | undefined;
 		let countFrom = Number.POSITIVE_INFINITY;
 		segments.forEach((segment, k) => {
 			const change = changes[k - 1]?.change;
 			if (change && change.rule !== undefined) {
 				count = change.rule?.count;
+				state = undefined;
 				countFrom = Number.POSITIVE_INFINITY;
 				remaining = count ?? 0;
 			}
 			if (count == null || !segment.rule) {
 				if (segment.to >= segment.from) knownSize = null;
+				return;
+			}
+			if (pending && segment.businessDays) {
+				state ??= { left: count, through: segment.from - 1, parts: [] };
+				state.parts.push(segment);
+				pending.set(segment, state);
 				return;
 			}
 			if (remaining <= 0) {

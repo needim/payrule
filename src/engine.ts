@@ -59,8 +59,9 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 		toDay,
 		writeDate ?? dateOf,
 	);
-	const compile = <P>(series: Series<D, P>) =>
-		compileSeries(series, adapter, calendars, writeDate ?? dateOf);
+	const prepare = <P>(series: Series<D, P>, upcoming = false) =>
+		compileSeries(series, adapter, calendars, writeDate ?? dateOf, upcoming);
+	const compile = <P>(series: Series<D, P>) => prepare(series);
 	const inspect = <P>(series: Series<D, P>) =>
 		inspectSeries(series, adapter, calendars, () => compile(series));
 	return {
@@ -69,7 +70,7 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 		compile,
 		issues: (series) => inspect(series).issues,
 		validate: (series) => inspect(series).messages,
-		...queries(compile, toDay, dateOf, adapter),
+		...queries(prepare, toDay, dateOf, adapter),
 		diff: compareSeries(compile, toDay),
 		...planEdits({
 			compile,

@@ -8,7 +8,13 @@ import type { Engine, KeyedReminderSeries, KeyedSeries } from "./api";
 import { checkReminderOptions, type ReminderOptions } from "./business";
 import type { EpochDay } from "./calendar";
 import { copyFields, type Series } from "./records";
-import { checkCount, MAX_SEARCH_DAYS, probing, searchRows } from "./search";
+import {
+	checkCount,
+	MAX_SEARCH_DAYS,
+	probeWriter,
+	probing,
+	searchRows,
+} from "./search";
 import {
 	DAYS,
 	type CompiledSeries,
@@ -25,14 +31,20 @@ const isCompiled = <D, P>(
 type Range = { by?: "date" | "dueDate"; includeCancelled?: boolean };
 
 export function queries<D>(
-	compile: Engine<D>["compile"],
+	compile: <P>(
+		series: Series<D, P>,
+		upcoming?: boolean,
+	) => CompiledSeries<D, P>,
 	toDay: ReadDay<D>,
 	dateOf: (day: EpochDay) => D,
 	adapter: DateAdapter<D>,
 ): Pick<Engine<D>, "between" | "remindersBetween" | "upcoming"> {
-	const prepare = <K, P>(items: Iterable<KeyedSeries<K, D, P>>) =>
+	const prepare = <K, P>(
+		items: Iterable<KeyedSeries<K, D, P>>,
+		upcoming = false,
+	) =>
 		Array.from(items, ({ key, series }) => {
-			const plan = isCompiled(series) ? series : compile(series);
+			const plan = isCompiled(series) ? series : compile(series, upcoming);
 			const internal = (plan as Partial<InternalSeries<D, P>>)[DAYS];
 			// Spreading a compiled series copies its symbol even when the caller
 			// replaces between to filter the payments that should be visible.
@@ -86,7 +98,7 @@ export function queries<D>(
 			const first = toDay(from, "from");
 			checkCount(count);
 			if (!count) return [];
-			const list = prepare(items);
+			const list = prepare(items, true);
 			let end = -Infinity;
 			for (const { days } of list)
 				end = Math.max(end, days?.searchTo ?? Infinity);
@@ -153,11 +165,12 @@ export function queries<D>(
 				// still checked. Discard any overlap with the adjacent window.
 				const first = skippedLocalDay(adapter, lo) ? lo - 1 : lo;
 				const last = skippedLocalDay(adapter, hi) ? hi + 1 : Math.min(hi, max);
-				const from = dateOf(first);
-				const to = dateOf(last);
+				const probe = limit !== Infinity && lo !== hi;
+				const write = probe ? probeWriter(dateOf) : dateOf;
+				const from = write(first);
+				const to = write(last);
 				const read = () => {
-					if (limit === Infinity || lo === hi)
-						return series.between(from, to, options);
+					if (!probe) return series.between(from, to, options);
 					const range = copyFields(options ?? {}, ["by", "includeCancelled"]);
 					probing.add(range);
 					try {

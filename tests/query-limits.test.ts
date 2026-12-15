@@ -76,6 +76,55 @@ describe("upcoming", () => {
 		expect(seen).toEqual([edge]);
 	});
 
+	it("can filter earlier payments before an unrepresentable due date", () => {
+		const start = "+999999-12-28";
+		const plan = engine.compile<Bill>({
+			start,
+			rule: { freq: "daily", count: 3 },
+			payment: { grace: 2 },
+			exceptions: [{ date: start, patch: { paid: true } }],
+		});
+		const between: typeof plan.between = (...args) =>
+			plan.between(...args).filter((o) => !o.patch?.paid);
+		const entries = [{ key: "rent", series: { between } }];
+		expect(engine.upcoming(entries, start, 1)).toMatchObject([
+			{ key: "rent", date: "+999999-12-29", dueDate: "+999999-12-31" },
+		]);
+		expect(() => engine.upcoming(entries, start, 2)).toThrow(
+			"ISO year out of range",
+		);
+	});
+
+	it("narrows synthetic range ends for a custom adapter without retrying caller errors", () => {
+		const january = createEngine({
+			adapter: {
+				...isoDateAdapter,
+				fromParts(parts) {
+					if (parts.month !== 1) throw new RangeError("outside January");
+					return isoDateAdapter.fromParts(parts);
+				},
+			},
+		});
+		const start = "2026-01-27";
+		const plan = january.compile({ start: "2026-01-31" });
+		const entries = [{ key: 1, series: { between: plan.between.bind(plan) } }];
+		expect(january.upcoming(entries, start, 1)).toMatchObject([
+			{ date: "2026-01-31" },
+		]);
+		expect(() => january.upcoming(entries, start, 2)).toThrow(
+			"outside January",
+		);
+		let calls = 0;
+		const between = () => {
+			calls++;
+			throw new RangeError("caller error");
+		};
+		expect(() =>
+			engine.upcoming([{ key: 1, series: { between } }], start, 1),
+		).toThrow("caller error");
+		expect(calls).toBe(1);
+	});
+
 	it("lets a wrapped UTC plan find a payment on the last day of Date", () => {
 		const utc = createEngine({ adapter: utcDateAdapter });
 		const edge = new Date(8_640_000_000_000_000);
@@ -619,6 +668,99 @@ describe("materializing only the payments selected", () => {
 		expect(() => plan.between(later, later, due)).toThrow("Unneeded year 2028");
 	});
 
+	it.each(["ordinary", "moved", "business grace"])(
+		"leaves only exact weekend dues without resolving an unrelated %s payment",
+		(kind) => {
+			const day = "2026-12-31";
+			const tomorrow = "2027-01-01";
+			const due = { by: "dueDate" } as const;
+			const e = createEngine({
+				calendars: {
+					default: {
+						weekendDays: [4, 5],
+						holidays(year) {
+							if (year > 2027) throw new Error("Unneeded year " + year);
+							return [];
+						},
+					},
+				},
+			});
+			const first = kind === "ordinary" ? day : "2026-12-30";
+			const plan = e.compile({
+				start: first,
+				rule: { freq: "daily", count: 2 },
+				payment:
+					kind === "business grace"
+						? { grace: 1, graceUnit: "businessDays" }
+						: { roll: "following" },
+				exceptions: [
+					...(kind === "moved" ? [{ date: first, moveTo: day }] : []),
+					{ date: first === day ? tomorrow : day, dueDate: day },
+				],
+			});
+			for (let i = 0; i < 2; i++) {
+				const rows = plan.between(day, tomorrow, due);
+				expect(rows.map((o) => [o.originalDate, o.dueDate])).toEqual([
+					[first === day ? tomorrow : day, day],
+				]);
+				expect(plan.upcoming(day, 1, due)).toEqual(rows);
+				expect(plan.reminders({ before: [0] }).between(day, day)).toMatchObject(
+					[{ reminderDate: day, dueDate: day }],
+				);
+				expect(() => plan.occurrence(first)).toThrow("Unneeded year 2028");
+			}
+		},
+	);
+
+	it.each(["following", "preceding"] as const)(
+		"stops a %s roll once it leaves the last requested holiday",
+		(roll) => {
+			const forward = roll === "following";
+			const holiday = forward ? "2026-12-31" : "2026-01-01";
+			const original = forward ? "2026-12-30" : "2026-01-02";
+			const due = { by: "dueDate" } as const;
+			for (const moved of [false, true]) {
+				const series: Series = {
+					start: moved ? original : holiday,
+					payment: { roll },
+					exceptions: moved ? [{ date: original, moveTo: holiday }] : [],
+				};
+				const plan = only2026([holiday]).compile(series);
+				expect(plan.between(holiday, holiday, due)).toEqual([]);
+				expect(
+					plan.reminders({ before: [0] }).between(holiday, holiday),
+				).toEqual([]);
+				expect(() => plan.occurrence(series.start)).toThrow("Unneeded year");
+				const full = createEngine({
+					calendars: {
+						default: { holidays: (year) => (year === 2026 ? [holiday] : []) },
+					},
+				}).compile(series);
+				const actual = forward ? "2027-01-01" : "2025-12-31";
+				expect(full.between(holiday, holiday, due)).toEqual([]);
+				expect(full.between(actual, actual, due)).toMatchObject([
+					{ originalDate: series.start, dueDate: actual },
+				]);
+			}
+		},
+	);
+
+	it("still reports an impossible roll when the last of 366 closed days is a weekend", () => {
+		const date = "2026-01-02";
+		const holidays = Array.from({ length: 366 }, (_, i) => iso(i + 1));
+		const plan = createEngine({
+			calendars: {
+				default: {
+					holidays: (year) =>
+						holidays.filter((d) => d.startsWith(String(year))),
+				},
+			},
+		}).compile({ start: date, payment: { roll: "following" } });
+		expect(() => plan.upcoming(date, 1, { by: "dueDate" })).toThrow(
+			"No business day within 366 days",
+		);
+	});
+
 	it("counts a cancelled first business day when selecting the second one", () => {
 		const first = "2026-05-04";
 		const next = "2026-05-05";
@@ -644,7 +786,11 @@ describe("materializing only the payments selected", () => {
 			const local = only2026();
 			const compiled = local.compile(remote);
 			const wrapped = { between: compiled.between.bind(compiled) };
-			for (const series of [remote, compiled, wrapped]) {
+			const counted: Series = {
+				...remote,
+				rule: { freq: "daily", byDayType: "businessDay", count: 1 },
+			};
+			for (const series of [remote, compiled, wrapped, counted]) {
 				const items = [
 					{ key: "first", series: { start: first } },
 					{ key: "later", series: { start: "2026-01-06" } },
@@ -661,6 +807,66 @@ describe("materializing only the payments selected", () => {
 			}
 		},
 	);
+
+	it("counts only as far as an upcoming search needs, including across re-anchoring", () => {
+		const e = only2026(["2026-12-28"]);
+		const series: Series = {
+			start: "2026-12-24",
+			rule: { freq: "daily", byDayType: "businessDay", count: 4 },
+			changes: [
+				{ from: "2026-12-25", patch: { amount: 5 } },
+				{ from: "2026-12-29", start: "2026-12-29" },
+				{ from: "2027-01-01", shift: 2 },
+				{
+					from: "2031-01-01",
+					rule: { freq: "daily", byDayType: "businessDay", count: 2 },
+				},
+			],
+			exceptions: [
+				{ date: "2026-12-24", cancelled: true },
+				{ date: "2026-12-30", moveTo: "2026-12-25" },
+				{ date: "2027-01-04", moveTo: "2026-12-27" },
+			],
+		};
+		const entries = [{ key: 1, series }];
+		expect(
+			e.upcoming(entries, series.start, 3).map((o) => o.originalDate),
+		).toEqual(["2026-12-25", "2026-12-30", "2026-12-29"]);
+		expect(() => e.upcoming(entries, series.start, 4)).toThrow(
+			"Unneeded year 2030",
+		);
+		const next = [
+			{
+				key: 2,
+				series: {
+					start: "2026-12-31",
+					rule: { freq: "daily", byDayType: "businessDay", count: 2 },
+				},
+			},
+		] as const;
+		expect(e.upcoming(next, series.start, 1)).toMatchObject([
+			{ date: "2026-12-31" },
+		]);
+		expect(() => e.upcoming(next, series.start, 2)).toThrow(
+			"Unneeded year 2028",
+		);
+	});
+
+	it("rejects a moved original after the last counted day without reading its year", () => {
+		const series: Series = {
+			start: "2026-12-30",
+			until: "2031-01-06",
+			rule: { freq: "daily", byDayType: "businessDay", count: 2 },
+			exceptions: [{ date: "2031-01-06", moveTo: "2026-12-28" }],
+		};
+		const e = only2026();
+		const items = [{ key: 1, series }];
+		expect(e.upcoming(items, "2026-12-28", 3).map((o) => o.date)).toEqual([
+			"2026-12-30",
+			"2026-12-31",
+		]);
+		expect(e.upcoming(items, "2027-01-04", 1)).toEqual([]);
+	});
 
 	it.each(["date", "dueDate"] as const)(
 		"finishes a %s search in the current holiday year before opening the next one",

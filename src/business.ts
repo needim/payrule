@@ -13,7 +13,7 @@ import {
 	nearestWeekday,
 	ruleHolidays,
 } from "./holidays";
-import { CalendarSearchError, NEEDS_YEAR } from "./search";
+import { CalendarSearchError, NARROW_WINDOW } from "./search";
 
 /** Weekend days and holidays of one place. */
 export interface CalendarSpec<D> {
@@ -146,7 +146,7 @@ export function createBusinessCalendar(
 	const hasNext = rules.some((r) => r.observed === "next");
 	let cachedOnly = false;
 	const own = byYearCache((year) => {
-		if (cachedOnly) throw NEEDS_YEAR;
+		if (cachedOnly) throw NARROW_WINDOW;
 		const fixed = byYear ? [...byYear(year)] : [];
 		const next: EpochDay[] = [];
 		for (const { day, observed } of ruleHolidays(rules, year)) {
@@ -331,16 +331,41 @@ function step(
 	day: EpochDay,
 	direction: 1 | -1,
 	calendar: BusinessCalendar,
+): EpochDay;
+function step(
+	day: EpochDay,
+	direction: 1 | -1,
+	calendar: BusinessCalendar,
+	modified: boolean,
+	lo: EpochDay,
+	hi: EpochDay,
+): EpochDay | null;
+function step(
+	day: EpochDay,
+	direction: 1 | -1,
+	calendar: BusinessCalendar,
 	modified = false,
-): EpochDay {
+	lo = -Infinity,
+	hi = Infinity,
+): EpochDay | null {
 	let result = day;
 	for (let i = 0; i < MAX_RUN; i++) {
+		// A modified roll can still reverse at the month boundary. Once
+		// the direction is final, don't request provider data beyond the
+		// window. Fully known calendars still validate the whole roll.
+		if (
+			calendar.hasHolidayProvider &&
+			!modified &&
+			(direction === 1 ? result > hi : result < lo) &&
+			!calendar.isWeekend(result)
+		)
+			return null;
 		if (calendar.isBusinessDay(result)) return result;
 		result += direction;
 		// The first day outside the month already rules out this direction.
 		// Its holidays cannot affect the fallback or make it provisional.
 		if (modified && !sameMonth(day, result))
-			return step(day, direction === 1 ? -1 : 1, calendar);
+			return step(day, direction === 1 ? -1 : 1, calendar, false, lo, hi);
 	}
 	throw new CalendarSearchError(
 		`No business day within ${MAX_RUN} days of ${isoDateAdapter.fromParts(fromEpochDay(day))}; check the holidays`,
@@ -381,6 +406,11 @@ function businessWindow(
 		}
 		if (hi < lo) return { first: 1, last: 0 };
 	}
+	// A positive offset must land on an open day. Reject a closed window
+	// before walking beyond it into another provider year.
+	const earliest = Math.max(lo, from + count);
+	while (hi >= earliest && !open(hi)) hi--;
+	if (hi < earliest) return { first: 1, last: 0 };
 	// The offset excludes the input day. Use one cutoff on both sides
 	// so a window entirely inside a long closure stays empty.
 	const floor = Math.max(from, lo - reach);
@@ -463,20 +493,35 @@ export function dueOffsets(policy: PaymentPolicy): {
 	};
 }
 
+/** Endpoints that could be open, without consulting a holiday provider. */
+export function weekdayWindow(
+	lo: EpochDay,
+	hi: EpochDay,
+	calendar: BusinessCalendar,
+): { lo: EpochDay; hi: EpochDay } {
+	while (lo <= hi && calendar.isWeekend(lo)) lo++;
+	while (lo <= hi && calendar.isWeekend(hi)) hi--;
+	return { lo, hi };
+}
+
 /** Invert the roll on the dates after grace, then subtract grace to find the inputs. */
 export function dueWindow(
 	lo: EpochDay,
 	hi: EpochDay,
 	policy: PaymentPolicy,
-	calendar?: BusinessCalendar,
-	from: EpochDay = -Infinity,
-	to: EpochDay = Infinity,
+	calendar: BusinessCalendar,
+	candidates?: { from: EpochDay; to: EpochDay },
 ): { first: EpochDay; last: EpochDay } {
 	const grace = policy.grace ?? 0;
 	const offsets = dueOffsets(policy);
-	if (policy.graceUnit === "businessDays" && grace > 0)
-		return calendar
-			? businessWindow(lo, hi, from, to, grace, (day) =>
+	const business = policy.graceUnit === "businessDays" && grace > 0;
+	if (business || (policy.roll ?? "none") !== "none") {
+		({ lo, hi } = weekdayWindow(lo, hi, calendar));
+		if (lo > hi) return { first: Infinity, last: -Infinity };
+	}
+	if (business)
+		return candidates
+			? businessWindow(lo, hi, candidates.from, candidates.to, grace, (day) =>
 					calendar.isBusinessDay(day),
 				)
 			: { first: lo + offsets.first, last: hi + offsets.last };
@@ -490,7 +535,8 @@ export function dueWindow(
 		const { year, month, day } = fromEpochDay(hi);
 		right = hi + daysInMonth(year, month) - day;
 	}
-	if (!calendar) return { first: left - grace, last: right - grace };
+	if (!candidates) return { first: left - grace, last: right - grace };
+	const { from, to } = candidates;
 	// A roll cannot cross a business day.
 	let first = lo,
 		last = hi;
@@ -516,7 +562,21 @@ export function dueDay(
 	day: EpochDay,
 	policy: PaymentPolicy,
 	calendar: BusinessCalendar,
-): EpochDay {
+): EpochDay;
+export function dueDay(
+	day: EpochDay,
+	policy: PaymentPolicy,
+	calendar: BusinessCalendar,
+	lo: EpochDay,
+	hi: EpochDay,
+): EpochDay | null;
+export function dueDay(
+	day: EpochDay,
+	policy: PaymentPolicy,
+	calendar: BusinessCalendar,
+	lo = -Infinity,
+	hi = Infinity,
+): EpochDay | null {
 	const grace = policy.grace ?? 0;
 	const result =
 		policy.graceUnit === "businessDays"
@@ -524,13 +584,13 @@ export function dueDay(
 			: day + grace;
 	switch (policy.roll ?? "none") {
 		case "following":
-			return step(result, 1, calendar);
+			return step(result, 1, calendar, false, lo, hi);
 		case "preceding":
-			return step(result, -1, calendar);
+			return step(result, -1, calendar, false, lo, hi);
 		case "modifiedFollowing":
-			return step(result, 1, calendar, true);
+			return step(result, 1, calendar, true, lo, hi);
 		case "modifiedPreceding":
-			return step(result, -1, calendar, true);
+			return step(result, -1, calendar, true, lo, hi);
 		default:
 			// "none": the date stays, business day or not.
 			return result;

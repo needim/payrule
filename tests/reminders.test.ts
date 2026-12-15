@@ -17,6 +17,65 @@ const holiday = "2026-10-29";
 describe("reminders counted back from the final due date", () => {
 	const engine = createEngine({ calendars: { tr: { holidays: [holiday] } } });
 
+	it("skips custom weekends only for positive business-day offsets across New Year", () => {
+		const start = "2026-12-31";
+		const friday = "2027-01-01";
+		const series = createEngine({
+			calendars: {
+				default: {
+					weekendDays: [4, 5],
+					holidays(year) {
+						if (year > 2027) throw new Error("Unavailable year " + year);
+						return [];
+					},
+				},
+			},
+		}).compile({ start, rule: { freq: "daily" } });
+		const schedule = series.reminders({ before: [0, 1], unit: "businessDays" });
+		for (const end of [start, friday]) {
+			const dates = schedule
+				.between(start, end)
+				.map((r) => [r.reminderDate, r.before]);
+			expect(dates).toEqual(
+				end === start
+					? [[start, 0]]
+					: [
+							[start, 0],
+							[friday, 0],
+						],
+			);
+		}
+		expect(
+			series.reminders({ before: [1] }).between(start, start),
+		).toMatchObject([{ reminderDate: start, dueDate: friday }]);
+		expect(() => schedule.between(friday, "2027-01-02")).toThrow(
+			"Unavailable year 2028",
+		);
+	});
+
+	it("does not walk into January for reminders during a year-end closure", () => {
+		const start = "2026-12-30";
+		const end = "2026-12-31";
+		const series = createEngine({
+			calendars: {
+				default: {
+					holidays(year) {
+						if (year > 2027) throw new Error("Unavailable year " + year);
+						return year === 2026 ? [start, end] : [];
+					},
+				},
+			},
+		}).compile({ start, rule: { freq: "daily" } });
+		const schedule = series.reminders({ before: [0, 1], unit: "businessDays" });
+		expect(schedule.between(end, end)).toMatchObject([
+			{ reminderDate: end, before: 0, dueDate: end },
+		]);
+		expect(schedule.between(start, end)).toMatchObject([
+			{ reminderDate: start, before: 0, dueDate: start },
+			{ reminderDate: end, before: 0, dueDate: end },
+		]);
+	});
+
 	it("skips the calendar when even the shortest business-day offset falls before the window", () => {
 		const plan = createEngine({
 			calendars: {

@@ -1,4 +1,10 @@
-import { checkCount, MAX_SEARCH_DAYS, probing, searchRows } from "./search";
+import {
+	checkCount,
+	MAX_SEARCH_DAYS,
+	probeWriter,
+	probing,
+	searchRows,
+} from "./search";
 import {
 	adapterRange,
 	type DateAdapter,
@@ -13,6 +19,7 @@ import {
 	MAX_RUN,
 	prepareReminders,
 	type ReminderOptions,
+	weekdayWindow,
 } from "./business";
 import { type EpochDay, fromEpochDay } from "./calendar";
 import { PayruleError } from "./errors";
@@ -242,9 +249,10 @@ export function compileSeries<D, P>(
 	adapter: DateAdapter<D>,
 	calendars: ReadonlyMap<string, BusinessCalendar>,
 	writeDate?: (day: EpochDay) => D,
+	upcoming = false,
 ): InternalSeries<D, P> {
 	const read = seriesReader(adapter);
-	const timeline = compileTimeline(series, calendars, read);
+	const timeline = compileTimeline(series, calendars, read, upcoming);
 	return seriesView(
 		timeline,
 		indexRanges(timeline),
@@ -286,17 +294,18 @@ function seriesView<D, P>(
 		original: EpochDay,
 		segment: Segment<P>,
 		knownDue?: EpochDay,
+		dateOf = write,
 	): Occurrence<D, P> => {
 		const exception = exceptions.get(original);
 		const date = exception?.moveTo ?? original + segment.shift;
 		const due =
 			knownDue ?? exception?.dueDate ?? dueDay(date, segment.policy, calendar);
-		const dateValue = write(date);
+		const dateValue = dateOf(date);
 		return {
 			originalDate:
-				original === date && adapter.immutable ? dateValue : write(original),
+				original === date && adapter.immutable ? dateValue : dateOf(original),
 			date: dateValue,
-			dueDate: due === date && adapter.immutable ? dateValue : write(due),
+			dueDate: due === date && adapter.immutable ? dateValue : dateOf(due),
 			patch: paymentPatch(segment.patch, exception?.patch),
 			moved: exception?.moveTo != null,
 			cancelled: exception?.cancelled ?? false,
@@ -327,37 +336,44 @@ function seriesView<D, P>(
 			const lo = read(from, "from");
 			const hi = read(to, "to");
 			if (lo > hi) return [];
+			const probe = options && probing.has(options);
+			const dateOf = probe ? probeWriter(write) : write;
 			const rows = () =>
 				collect(
 					lo,
 					hi,
 					options?.by === "dueDate",
 					options?.includeCancelled,
-				).map(build);
+				).map((f) => occurrenceOf(f.original, f.segment, f.due, dateOf));
 			// Filters see complete occurrences, so their due dates also
 			// belong to the probe when the search is ordered by date.
-			return searchByYear && options && probing.has(options)
-				? calendar.withCachedYears(rows)
-				: rows();
+			return searchByYear && probe ? calendar.withCachedYears(rows) : rows();
 		},
 
 		reminders(options) {
 			const plan = prepareReminders(options, calendar);
 			return {
 				between(from, to) {
-					const lo = read(from, "from");
-					const hi = read(to, "to");
-					if (lo > hi) return [];
+					const rangeStart = read(from, "from");
+					const rangeEnd = read(to, "to");
+					if (rangeStart > rangeEnd) return [];
 					const found: { day: EpochDay; hit: Found<P>; before: number }[] = [];
 					for (const before of plan.before) {
+						const business = plan.unit === "businessDays" && before > 0;
+						let lo = rangeStart;
+						let hi = rangeEnd;
+						// A positive business-day offset can only land on an open
+						// day. A zero offset keeps the due date, even on a weekend.
+						if (business) {
+							({ lo, hi } = weekdayWindow(lo, hi, calendar));
+							if (lo > hi) continue;
+						}
 						// During a gap or after the final payment, a long grace
 						// period can overstate the range of dues by centuries.
 						// Bound the search with the actual remaining dues.
 						const through = hi + before * MAX_RUN;
 						const candidates =
-							plan.unit === "businessDays" &&
-							before &&
-							!index.mayHaveLaterPayment(hi, through)
+							business && !index.mayHaveLaterPayment(hi, through)
 								? collect(lo + before, through, true)
 								: null;
 						if (candidates?.length === 0) continue;

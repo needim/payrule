@@ -39,7 +39,21 @@ function* searchWindows(
 // window. Split speculative reads before loading a new year, nearer half
 // first. Only a single-day read may load the provider, so an actual provider
 // error is never retried or suppressed.
-export const NEEDS_YEAR: Error = new Error("Uncached holiday year");
+export const NARROW_WINDOW: Error = new Error("Narrow the search window");
+
+// A range passed to an external filter can extend past the adapter's
+// representable dates. Retry only date conversion, never a caller's filter.
+export function probeWriter<D>(
+	write: (day: EpochDay) => D,
+): (day: EpochDay) => D {
+	return (day) => {
+		try {
+			return write(day);
+		} catch {
+			throw NARROW_WINDOW;
+		}
+	};
+}
 
 /** A roll or substitute failed for one of the dates in a search window. */
 export class CalendarSearchError extends PayruleError {}
@@ -66,7 +80,7 @@ export function searchRows<T>(
 			// the window, propagating the error if we reach that date.
 			if (
 				lo === hi ||
-				(error !== NEEDS_YEAR && !(error instanceof CalendarSearchError))
+				(error !== NARROW_WINDOW && !(error instanceof CalendarSearchError))
 			)
 				throw error;
 			const mid = Math.floor((lo + hi) / 2);
