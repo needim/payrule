@@ -5,6 +5,7 @@ import { updateEntry, draftOf } from "../src/entry-form.ts";
 import {
 	daysUntil,
 	installment,
+	monthRows,
 	nextDue,
 	remindersDue,
 	rowOf,
@@ -279,6 +280,20 @@ describe("reminders", () => {
 			count: 1,
 			unit: "days",
 		});
+	});
+
+	test("the next payment follows ledger order even when ties exceed the first batch", () => {
+		const names = ["Z", "F", "D", "H", "E", "G", "C", "I", "B", "A"];
+		const bills = names.map((name) => {
+			const bill = createEntry(name, draft({ name }));
+			return name === "A" ? markPaid(engine, bill, "2026-12-15", true) : bill;
+		});
+		const open = monthRows(engine, bills, "2026-12", today).filter(
+			(row) => row.status === "upcoming",
+		);
+		expect(open[0]?.id).toBe("B:2026-12-15");
+		expect(nextDue(engine, bills, today)?.id).toBe("B:2026-12-15");
+		expect(bills.map((entry) => entry.name)).toEqual(names);
 	});
 
 	test("the next payment looks past any number paid ahead", () => {

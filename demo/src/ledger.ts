@@ -65,9 +65,10 @@ function queryEntries(engine: Engine<string>, entries: readonly Entry[]) {
 	return { plans, entryOf };
 }
 
+const byName = (a: Entry, b: Entry) => a.name.localeCompare(b.name);
 const dueOrder = (a: Row, b: Row) =>
 	a.occurrence.dueDate.localeCompare(b.occurrence.dueDate) ||
-	a.entry.name.localeCompare(b.entry.name);
+	byName(a.entry, b.entry);
 
 export function rowsBetween(
 	engine: Engine<string>,
@@ -214,7 +215,9 @@ export function nextDue(
 	entries: readonly Entry[],
 	today: string,
 ): Row | null {
-	const { plans, entryOf } = queryEntries(engine, entries);
+	// upcoming breaks ties in input order. Apply the ledger's name order
+	// before a batch can cut through payments sharing a due date.
+	const { plans, entryOf } = queryEntries(engine, [...entries].sort(byName));
 	// Only individual payments can be marked paid, so even an open series has a finite paid prefix.
 	for (let count = 8; ; count *= 4) {
 		const next = engine.upcoming(plans, today, count, { by: "dueDate" });
