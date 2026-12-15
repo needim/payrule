@@ -2,8 +2,10 @@ import { checkCount, MAX_SEARCH_DAYS, probing, searchRows } from "./search";
 import {
 	adapterRange,
 	type DateAdapter,
+	isoDateAdapter,
 	readDay,
 	skippedLocalDay,
+	utcDateAdapter,
 } from "./adapters";
 import {
 	type BusinessCalendar,
@@ -14,6 +16,7 @@ import {
 } from "./business";
 import { type EpochDay, fromEpochDay } from "./calendar";
 import { PayruleError } from "./errors";
+import { checkInstallments } from "./invariants";
 import { mergePatch } from "./patch";
 import type { Series } from "./records";
 import {
@@ -217,7 +220,7 @@ export interface InternalSeries<D, P> extends CompiledSeries<D, P> {
 		continues: Timeline<P>["continues"];
 		originals: Timeline<P>["originalDays"];
 		tail: Timeline<P>["tail"];
-		phaseCounts: Timeline<P>["phaseCounts"];
+		verifyInstallments(retained: ReadonlyMap<EpochDay, number>): void;
 	};
 }
 
@@ -413,7 +416,22 @@ function seriesView<D, P>(
 			listedHolidays: calendar.listedHolidays,
 			build,
 			originals: originalDays,
-			phaseCounts: timeline.phaseCounts,
+			verifyInstallments(retained) {
+				const counts = new Map<EpochDay, number>();
+				for (const s of timeline.segments) {
+					if (s.consumed === undefined || !retained.has(s.ruleFrom)) continue;
+					counts.set(s.ruleFrom, s.consumed);
+					if (s.to < s.from) continue;
+					// The count pass already found the last original. For a
+					// continuous date range that is the only upper limit to check.
+					// Local time and custom adapters can skip interior days.
+					if (adapter === isoDateAdapter || adapter === utcDateAdapter)
+						write(s.to);
+					else
+						for (const day of timeline.segmentOriginals(s, s.from)) write(day);
+				}
+				checkInstallments(retained, counts);
+			},
 			tail: timeline.tail,
 			continues: timeline.continues,
 			paymentData(original) {

@@ -81,7 +81,6 @@ export interface Timeline<P> {
 	previousOriginalDay: (upTo: EpochDay) => EpochDay | null;
 	ordinal: (day: EpochDay) => number | null;
 	size: () => number | null;
-	phaseCounts: () => ReadonlyMap<EpochDay, number>;
 	tail: () => { size: number; last: EpochDay | undefined } | null;
 	continues: (segment: Segment<unknown>, past: EpochDay) => boolean;
 }
@@ -435,13 +434,6 @@ export function compileTimeline<D, P>(
 		nextOriginalDay,
 		previousOriginalDay,
 		size,
-		phaseCounts() {
-			const counts = new Map<EpochDay, number>();
-			for (const segment of segments)
-				if (segment.consumed !== undefined)
-					counts.set(segment.ruleFrom, segment.consumed);
-			return counts;
-		},
 		ordinal(day) {
 			if (!originalSegment(day)) return null;
 			if ((counted.at(-1) ?? Number.NEGATIVE_INFINITY) < day) countTo(day);

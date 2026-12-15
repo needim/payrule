@@ -189,6 +189,40 @@ describe("the skipped day in Pacific/Apia", () => {
 		expect(e.compile(ended).size()).toBe(0);
 	});
 
+	it("does not count a missing day in the middle of the replacement", () => {
+		const e = createEngine({ adapter: localDateAdapter });
+		const start = new Date(2011, 11, 29);
+		const plan: Series<Date> = { start, rule: { freq: "weekly", count: 3 } };
+		expect(() => e.rescheduleFrom(plan, start, { freq: "daily" })).toThrow(
+			/2011-12-30/,
+		);
+		const valid = e.rescheduleFrom(plan, start, { freq: "daily", interval: 2 });
+		expect([...e.compile(valid).originals()]).toEqual([
+			start,
+			new Date(2011, 11, 31),
+			new Date(2012, 0, 2),
+		]);
+	});
+
+	it("checks every installment of a phase pushed onto the missing day", () => {
+		const e = createEngine({ adapter: localDateAdapter });
+		const start = new Date(2011, 11, 25);
+		const plan: Series<Date> = {
+			start,
+			rule: { freq: "daily", count: 1 },
+			changes: [
+				{
+					from: new Date(2011, 11, 26),
+					rule: { freq: "daily", until: new Date(2011, 11, 28) },
+				},
+			],
+		};
+		// The later phase would move from 26–28 to 29–31.
+		expect(() =>
+			e.rescheduleFrom(plan, start, { freq: "monthly", byMonthDay: [28] }),
+		).toThrow(/2011-12-30/);
+	});
+
 	it("pushes a phase across a missing boundary without silently skipping an installment", () => {
 		const engine = createEngine({ adapter: localDateAdapter });
 		const start = new Date(2011, 11, 28);

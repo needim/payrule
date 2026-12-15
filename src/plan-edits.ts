@@ -7,7 +7,7 @@ import {
 	remainingDatedChange,
 } from "./edits";
 import { PayruleError } from "./errors";
-import { checkChanges, checkInstallments, requireCount } from "./invariants";
+import { checkChanges, requireCount } from "./invariants";
 import { patchKeys, sameValue } from "./patch";
 import {
 	type Change,
@@ -318,8 +318,7 @@ export function planEdits<D>(context: EditContext<D>): Edits<D> {
 					...(from === originalDate ? {} : { start: copy(originalDate) }),
 				},
 			);
-			if (retained.size)
-				checkInstallments(retained, compile(saved)[DAYS].phaseCounts());
+			if (retained.size) compile(saved)[DAYS].verifyInstallments(retained);
 			return saved;
 		},
 	};

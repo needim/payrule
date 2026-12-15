@@ -6,6 +6,18 @@ const engine = createEngine();
 const start = "2026-01-01";
 
 describe("rescheduleFrom", () => {
+	it("rejects a retained installment beyond the adapter's last date", () => {
+		const date = "+999999-12-30";
+		const plan: Series = { start: date, rule: { freq: "daily", count: 2 } };
+		expect(() =>
+			engine.rescheduleFrom(plan, date, { freq: "monthly" }),
+		).toThrow("ISO year out of range: 1000000");
+		expect([...engine.compile(plan).originals()]).toEqual([
+			date,
+			"+999999-12-31",
+		]);
+	});
+
 	it("moves the series' own end past the installments a later rule keeps", () => {
 		const before: Series = {
 			start: "2026-01-01",

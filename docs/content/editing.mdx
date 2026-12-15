@@ -249,6 +249,8 @@ When a later rule moves past a change to its own `start`, it keeps the last anch
 
 PayRule checks the saved installments before returning the edit. This includes installments in a later schedule pushed forward by the edit, even when an end date or the next change determined how many payments it had. If the new rule or calendar cannot supply those installments, `rescheduleFrom` throws a `PayruleError` and the original series stays intact. Supply a new `count` or `until` when the length is meant to change.
 
+The date adapter must also be able to represent every original date the edit keeps. For example, Samoa skipped 30 December 2011. In that time zone, switching three weekly installments starting on 29 December to daily installments with `localDateAdapter` would put the second payment on the missing day. The edit fails before you save it.
+
 ```ts twoslash
 import { createEngine, type Series } from "payrule";
 const engine = createEngine();

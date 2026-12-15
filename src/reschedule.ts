@@ -38,6 +38,7 @@ function takeOriginals(
 	originals: Generator<EpochDay>,
 	k: number,
 	none: EpochDay,
+	checkDate?: (day: EpochDay) => unknown,
 ) {
 	let last = none;
 	let found = 0;
@@ -45,6 +46,7 @@ function takeOriginals(
 		const original = originals.next();
 		if (original.done) break;
 		last = original.value;
+		checkDate?.(last);
 	}
 	return { last, found };
 }
@@ -232,6 +234,9 @@ export function placeSchedule<D, P>(
 				moved[DAYS].originals(start),
 				held,
 				reach,
+				// Counted phases are checked on the saved plan. For a phase
+				// bounded only by date, this is where we visit its installments.
+				change.rule.count == null ? dateOf : undefined,
 			);
 			// An end date or the next phase can limit a schedule without a count.
 			// Never turn a partial search into the new end of that schedule.

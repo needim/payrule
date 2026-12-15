@@ -262,8 +262,9 @@ export interface Engine<D> {
 	 *   change, the new rule gets the remaining seven (unless it sets `count` or `until`).
 	 *   A later change of rule that would cut them off starts after the last of them, and
 	 *   keeps as many occurrences as it had. The series end extends to the last installment
-	 *   kept. If a replacement cannot supply the inherited number of installments,
-	 *   the edit throws a PayruleError. Set an explicit count or end to choose a new
+	 *   kept. If a replacement cannot supply the inherited number of installments or
+	 *   the adapter cannot represent an inherited original date, the edit throws a
+	 *   PayruleError. Set an explicit count or end to choose a new
 	 *   length. A replacement that gives no date before its explicit end moves nothing.
 	 * - A rule with an end keeps its end (unless the new rule sets `count` or `until`).
 	 * - Fields on a rule travel with it. Pass `edit` to set terms on the new rule.
