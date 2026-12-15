@@ -53,6 +53,15 @@ function merge<T extends { patch?: unknown }>(
 		if (value === undefined || key === "unset") continue;
 		if (value === null && !keepNull.includes(key)) delete result[key];
 		else if (key === "patch") result[key] = mergePatch(current.patch, value);
+		// An application column must stay data. Assigning this name would
+		// make its fields inherited payment terms on the merged record.
+		else if (key === "__proto__")
+			Object.defineProperty(result, key, {
+				value,
+				enumerable: true,
+				configurable: true,
+				writable: true,
+			});
 		else result[key] = value;
 	}
 	return result as T;

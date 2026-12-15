@@ -4,6 +4,34 @@ import { createEngine, mergeChange, mergeException, type Series } from "../src";
 const engine = createEngine();
 const start = "2026-01-02";
 
+describe("application columns on stored rows", () => {
+	const metadata = { ["__proto__"]: { shift: 4, cancelled: true } };
+
+	it("does not turn a change column into a payment shift", () => {
+		const edit = { ...metadata, payment: { grace: 3 } };
+		const plan = engine.editFollowing({ start }, start, edit);
+		for (const series of [plan, engine.compact(plan)]) {
+			expect(engine.compile(series).occurrence(start)).toMatchObject({
+				date: start,
+				dueDate: "2026-01-05",
+			});
+			expect(series.changes).toStrictEqual([{ from: start, ...edit }]);
+		}
+	});
+
+	it("does not cancel a move when an exception column has a cancelled field", () => {
+		const edit = { ...metadata, moveTo: "2026-01-03" };
+		const plan = engine.editOccurrence({ start }, start, edit);
+		for (const series of [plan, engine.compact(plan)]) {
+			expect(engine.compile(series).occurrence(start)).toMatchObject({
+				date: edit.moveTo,
+				cancelled: false,
+			});
+			expect(series.exceptions).toStrictEqual([{ date: start, ...edit }]);
+		}
+	});
+});
+
 describe("records with fields on a class prototype", () => {
 	it("uses the same payment terms for the occurrence, its due query and its reminder", () => {
 		let grace = 1;
