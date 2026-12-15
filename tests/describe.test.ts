@@ -756,9 +756,106 @@ describe("describeRule", () => {
 		}
 	});
 
+	it("counts only weekday positions that can coexist in the same period", () => {
+		const start = "2000-01-01";
+		const until = "2399-12-31";
+		for (const rule of [
+			// Only three consecutive weekdays can occur five times in a month.
+			{ freq: "monthly", byWeekday: ["MO", "TH"], bySetPos: [10] },
+			// A fifth-to-last Monday can only be the first Monday.
+			{ freq: "monthly", byWeekday: ["1MO", "-5MO"], bySetPos: [-2] },
+			{ freq: "monthly", byMonthDay: [1, 2], byWeekday: ["MO"], bySetPos: [2] },
+			{ freq: "monthly", byMonthDay: [30], byWeekday: ["1MO"] },
+			// January and February together can hold at most nine Mondays.
+			{ freq: "yearly", byMonth: [1, 2], byWeekday: ["MO"], bySetPos: [10] },
+			{ freq: "yearly", byWeekday: ["MO", "TH"], bySetPos: [106] },
+			{
+				freq: "yearly",
+				byWeekday: ["MO", "TH"],
+				bySetPos: [10],
+				setPosScope: "month",
+			},
+		] satisfies Rule[]) {
+			expect([...engine.compile({ start, until, rule }).originals()]).toEqual(
+				[],
+			);
+			expect(describeRule(rule, { start })).toBe("No occurrences");
+			expect(describeRule(rule, { locale: trLocale })).toBe("Ödeme oluşmaz");
+		}
+	});
+
+	it("accounts for the weekday and leap years reachable from a known start", () => {
+		const start = "2025-02-28"; // Friday
+		for (const rule of [
+			{ freq: "daily", interval: 7, byWeekday: ["MO", "TU"] },
+			{ freq: "monthly", interval: 48, byMonthDay: [29], skip: "omit" },
+			{
+				freq: "yearly",
+				interval: 4,
+				byMonth: [2],
+				byMonthDay: [29],
+				skip: "omit",
+			},
+		] satisfies Rule[]) {
+			expect([
+				...engine.compile({ start, until: "2425-02-27", rule }).originals(),
+			]).toEqual([]);
+			expect(describeRule(rule, { start })).toBe("No occurrences");
+			expect(describeRule(rule, { start, locale: trLocale })).toBe(
+				"Ödeme oluşmaz",
+			);
+			expect(describeRule(rule)).not.toBe("No occurrences");
+		}
+		expect(
+			describeRule(
+				{ freq: "daily", interval: 7, byWeekday: ["MO", "FR"] },
+				{ start },
+			),
+		).toBe("Every 7 days on Friday");
+		expect(
+			describeRule(
+				{
+					freq: "yearly",
+					interval: 3,
+					byMonth: [2],
+					byMonthDay: [29],
+					skip: "omit",
+				},
+				{ start },
+			),
+		).not.toBe("No occurrences");
+	});
+
+	it("leaves at least one weekday open when counting weekly weekend positions", () => {
+		const rule: Rule = { freq: "weekly", byDayType: "weekend", bySetPos: [7] };
+		const custom = createEngine({
+			calendars: { default: { weekendDays: [1, 2, 3, 4, 5, 6] } },
+		});
+		const series = { start: "2026-01-05", until: "2026-01-11" };
+		expect([...custom.compile({ ...series, rule }).originals()]).toEqual([]);
+		expect(describeRule(rule)).toBe("No occurrences");
+		const valid = { ...rule, bySetPos: [6] };
+		expect([...custom.compile({ ...series, rule: valid }).originals()]).toEqual(
+			["2026-01-10"],
+		);
+		expect(describeRule(valid)).not.toBe("No occurrences");
+	});
+
 	it("keeps reachable positions at the month and year limits", () => {
 		const start = "2024-01-01";
 		const cases: [Rule, string][] = [
+			[
+				{ freq: "monthly", byWeekday: ["MO", "TU"], bySetPos: [10] },
+				"2024-01-30",
+			],
+			[
+				{ freq: "yearly", byMonth: [1, 2], byWeekday: ["MO"], bySetPos: [9] },
+				"2024-02-26",
+			],
+			[
+				{ freq: "yearly", byWeekday: ["MO", "TU"], bySetPos: [106] },
+				"2024-12-31",
+			],
 			[
 				{
 					freq: "monthly",

@@ -1,8 +1,10 @@
 import { isoParts } from "./adapters";
-import { dayOfWeek, daysInMonth, toEpochDay } from "./calendar";
+import { type CivilDate, dayOfWeek, daysInMonth, toEpochDay } from "./calendar";
 import { PayruleError } from "./errors";
 import { enLocale } from "./locales/en";
+import { copyRule } from "./records";
 import {
+	compileRule,
 	type Frequency,
 	type Rule,
 	resolveMonthDay,
@@ -132,6 +134,28 @@ export interface RuleParts {
  */
 export type RuleLocale = (parts: RuleParts) => string;
 
+// Weekday positions cannot be counted independently. The first and fifth-to-last
+// Monday may coincide, and January and February cannot both have five Mondays.
+// In 2000–2027 every combination of Jan 1 weekday and leap status occurs.
+// A known interval may reach only some layouts, so follow its phase around
+// one Gregorian cycle (400 years) until it repeats.
+// Ignore calendar-specific closures: filtering can only reduce the candidates.
+function hasPeriodMatch(rule: Rule, start: CivilDate | null) {
+	const anchored = start && (rule.interval ?? 1) > 1;
+	const probe = compileRule(
+		anchored ? rule : { ...copyRule(rule), interval: 1 },
+		anchored ? start : { year: 2000, month: 1, day: 1 },
+		-Infinity,
+		null,
+	);
+	const periods = (anchored ? 400 : 28) * (rule.freq === "monthly" ? 12 : 1);
+	const days: number[] = [];
+	for (let i = 0; ; i += probe.step) {
+		if (probe.days(i, days, -Infinity, Infinity)) return true;
+		if ((i + probe.step) % periods === 0) return false;
+	}
+}
+
 /**
  * A rule in plain words: "Monthly on the last business day", "Every 2 weeks on Monday and
  * Thursday, 10 times". For a default label, a log line or a confirmation. Give `start` (an ISO
@@ -197,8 +221,15 @@ export function describeRule(
 	// Only a yearly rule without named months can have a sixth Monday.
 	// setPosScope changes bySetPos but never the scope of a numbered weekday.
 	const wholeYear = yearly && !months.length;
+	// A daily interval of whole weeks stays on the start's weekday.
+	const fixedWeekday =
+		freq === "daily" && interval % 7 === 0 && start
+			? WEEKDAYS[dayOfWeek(toEpochDay(start.year, start.month, start.day)) - 1]
+			: null;
 	const weekdays = [...byWeekday.values()].filter(
-		(w) => wholeYear || Math.abs(w.nth) <= 5,
+		(w) =>
+			(wholeYear || Math.abs(w.nth) <= 5) &&
+			(!fixedWeekday || w.day === fixedWeekday),
 	);
 	const codes = weekdays.map((w) => w.day);
 	// The days of the month: the rule's, or the start's own. Only monthly and yearly rules
@@ -246,32 +277,22 @@ export function describeRule(
 	};
 	// A common year and a leap year cover both February lengths.
 	const maxDays = Math.max(candidateCount(2000), candidateCount(2001));
-	// Positions count distinct dates. Filters can remove candidates but
-	// cannot create more than the days or weekday positions selected.
 	// With no day selector the anchor can supply at most one date per month.
-	let capacity = Math.min(groups, maxDays);
-	if (picksDays) {
-		if (freq === "weekly") capacity = weekdays.length || 7;
-		else {
-			capacity = maxDays;
-			if (weekdays.length) {
-				// Each weekday occurs at most five times per month and 53 per year.
-				// A plain Monday already includes the first and last Mondays.
-				const plain = new Set(weekdays.filter((w) => !w.nth).map((w) => w.day));
-				const numbered = weekdays.filter((w) => !plain.has(w.day));
-				capacity = Math.min(
-					capacity,
-					plain.size * Math.min(5 * groups, 53) +
-						numbered.length * (wholeYear ? 1 : groups),
-				);
-			}
-		}
-	}
+	const capacity = !picksDays
+		? Math.min(groups, maxDays)
+		: freq === "weekly"
+			? Math.min(weekdays.length || 7, dayType === "weekend" ? 6 : 7)
+			: maxDays;
 	const empty =
 		maxDays === 0 ||
 		(named.length > 0 && !months.length) ||
 		(byWeekday.size > 0 && !weekdays.length) ||
-		(positions.length > 0 && positions.every((n) => Math.abs(n) > capacity));
+		(positions.length > 0 && positions.every((n) => Math.abs(n) > capacity)) ||
+		((yearly || freq === "monthly") &&
+			((weekdays.length > 0 &&
+				(positions.length > 0 || monthDays.length > 0)) ||
+				(start !== null && interval > 1)) &&
+			!hasPeriodMatch(rule, start));
 	// What "the last" counts within, when one phrase can say it: a month ("the last Friday"),
 	// a week, or a year with no months named. Positions over several named months of a year
 	// are spelled out instead.
