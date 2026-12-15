@@ -144,7 +144,9 @@ describe("engine.upcoming", () => {
 		);
 		const bank = createEngine({ calendars: { default: { holidays } } });
 		const payment = bank.compile({ start, payment: { roll: "following" } });
-		const items = [{ key: "bill", series: { between: payment.between } }];
+		const between: typeof payment.between = (...args) =>
+			payment.between(...args);
+		const items = [{ key: "bill", series: { between } }];
 		expect(() => engine.upcoming(items, start, 1)).toThrow(
 			"No business day within 366 days of 2026-01-01",
 		);
