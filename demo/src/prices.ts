@@ -234,12 +234,20 @@ function reachesFollowing(
 	entry: Entry,
 	series: EntrySeries,
 	from: string,
+	rateChanged: boolean,
 ) {
 	const before = compiledOf(engine, entry.series);
 	const after = compiledOf(engine, series);
-	const until = nextRate(entry.series, from);
-	for (const date of before.originals(from)) {
-		if (date === from) continue;
+	// Matching the dated rate can still release later carried prices. Only
+	// exceptions can change then, even when the schedule has no end.
+	const until = rateChanged ? nextRate(entry.series, from) : undefined;
+	const dates = rateChanged
+		? before.originals(from)
+		: exceptionsOf(entry.series)
+				.filter((e) => e.patch?.carriedAmount !== undefined)
+				.map((e) => e.date);
+	for (const date of dates) {
+		if (compareDates(date, from) <= 0) continue;
 		if (until && compareDates(date, until) >= 0) break;
 		const old = before.occurrence(date);
 		if (!old || old.cancelled || old.patch?.paid) continue;
@@ -281,11 +289,8 @@ export function changeAmount(
 	const unchanged =
 		current && amount === (current.patch?.amount ?? entry.amount);
 	const patch = exceptionOf(entry, date)?.patch;
-	// The displayed price of an override can still be a new rate for the
-	// following payments. Saving an ordinary price must not create a boundary.
-	if (unchanged && (scope === "one" || patch?.amount === undefined))
-		return entry;
 	if (scope === "one") {
+		if (unchanged) return entry;
 		const deferredAmount = deferredPriceToStore(engine, entry, date);
 		return withSeries(
 			entry,
@@ -301,17 +306,20 @@ export function changeAmount(
 			}),
 		);
 	}
-	// The occurrence's own amount would hide the new one on this date.
+	// Remove the individual price before deciding whether the schedule
+	// needs a new rate. The same amount can still affect later installments.
 	let series = pricesForRaise(engine, entry, date);
 	if (patch?.amount !== undefined)
 		series = engine.editOccurrence(series, date, {
 			unset: ["amount", "deferredAmount", "paidAmount"],
 		});
 	const underlying = compiledOf(engine, series).occurrence(date);
-	if (!underlying || (underlying.patch?.amount ?? entry.amount) !== amount)
+	const rateChanged =
+		!underlying || (underlying.patch?.amount ?? entry.amount) !== amount;
+	if (rateChanged)
 		series = engine.editFollowing(series, date, { patch: { amount } });
-	else if (unchanged) return entry;
-	if (unchanged && !reachesFollowing(engine, entry, series, date)) return entry;
+	if (unchanged && !reachesFollowing(engine, entry, series, date, rateChanged))
+		return entry;
 	protectPast(engine, entry, series, date, today);
 	return withSeries(entry, keepPaidPrices(engine, entry, series, date));
 }

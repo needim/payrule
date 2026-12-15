@@ -1216,6 +1216,48 @@ describe("a schedule change preserves a loan with or without deferrals", () => {
 			{ ...draftOf(engine, e, today), plan: { ...e.plan, repeat } },
 			today,
 		);
+	it("extends a matching rate to later installments carried across a raise", () => {
+		const raised = changeAmount(
+			engine,
+			loan("monthly", jan, 4),
+			feb,
+			1200,
+			"following",
+		);
+		const paid = markPaid(engine, raised, apr, true);
+		const weekly = only(load(change(paid, "weekly")));
+		const second = "2026-01-12";
+		const third = "2026-01-19";
+		const fourth = "2026-01-26";
+		const discounted = changeAmount(engine, weekly, second, 1000, "one");
+		for (const [entry, date] of [
+			[discounted, second],
+			[weekly, jan],
+			[weekly, second],
+		] as const) {
+			const state = load(entry);
+			const result = changeAmount(engine, only(state), date, 1000, "following");
+			const saved = reduce(state, { type: "put", entry: result });
+			const reloaded = only(load(only(saved)));
+			expect(reloaded.series.changes).toEqual(weekly.series.changes);
+			expect(active(reloaded)).toEqual([
+				[jan, 1000, false],
+				[second, 1000, false],
+				[third, 1000, false],
+				[fourth, 1200, true],
+			]);
+			expect(
+				totals(monthRows(engine, [reloaded], "2026-01", today)),
+			).toMatchObject({ expense: 4200, spent: 1200 });
+			const unpaid = markPaid(engine, reloaded, fourth, false);
+			expect(rowOf(engine, unpaid, fourth, today)?.amount).toBe(1000);
+			expect(only(reduce(saved, { type: "undo" }))).toEqual(entry);
+		}
+		const otherReceipts = markPaid(engine, discounted, third, true);
+		expect(changeAmount(engine, otherReceipts, second, 1000, "following")).toBe(
+			otherReceipts,
+		);
+	});
 	const march = "2026-03-05";
 	const raisedReplacement = changeAmount(
 		engine,
