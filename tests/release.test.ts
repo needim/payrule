@@ -32,6 +32,38 @@ writeFileSync(
 `,
 );
 const { allowedIdentifiers, allowedLiterals, allowedMembers } = readApi(types);
+
+it("compares declaration syntax without losing literal content or variable kinds", () => {
+	const declarations = (source: string) => {
+		const file = join(dir, "surface.d.ts");
+		writeFileSync(file, source);
+		return readApi(file).declarations;
+	};
+	const before = declarations(`
+		export type Link = "https://old.example";
+		export type Label = "two  words";
+		export type Marker = "/*before*/";
+		export declare let setting: number;
+		export declare const stable: "monthly", other: "daily";
+		export interface Plan { /* previous docs */ count?: number; }
+	`);
+	const after = declarations(`
+		export type Link = "https://new.example";
+		export type Label = "two words";
+		export type Marker = "/*after*/";
+		export declare const setting: number;
+		export declare const stable: 'monthly', other: "weekly";
+		export interface Plan {
+			/** Updated docs */
+			count ? : number
+		}
+	`);
+	expect(after.get("Plan")).toBe(before.get("Plan"));
+	expect(after.get("stable")).toBe(before.get("stable"));
+	for (const name of ["Link", "Label", "Marker", "setting", "other"])
+		expect(after.get(name), name).not.toBe(before.get(name));
+});
+
 const facts = join(dir, "facts.json"),
 	notes = join(dir, "notes.md");
 function check(

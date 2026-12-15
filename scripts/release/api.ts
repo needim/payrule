@@ -1,14 +1,33 @@
 import ts from "typescript";
 
-/** Declarations without comments or layout, so only real changes differ. */
-const normalize = (text: string) =>
-	text
-		.replace(/\/\*[\s\S]*?\*\//g, "")
-		.replace(/\/\/[^\n]*/g, "")
-		.replace(/\s+/g, " ")
-		.replace(/\s*([{}();,:<>=|&?[\]])\s*/g, "$1")
-		.replace(/;}/g, "}")
-		.trim();
+// Only the parser can distinguish comments and layout from the same
+// characters inside literal types, including URLs and template strings.
+const printer = ts.createPrinter(
+	{ removeComments: true, newLine: ts.NewLineKind.LineFeed },
+	{
+		// Compare literal values independently of quote and escape style.
+		substituteNode: (_, node) =>
+			ts.isStringLiteral(node)
+				? ts.factory.createStringLiteral(node.text)
+				: node,
+	},
+);
+function normalize(declaration: ts.Declaration) {
+	// The declaration list owns const/let/var. Keep that distinction
+	// without including sibling variables in this export's comparison.
+	const node =
+		ts.isVariableDeclaration(declaration) &&
+		ts.isVariableDeclarationList(declaration.parent)
+			? ts.factory.updateVariableDeclarationList(declaration.parent, [
+					declaration,
+				])
+			: declaration;
+	return printer.printNode(
+		ts.EmitHint.Unspecified,
+		node,
+		declaration.getSourceFile(),
+	);
+}
 
 // Literal options are valid on their own in release notes. They cannot
 // establish that a method of the same name exists.
@@ -88,9 +107,7 @@ export function readApi(file: string): {
 			members.add(`${symbol.getName()}()`);
 		collectMembers(symbol.getName(), type, []);
 		for (const d of target.declarations ?? []) collect(d);
-		const text = (target.declarations ?? [])
-			.map((d) => normalize(d.getText()))
-			.join("\n");
+		const text = (target.declarations ?? []).map(normalize).join("\n");
 		declarations.set(symbol.getName(), text);
 	}
 	return {
