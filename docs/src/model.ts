@@ -241,12 +241,17 @@ export function editFollowing(
 	target?: string,
 ) {
 	const keys = Object.keys(patch) as (keyof Patch)[];
+	const shift =
+		days === undefined
+			? undefined
+			: termsAt(state.series, original).shift + days;
+	// Earlier edits can change the starting point of a saved delta.
+	if (shift !== undefined && addDays(original, shift).length !== 10)
+		throw new Error("The shifted payment is outside the ledger's date range.");
 	const next = addChange(engine, state, {
 		from: original,
 		...(keys.length && { patch }),
-		...(days !== undefined && {
-			shift: termsAt(state.series, original).shift + days,
-		}),
+		...(shift !== undefined && { shift }),
 	});
 	const moveTo = target
 		? moveAt(next, original, target)

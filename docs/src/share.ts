@@ -1,4 +1,5 @@
 import { createEngine, isoDateAdapter, type Engine } from "../../src";
+import { dayDiff } from "../../shared/dates";
 import { ruleDays, seriesDays } from "../../shared/series-days";
 import type { Patch } from "./model";
 import type { Op, Step } from "./story";
@@ -71,6 +72,11 @@ const day = (date: string) =>
 	isoDateAdapter.fromParts(isoDateAdapter.toParts(date));
 const isDate = (v: unknown): v is string =>
 	typeof v === "string" && day(v).length === 10;
+const optionalDate = (v: unknown) => v == null || isDate(v);
+// A following edit stores the difference between two ledger dates.
+const maxShift = dayDiff("0000-01-01", "9999-12-31");
+const validShift = (days: number) =>
+	Number.isInteger(days) && Math.abs(days) <= maxShift;
 
 const validPatch = (p: Patch) =>
 	p !== null &&
@@ -111,8 +117,24 @@ function validOp(op: Op, engine: Engine<string>): boolean {
 				[data.name, data.tag, data.group].every((v) => typeof v === "string") &&
 				isDate(series.start) &&
 				engine.issues(series).length === 0 &&
-				[...(series.changes ?? []), ...(series.exceptions ?? [])].every(
-					({ patch }) => patch == null || validPatch(patch),
+				optionalDate(series.until) &&
+				optionalDate(series.rule?.until) &&
+				// A signed year outside 0000–9999 would sort before today's
+				// changes when replay reads the terms in effect on a date.
+				(series.changes ?? []).every(
+					({ from, start, rule, shift, patch }) =>
+						isDate(from) &&
+						optionalDate(start) &&
+						optionalDate(rule?.until) &&
+						(shift == null || validShift(shift)) &&
+						(patch == null || validPatch(patch)),
+				) &&
+				(series.exceptions ?? []).every(
+					({ date, moveTo, dueDate, patch }) =>
+						isDate(date) &&
+						optionalDate(moveTo) &&
+						optionalDate(dueDate) &&
+						(patch == null || validPatch(patch)),
 				)
 			);
 		}
@@ -133,7 +155,7 @@ function validOp(op: Op, engine: Engine<string>): boolean {
 				(op.moveTo === undefined || isDate(op.moveTo)) &&
 				(op.type !== "editFollowing" ||
 					op.days === undefined ||
-					Number.isSafeInteger(op.days))
+					validShift(op.days))
 			);
 		case "editAll":
 			return validPatch(op.patch) && typeof op.overwrite === "boolean";
@@ -161,6 +183,7 @@ function validOp(op: Op, engine: Engine<string>): boolean {
 								op.rule.until == null)))) &&
 				isDate(op.start) &&
 				op.rule !== undefined &&
+				optionalDate(op.rule?.until) &&
 				engine.issues({ start: op.start, rule: op.rule, payment: op.payment })
 					.length === 0
 			);

@@ -1,7 +1,7 @@
 import { expect, it } from "vite-plus/test";
 import { createEngine } from "../../src";
 import { initialState, scheduleAt } from "./model";
-import { replay } from "./story";
+import { replay, type Step } from "./story";
 import { SCENARIOS } from "./scenarios";
 import { decodeShared, encodeShared, type Shared } from "./share";
 
@@ -115,6 +115,35 @@ it("keeps the original debt when shared steps use equivalent ISO date spellings"
 });
 
 it.each([
+	{ changes: [{ from: "+010000-01-01", shift: 4 }] },
+	{ changes: [{ from: "2026-01-01", start: "-000001-01-01" }] },
+	{ changes: [{ from: "2026-01-01", shift: 365_242_500 }] },
+	{ exceptions: [{ date: "2026-01-01", dueDate: "+010000-01-01" }] },
+	{ exceptions: [{ date: "2026-01-01", moveTo: "-000001-01-01" }] },
+	{ rule: { freq: "monthly", until: "+010000-01-01" } },
+	{ until: "+010000-01-01" },
+])(
+	"rejects dates outside the ledger's range inside the initial series %j",
+	async (fields) => {
+		const date = "2026-01-01";
+		const entry = {
+			data: initialState.data,
+			series: { start: date, ...fields },
+		};
+		const steps = [
+			{ op: { type: "create", entry }, text: "Created" },
+			{
+				op: { type: "editFollowing", date, patch: {}, days: 1 },
+				text: "Shift",
+			},
+		];
+		expect(
+			await decodeShared(plain({ ...sample, steps, selected: 1 })),
+		).toBeNull();
+	},
+);
+
+it.each([
 	{ view: "forecast" },
 	{ limit: "30" },
 	{ limit: 0 },
@@ -132,6 +161,38 @@ it("restores an expanded ledger without trusting an arbitrary row count from the
 		(await decodeShared(plain({ ...sample, limit: 1_000_000 })))?.limit,
 	).toBe(1_002);
 });
+
+it.each([
+	["0000-01-02", -1, "0000-01-01"],
+	["9999-12-30", 1, "9999-12-31"],
+] as const)(
+	"keeps the last usable date when saved shifts stack on %s",
+	async (date, days, expected) => {
+		const entry = { data: initialState.data, series: { start: date } };
+		const shift: Step = {
+			op: { type: "editFollowing", date, patch: {}, days },
+			text: "Shift",
+		};
+		const steps: Step[] = [
+			{ op: { type: "create", entry }, text: "Create" },
+			shift,
+			shift,
+		];
+		const shared = await decodeShared(
+			await encodeShared({ ...sample, steps, selected: 2 }),
+		);
+		expect.assert(shared);
+		const engine = createEngine();
+		for (const story of [steps, shared.steps]) {
+			const [, first, second] = replay(story, engine);
+			expect(first.skipped).toBeUndefined();
+			expect(second.skipped).toMatch(/date range/);
+			expect(engine.compile(second.state.series).occurrence(date)?.date).toBe(
+				expected,
+			);
+		}
+	},
+);
 
 it.each([
 	{ end: "once", rule: null, valid: true },
@@ -160,6 +221,8 @@ it.each([
 	{ type: "unsupported" },
 	{ type: "editOnly", date: "2026-01-01", moveTo: "2026-01-02" },
 	{ type: "editFollowing", date: "2026-01-01", patch: { amount: {} } },
+	{ type: "editFollowing", date: "2026-01-01", patch: {}, days: 800_000_000 },
+	{ type: "editFollowing", date: "2026-01-01", patch: {}, days: -365_242_500 },
 	{ type: "paid", date: "2026-01-32", paid: true },
 	{ type: "setPayment" },
 	{ type: "setPayment", fields: ["unknown"], payment: null },
@@ -168,6 +231,11 @@ it.each([
 	{ type: "setPayment", payment: { grace: -1 } },
 	{ type: "setPayment", date: "2026-02-29", payment: null },
 	{ type: "setSchedule", start: "2026-01-01", rule: null, change: "end" },
+	{
+		type: "setSchedule",
+		start: "2026-01-01",
+		rule: { freq: "monthly", until: "+010000-01-01" },
+	},
 	{
 		type: "setSchedule",
 		start: "2026-01-01",
