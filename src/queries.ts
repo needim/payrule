@@ -156,33 +156,7 @@ export function queries<D>(
 				}))
 					add(hit.day, () => days.build(hit), key);
 			} else {
-				// Upcoming searches use synthetic windows. A foreign implementation
-				// needs dates it can read even at the adapter's upper limit.
-				const { max } = adapterRange(adapter);
-				if (lo > max) continue;
-				// Widen a skipped local edge so a real payment on that day is
-				// still checked. Discard any overlap with the adjacent window.
-				const first = skippedLocalDay(adapter, lo) ? lo - 1 : lo;
-				const last = skippedLocalDay(adapter, hi) ? hi + 1 : Math.min(hi, max);
-				const probe = limit !== Infinity && lo !== hi;
-				const write = probe ? probeWriter(dateOf) : dateOf;
-				// Once narrowed to a single day, a custom adapter can still
-				// have a gap such as a weekend. Ask across it, preserving errors
-				// from the actual payments and from the caller's filter.
-				const edge = (day: EpochDay, direction: 1 | -1) =>
-					limit === Infinity || probe
-						? write(day)
-						: writeBoundary(write, day, direction).date;
-				const from = edge(first, -1);
-				const to = edge(last, 1);
-				const read = () => {
-					if (!probe) return (days ?? series).between(from, to, options);
-					const range = copyFields(options ?? {}, ["by", "includeCancelled"]);
-					return probeRange(first, last, range, () =>
-						series.between(from, to, range),
-					);
-				};
-				for (const o of read()) {
+				for (const o of readBetween(days ?? series)) {
 					const day = byDue
 						? toDay(o.dueDate, "dueDate")
 						: toDay(o.date, "date");
@@ -193,5 +167,33 @@ export function queries<D>(
 		result.sort((a, b) => a.day - b.day);
 		if (result.length > limit) result.length = limit;
 		return result.map((r) => ({ ...r.build(), key: r.key }));
+
+		// A caller-supplied between (or a forwarded filter) needs actual dates.
+		// Widen skipped local days and discard any overlap when merging the rows.
+		function readBetween(plan: Pick<CompiledSeries<D, P>, "between">) {
+			const { max } = adapterRange(adapter);
+			if (lo > max) return [];
+			const first = skippedLocalDay(adapter, lo) ? lo - 1 : lo;
+			const last = skippedLocalDay(adapter, hi) ? hi + 1 : Math.min(hi, max);
+			if (limit === Infinity)
+				return plan.between(dateOf(first), dateOf(last), options);
+
+			// A single day can fall in a gap in a custom adapter. Cross it
+			// without swallowing errors from the payments or filter itself.
+			if (lo === hi)
+				return plan.between(
+					writeBoundary(dateOf, first, -1).date,
+					writeBoundary(dateOf, last, 1).date,
+					options,
+				);
+			// Only tentative multi-day searches may narrow the window and retry.
+			const write = probeWriter(dateOf);
+			const from = write(first);
+			const to = write(last);
+			const range = copyFields(options ?? {}, ["by", "includeCancelled"]);
+			return probeRange(first, last, range, () =>
+				plan.between(from, to, range),
+			);
+		}
 	}
 }
