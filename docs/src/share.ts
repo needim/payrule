@@ -1,8 +1,7 @@
-import { createEngine, isoDateAdapter, type Engine } from "../../src";
+import { createEngine, type Engine } from "../../src";
 import { dayDiff, utc } from "../../shared/dates";
-import { ruleDays, seriesDays } from "../../shared/series-days";
 import type { Patch } from "./model";
-import type { Op, Step } from "./story";
+import { opDays, replacementDays, storyDay, type Op, type Step } from "./story";
 import { scheduleFields } from "./schedule";
 
 export type LedgerView = "list" | "month" | "flow";
@@ -68,15 +67,13 @@ export const isSharedLink = (hash: string): boolean =>
 
 // The editor uses four-digit calendar dates. PayRule accepts several
 // spellings of those days, including a time or a signed six-digit year.
-const day = (date: string) =>
-	isoDateAdapter.fromParts(isoDateAdapter.toParts(date));
 const isDate = (v: unknown): v is string =>
-	typeof v === "string" && day(v).length === 10;
+	typeof v === "string" && storyDay(v).length === 10;
 // A schedule starting in 9999 can generate later payment keys. The editor's
 // own dates still use four-digit years. Replay checks the key against the plan.
 const isPaymentDate = (v: unknown): v is string => {
 	if (typeof v !== "string") return false;
-	const key = day(v);
+	const key = storyDay(v);
 	return (
 		key.length === 10 ||
 		(key.startsWith("+") && Number.isFinite(utc(key).getTime()))
@@ -251,27 +248,13 @@ export async function decodeShared(hash: string): Promise<Shared | null> {
 					value.flowKeys.every((key) => typeof key === "string"))) &&
 			(value.today === undefined || isDate(value.today));
 		if (!ok) return null;
-		if (value.today) value.today = day(value.today);
+		if (value.today) value.today = storyDay(value.today);
 		for (const step of value.steps) {
 			const { op } = step;
 			if (op.type === "create" && "id" in op) delete op.id;
-			if ("date" in op && op.date) op.date = day(op.date);
-			if ("start" in op) op.start = day(op.start);
-			if ("moveTo" in op && op.moveTo) op.moveTo = day(op.moveTo);
-			if (step.replacements) {
-				const replacements: Record<string, string> = {};
-				for (const [date, source] of Object.entries(step.replacements)) {
-					const key = day(date);
-					// Never silently replace a debt with another at the same date.
-					if (Object.hasOwn(replacements, key)) return null;
-					replacements[key] = day(source);
-				}
-				step.replacements = replacements;
-			}
-			if (op.type === "create" && op.entry)
-				op.entry.series = seriesDays(op.entry.series);
-			if ((op.type === "setSchedule" || op.type === "scheduleFrom") && op.rule)
-				op.rule = ruleDays(op.rule);
+			step.op = opDays(op);
+			if (step.replacements)
+				step.replacements = replacementDays(step.replacements);
 		}
 		if (value.limit !== undefined)
 			value.limit = Math.min(value.limit, MAX_LINK_ROWS);

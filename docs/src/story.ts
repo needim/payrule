@@ -1,5 +1,5 @@
 import { dayDiff, utc } from "../../shared/dates";
-import { compareDates } from "../../shared/series-days";
+import { compareDates, ruleDays, seriesDays } from "../../shared/series-days";
 import {
 	isoDateAdapter,
 	type Engine,
@@ -116,6 +116,33 @@ export interface Step {
 	detail?: string;
 	/** Active postponed payments targeted by this edit, by replacement date. */
 	replacements?: Record<string, string>;
+}
+
+// Use the engine's calendar days both before and after sharing a story.
+export const storyDay = (raw: string) =>
+	isoDateAdapter.fromParts(isoDateAdapter.toParts(raw));
+
+export function opDays(source: Op): Op {
+	const op = { ...source };
+	if ("date" in op && op.date) op.date = storyDay(op.date);
+	if ("start" in op) op.start = storyDay(op.start);
+	if ("moveTo" in op && op.moveTo) op.moveTo = storyDay(op.moveTo);
+	if (op.type === "create" && op.entry)
+		op.entry = { ...op.entry, series: seriesDays(op.entry.series) };
+	if ((op.type === "setSchedule" || op.type === "scheduleFrom") && op.rule)
+		op.rule = ruleDays(op.rule);
+	return op;
+}
+
+export function replacementDays(sources: Record<string, string>) {
+	const replacements: Record<string, string> = {};
+	for (const [date, source] of Object.entries(sources)) {
+		const key = storyDay(date);
+		if (Object.hasOwn(replacements, key))
+			throw new Error(`More than one replacement was recorded on ${key}.`);
+		replacements[key] = storyDay(source);
+	}
+	return replacements;
 }
 
 /** Capture which debt each date represents before replay can reuse a date. */
@@ -378,12 +405,7 @@ function applyStep(
 ): Replayed {
 	if (state.removed && op.type !== "create" && op.type !== "restoreEntry")
 		throw new Error("the entry is deleted");
-	// Use the engine's original date as the key even before a story is shared.
-	if ("date" in op && op.date && op.date.length !== 10)
-		op = {
-			...op,
-			date: isoDateAdapter.fromParts(isoDateAdapter.toParts(op.date)),
-		};
+	op = opDays(op);
 	const target = targetOf(op);
 	// An authored phase may restart a paused series on an arbitrary date.
 	// A form opened from a payment must still find that payment.
@@ -589,13 +611,14 @@ export function replay(steps: Step[], engine: Engine<string>): Replayed[] {
 		try {
 			const date = targetOf(step.op);
 			if (step.replacements && date) {
+				const saved = replacementDays(step.replacements);
 				const current = replacementSources(
 					state,
 					date,
 					step.op.type === "paidUpTo",
 				);
-				for (const key of Object.keys({ ...step.replacements, ...current }))
-					if (step.replacements[key] !== current[key])
+				for (const key of Object.keys({ ...saved, ...current }))
+					if (saved[key] !== current[key])
 						throw new Error(
 							`The payment on ${formatDay(key)} no longer represents the same installment.`,
 						);

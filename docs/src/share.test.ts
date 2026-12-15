@@ -156,11 +156,11 @@ it("uses the same calendar day in a shared schedule, its editor and later end ed
 		data: initialState.data,
 		series: {
 			start: "2026-01-01",
-			rule: { freq: "monthly", until: "2026-03-01T00:00+03:00" },
+			rule: { freq: "monthly" as const, until: "2026-03-01T00:00+03:00" },
 			changes: [{ from: "2026-02-01", start: "+002026-02-01" }],
 		},
 	};
-	const steps = [
+	const steps: Step[] = [
 		{ op: { type: "create", entry }, text: "Monthly" },
 		{
 			op: {
@@ -175,24 +175,26 @@ it("uses the same calendar day in a shared schedule, its editor and later end ed
 	const shared = await decodeShared(plain({ ...sample, steps, selected: 1 }));
 	expect.assert(shared);
 	const engine = createEngine();
-	const [created, edited] = replay(shared.steps, engine);
-	expect(
-		scheduleAt(created.state.series, engine, "2026-02-01").rule,
-	).toMatchObject({
-		byMonthDay: [1],
-		until: "2026-03-01",
-	});
-	expect(edited.skipped).toBeUndefined();
-	expect([...engine.compile(edited.state.series).originals()]).toEqual([
-		"2026-01-01",
-		"2026-02-01",
-		"2026-03-01",
-		"2026-04-01",
-	]);
+	for (const story of [steps, shared.steps]) {
+		const [created, edited] = replay(story, engine);
+		expect(
+			scheduleAt(created.state.series, engine, "2026-02-01").rule,
+		).toMatchObject({
+			byMonthDay: [1],
+			until: "2026-03-01",
+		});
+		expect(edited.skipped).toBeUndefined();
+		expect([...engine.compile(edited.state.series).originals()]).toEqual([
+			"2026-01-01",
+			"2026-02-01",
+			"2026-03-01",
+			"2026-04-01",
+		]);
+	}
 });
 
 it("keeps the original debt when shared steps use equivalent ISO date spellings", async () => {
-	const steps = [
+	const steps: Step[] = [
 		{
 			op: {
 				type: "create",
@@ -220,11 +222,13 @@ it("keeps the original debt when shared steps use equivalent ISO date spellings"
 	expect(link.today).toBe("2026-03-01");
 	expect(link.steps[2].replacements).toEqual({ "2026-03-01": "2026-01-01" });
 	const engine = createEngine();
-	const result = replay(link.steps, engine);
-	expect(result.filter((step) => step.skipped)).toEqual([]);
-	const plan = engine.compile(result[2].state.series);
-	expect(plan.occurrence("2026-01-01")?.cancelled).toBe(true);
-	expect(plan.occurrence("2026-03-01")?.patch?.paid).toBe(true);
+	for (const story of [steps, link.steps]) {
+		const result = replay(story, engine);
+		expect(result.filter((step) => step.skipped)).toEqual([]);
+		const plan = engine.compile(result[2].state.series);
+		expect(plan.occurrence("2026-01-01")?.cancelled).toBe(true);
+		expect(plan.occurrence("2026-03-01")?.patch?.paid).toBe(true);
+	}
 	expect(await decodeShared(await encodeShared(link))).toEqual(link);
 });
 
