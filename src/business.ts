@@ -236,7 +236,10 @@ export function createBusinessCalendar(
 		return placed;
 	});
 	const isHoliday = (day: EpochDay) =>
-		fixed(day) || (hasNext && substitutes(fromEpochDay(day).year).has(day));
+		fixed(day) ||
+		(hasNext &&
+			!isWeekend(day) &&
+			substitutes(fromEpochDay(day).year).has(day));
 	// Unknown dated holidays may displace every outstanding weekend holiday into coverage.
 	// Each currently free covered weekday absorbs one such request, including any cascade.
 	let certainFrom: EpochDay | undefined;
@@ -246,6 +249,9 @@ export function createBusinessCalendar(
 			let d = yearly.covers.from;
 			let pending = requests(d - MAX_SUBSTITUTE, d - 1).length;
 			while (pending && d <= yearly.covers.to) {
+				// An outstanding substitute can still land on this day. Later
+				// holidays cannot change that, even if the queue drains tomorrow.
+				if (d >= day) return true;
 				if (!isWeekend(d) && !isHoliday(d)) pending--;
 				d++;
 			}

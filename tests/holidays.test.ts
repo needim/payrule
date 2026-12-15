@@ -283,6 +283,37 @@ describe("holiday rules", () => {
 		]);
 	});
 
+	it("checks actual weekend holidays without resolving earlier substitutes", () => {
+		const asked: number[] = [];
+		let history = false;
+		const calendar = createEngine({
+			calendars: {
+				default: {
+					holidayRules: [
+						{ month: 12, day: 28, observed: "next", fromYear: 2025 },
+					],
+					holidays(year) {
+						asked.push(year);
+						if (year === 2024) {
+							if (!history) throw new Error("Missing December");
+							return ["2025-12-29", "2025-12-30", "2025-12-31"];
+						}
+						return year === 2026 ? ["2026-01-04"] : [];
+					},
+				},
+			},
+		}).calendar();
+		// A substitute for Sunday, December 28 cannot land on either weekend day.
+		expect(calendar.isHoliday("2026-01-03")).toBe(false);
+		expect(calendar.isHoliday("2026-01-04")).toBe(true);
+		expect(asked).toEqual([2025, 2026, 2027]);
+		// Thursday, January 1 can receive it if December 29–31 were closed.
+		expect(() => calendar.isHoliday("2026-01-01")).toThrow("Missing December");
+		history = true;
+		expect(calendar.isHoliday("2026-01-01")).toBe(true);
+		expect(calendar.isHoliday("2026-01-03")).toBe(false);
+	});
+
 	it("take a year's holidays from a function, with dates and rules too", () => {
 		const asked: number[] = [];
 		const spec: CalendarSpec<string> = {
@@ -464,6 +495,40 @@ describe("covers and provisional", () => {
 		expect(plan.provisional("2026-02-02")).toBe(true);
 		expect(plan.provisional(day)).toBe(false);
 		expect(plan.provisional("2026-02-04")).toBe(true);
+	});
+
+	it("checks outstanding substitutes only through the day whose coverage matters", () => {
+		const years: number[] = [];
+		let published = false;
+		const plan = covered({
+			holidayRules: [
+				{ month: 12, day: 27, observed: "next", fromYear: 2025 },
+				{ month: 12, day: 28, observed: "next", fromYear: 2025 },
+			],
+			covers: { from: "2025-12-31", to: "2026-12-31" },
+			holidays(year) {
+				years.push(year);
+				if (year === 2027 && !published) throw new Error("Not published");
+				return year === 2027 ? ["2026-01-01"] : [];
+			},
+		}).compile({
+			start: "2025-12-31",
+			rule: { freq: "daily" },
+			payment: { roll: "following" },
+		});
+		// Both weekend holidays could be pushed into coverage. Even with
+		// December 31 open, January's holidays cannot change its status.
+		expect(plan.occurrence("2025-12-31")?.dueDate).toBe("2025-12-31");
+		expect(plan.provisional("2025-12-31")).toBe(true);
+		expect(years).toEqual([2024, 2025, 2026]);
+		expect(() => plan.provisional("2026-01-05")).toThrow("Not published");
+		expect(plan.provisional("2025-12-31")).toBe(true);
+		published = true;
+		// December 31 and January 2 absorb the two possible substitutes.
+		expect(plan.provisional("2026-01-05")).toBe(false);
+		expect(plan.provisional("2026-01-02")).toBe(true);
+		expect(plan.provisional("2025-12-31")).toBe(true);
+		expect(years).toEqual([2024, 2025, 2026, 2027, 2027]);
 	});
 
 	it("mark a business-day rule's dates past what the holidays cover", () => {
