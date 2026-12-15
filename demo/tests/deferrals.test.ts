@@ -551,6 +551,19 @@ describe("moves outside the available holiday years", () => {
 			amount: 1000,
 			ownAmount: false,
 		});
+		// The same amount is a personal edit when a newer ledger explicitly
+		// says that resetting the replacement should restore the dated rate.
+		const personal = only(
+			load({
+				...entry,
+				series: engine.editOccurrence(entry.series, apr, {
+					patch: { deferredAmount: null },
+				}),
+			}),
+		);
+		expect(rowOf(limited, personal, apr, today)?.ownAmount).toBe(true);
+		const restored = resetOccurrence(limited, personal, apr);
+		expect(rowOf(limited, restored, apr, today)?.amount).toBe(1250);
 		const discounted = changeAmount(limited, entry, apr, 750, "one");
 		const reset = only(load(resetOccurrence(limited, discounted, apr)));
 		expect(active(reset)).toEqual([

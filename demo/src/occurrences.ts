@@ -15,11 +15,7 @@ import {
 	withCount,
 	protectPast,
 } from "./model.ts";
-import {
-	deferredPriceToStore,
-	protectedPrice,
-	scheduledRate,
-} from "./prices.ts";
+import { installmentPrice, scheduledRate } from "./prices.ts";
 import { asTotal, type Row, rowOf, type Total } from "./ledger.ts";
 
 export function moveOccurrence(
@@ -171,7 +167,7 @@ export function canResetOccurrence(
 		row.dueDate ||
 		row.patch?.paid ||
 		row.patch?.carriedWithOverride ||
-		row.patch?.amount !== protectedPrice(engine, entry, date)
+		row.patch?.amount !== installmentPrice(engine, entry, date).agreed
 	);
 }
 
@@ -194,10 +190,7 @@ function reinstate(
 				return e;
 			// Reversing or shortening an old chain changes which payment
 			// supplies its price. Capture it before redirecting the links.
-			const deferredAmount =
-				e.patch?.amount !== undefined && e.patch.paidAmount === undefined
-					? deferredPriceToStore(engine, entry, e.date)
-					: undefined;
+			const deferredAmount = installmentPrice(engine, entry, e.date).legacy;
 			if (e.date === date && deferredAmount === undefined) return e;
 			return {
 				...e,
@@ -210,7 +203,9 @@ function reinstate(
 		});
 		series = { ...series, exceptions };
 	}
-	const amount = reset ? protectedPrice(engine, entry, date) : undefined;
+	const amount = reset
+		? installmentPrice(engine, entry, date).agreed
+		: undefined;
 	// Imported identifiers and other patch data aren't payment edits.
 	const unset: (keyof Patch)[] = ["deferredTo"];
 	if (reset) {

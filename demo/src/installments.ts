@@ -4,7 +4,7 @@ import {
 	mergeException,
 	PayruleError,
 } from "payrule";
-import { orderedChanges } from "../../shared/ordered-changes.ts";
+import { termsAt } from "../../shared/timeline.ts";
 import { compareDates, monthOf } from "./dates.ts";
 import {
 	hasPersonalAmount,
@@ -13,12 +13,11 @@ import {
 	type Patch,
 	compiledOf,
 	exceptionsOf,
-	scheduleOf,
 	withSeries,
 } from "./model.ts";
 import {
 	CARRIED_FIELDS,
-	deferredPriceToStore,
+	installmentPrice,
 	withoutCarriedPrice,
 } from "./prices.ts";
 import { detachEnded } from "./occurrences.ts";
@@ -45,23 +44,6 @@ type Change =
 			newPrice?: number;
 	  };
 
-// Moving a payment earlier can place the new rule before the selected original.
-function boundary(change: Change, from: string): string {
-	if (change.kind === "calendar") return from;
-	let at = from;
-	for (const row of change.series.changes ?? []) {
-		if (compareDates(row.from, from) > 0) break;
-		if (row.rule !== undefined) at = row.from;
-	}
-	return at;
-}
-
-function nextSchedule(series: EntrySeries, from: string) {
-	return orderedChanges(series).find(
-		(row) => row.rule !== undefined && compareDates(row.from, from) > 0,
-	)?.from;
-}
-
 // Only a subscription stopped on a fixed date may gain or lose payments.
 // Outstanding deferrals have to keep both ends of their chain.
 function pairInstallments(
@@ -85,11 +67,13 @@ function pairInstallments(
 		if (cancelled && patch?.deferredTo && before.isOriginal(date))
 			replacements.add(patch.deferredTo);
 	const deferred = replacements.size > 0;
+	const previous =
+		mode.kind === "schedule" ? termsAt(entry.series, from) : undefined;
 	const flexible =
-		mode.kind === "schedule" &&
+		previous !== undefined &&
 		!deferred &&
 		entry.plan.count === null &&
-		(entry.series.until != null || scheduleOf(entry, from).rule?.until != null);
+		(entry.series.until != null || previous.rule?.until != null);
 	if (!flexible && size !== after.size())
 		throw new PayruleError("The number of installments would change");
 	// Every installment of a loan has an agreed price. For subscriptions and
@@ -128,9 +112,11 @@ function pairInstallments(
 	const pairs = new Map<string, string>();
 	// Only the edited phase can gain or lose payments. Start pairing again
 	// at the next schedule, even if the new cadence pushed its boundary.
-	let oldBoundary = flexible ? nextSchedule(entry.series, from) : undefined;
-	const newBoundary = oldBoundary && nextSchedule(series, from);
-	let next = after.originals(boundary(mode, from));
+	const current = mode.kind === "schedule" ? termsAt(series, from) : undefined;
+	let oldBoundary = flexible ? previous.nextPhase : undefined;
+	const newBoundary = current?.nextPhase;
+	// Moving a payment earlier can place the new phase before the selection.
+	let next = after.originals(current?.phase?.from ?? from);
 	let replacement = next.next();
 	for (const old of before.originals(from)) {
 		if (oldBoundary && newBoundary) {
@@ -214,11 +200,9 @@ function moveHistory(
 		// A shortened chain can link an intermediate installment directly
 		// to the final payment. Resolve its price before moving either date.
 		const legacy =
-			e.patch?.amount !== undefined &&
-			e.patch.paidAmount === undefined &&
-			(replacements.has(e.date) ||
-				(e.cancelled && e.patch.deferredTo && before.isOriginal(e.date)))
-				? deferredPriceToStore(beforeEngine, entry, e.date)
+			replacements.has(e.date) ||
+			(e.cancelled && e.patch?.deferredTo && before.isOriginal(e.date))
+				? installmentPrice(beforeEngine, entry, e.date).legacy
 				: undefined;
 		// A calendar change or an outstanding deferral carries the rate
 		// beneath a subscription receipt. Keep both when crossing a raise.

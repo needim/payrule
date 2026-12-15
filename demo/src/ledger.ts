@@ -11,16 +11,14 @@ import {
 } from "./dates.ts";
 import {
 	FIRST_ISO_DAY,
-	hasPersonalAmount,
 	type Entry,
 	type EntryOccurrence,
 	compiledOf,
 	compiledThrough,
-	exceptionOf,
 	exceptionsOf,
 	occurrenceAt,
 } from "./model.ts";
-import { protectedPrice } from "./prices.ts";
+import { installmentPrice } from "./prices.ts";
 
 export type Status = "paid" | "overdue" | "today" | "upcoming" | "cancelled";
 
@@ -41,7 +39,6 @@ function toRow(
 	today: string,
 ): Row {
 	const paid = occurrence.patch?.paid === true;
-	const patch = exceptionOf(entry, occurrence.originalDate)?.patch;
 	const due = compareDates(occurrence.dueDate, today);
 	const status: Status = occurrence.cancelled
 		? "cancelled"
@@ -58,13 +55,8 @@ function toRow(
 		occurrence,
 		amount: occurrence.patch?.amount ?? entry.amount,
 		status,
-		// Older replacements only stored the price and a link from the
-		// original. Show the same distinction that Undo edits uses.
-		ownAmount:
-			hasPersonalAmount(patch) &&
-			(patch?.carriedWithOverride === true ||
-				patch?.amount !==
-					protectedPrice(engine, entry, occurrence.originalDate)),
+		ownAmount: installmentPrice(engine, entry, occurrence.originalDate)
+			.personal,
 	};
 }
 

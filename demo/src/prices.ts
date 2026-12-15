@@ -156,7 +156,7 @@ function pricesForRaise(
 			const scheduled = rates.occurrence(date);
 			if (!scheduled) continue;
 			const price =
-				protectedPrice(engine, entry, date) ??
+				installmentPrice(engine, entry, date).agreed ??
 				scheduled.patch?.amount ??
 				entry.amount;
 			records.set(date, {
@@ -282,21 +282,58 @@ function reachesFollowing(
 	return false;
 }
 
-// Older replacements only have a link. Before changing that link or price,
-// distinguish an agreed amount from a personal edit that resets to the rate.
-export function deferredPriceToStore(
+// Only a missing marker can be legacy data. Null explicitly follows the
+// schedule. Look up the source just once, before its link or price changes.
+function legacyPrice(
+	engine: Engine<string>,
+	entry: Entry,
+	date: string,
+	patch: Patch | null | undefined,
+): number | null | undefined {
+	if (patch?.deferredAmount !== undefined || patch?.carriedAmount !== undefined)
+		return undefined;
+	const source = deferredSource(engine, entry, date);
+	if (!source) return undefined;
+	if (
+		patch?.amount === undefined ||
+		patch.paidAmount !== undefined ||
+		patch.carriedWhilePaid
+	)
+		return null;
+	const amount =
+		exceptionOf(entry, source)?.patch?.amount ?? scheduledRate(entry, source);
+	if (
+		patch.amount !== amount ||
+		entry.series.changes?.some(
+			(c) => c.from === date && c.patch?.amount !== undefined,
+		)
+	)
+		return null;
+	const scheduled = compiledThrough(engine, entry.series, date).isOriginal(date)
+		? scheduledRate(entry, date)
+		: entry.amount;
+	return amount === scheduled ? null : amount;
+}
+
+// Reading an ordinary installment or a receipt never needs a deferral lookup.
+// Only a personal price can be undone. The agreement survives a reset.
+export function installmentPrice(
 	engine: Engine<string>,
 	entry: Entry,
 	date: string,
 ) {
 	const patch = exceptionOf(entry, date)?.patch;
-	if (
-		patch?.deferredAmount !== undefined ||
-		patch?.carriedAmount !== undefined ||
-		deferredSource(engine, entry, date) === undefined
-	)
-		return undefined;
-	return protectedPrice(engine, entry, date) ?? null;
+	const legacy =
+		patch?.amount !== undefined && patch.paidAmount === undefined
+			? legacyPrice(engine, entry, date, patch)
+			: undefined;
+	const agreed = patch?.carriedWhilePaid
+		? undefined
+		: (patch?.carriedAmount ?? patch?.deferredAmount ?? legacy ?? undefined);
+	const personal =
+		hasPersonalAmount(patch) &&
+		(patch?.carriedWithOverride === true || patch?.amount !== agreed);
+	return { agreed, personal, legacy };
 }
 
 export function changeAmount(
@@ -313,7 +350,7 @@ export function changeAmount(
 	const patch = exceptionOf(entry, date)?.patch;
 	if (scope === "one") {
 		if (unchanged) return entry;
-		const deferredAmount = deferredPriceToStore(engine, entry, date);
+		const deferredAmount = legacyPrice(engine, entry, date, patch);
 		return withSeries(
 			entry,
 			engine.editOccurrence(entry.series, date, {
@@ -345,34 +382,4 @@ export function changeAmount(
 		return entry;
 	protectPast(engine, entry, series, date, today);
 	return withSeries(entry, keepPaidPrices(engine, entry, series, date, amount));
-}
-
-export function protectedPrice(
-	engine: Engine<string>,
-	entry: Entry,
-	date: string,
-) {
-	const patch = exceptionOf(entry, date)?.patch;
-	if (patch?.carriedWhilePaid) return undefined;
-	if (patch?.carriedAmount !== undefined) return patch.carriedAmount;
-	if (patch?.deferredAmount !== undefined)
-		return patch.deferredAmount ?? undefined;
-	if (patch?.amount === undefined || patch.paidAmount !== undefined)
-		return undefined;
-	// Older entries store only the link and the amount on the replacement.
-	const source = deferredSource(engine, entry, date);
-	if (!source) return undefined;
-	const amount =
-		exceptionOf(entry, source)?.patch?.amount ?? scheduledRate(entry, source);
-	if (
-		patch.amount !== amount ||
-		entry.series.changes?.some(
-			(c) => c.from === date && c.patch?.amount !== undefined,
-		)
-	)
-		return undefined;
-	const scheduled = compiledThrough(engine, entry.series, date).isOriginal(date)
-		? scheduledRate(entry, date)
-		: entry.amount;
-	return amount === scheduled ? undefined : amount;
 }
