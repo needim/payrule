@@ -535,6 +535,75 @@ describe("the week start in the schedule form", () => {
 });
 
 describe("the cash flow's next payments", () => {
+	it.each([10, 12])(
+		"stops at the end of twelve installments with %i paid ahead",
+		(paid) => {
+			const start = "2026-12-01";
+			const exceptions = Array.from({ length: paid }, (_, i) => ({
+				date: "2026-12-" + String(i + 1).padStart(2, "0"),
+				patch: { paid: true },
+			}));
+			const series = {
+				start,
+				rule: { freq: "daily", count: 12 },
+				exceptions,
+			} as const;
+			const original = structuredClone(series);
+			let queries = 0;
+			const engine = {
+				...without,
+				between: ((...args) => {
+					queries++;
+					return without.between(...args);
+				}) as typeof without.between,
+			};
+			const next = nextUnpaid(
+				engine,
+				[{ key: "bill", series }],
+				start,
+				(o) => !o.patch?.paid,
+			);
+			expect(next.map((o) => o.originalDate)).toEqual(
+				paid === 12 ? [] : ["2026-12-11", "2026-12-12"],
+			);
+			expect(queries).toBe(0);
+			expect(series).toEqual(original);
+		},
+	);
+
+	it("does not roll a paid move outside holiday coverage or hide a later unpaid override", () => {
+		const start = "2026-12-07";
+		const engine = createEngine({
+			calendars: {
+				default: {
+					holidays(year) {
+						if (year > 2027) throw new Error("Unexpected year " + year);
+						return [];
+					},
+				},
+			},
+		});
+		const series = {
+			start,
+			rule: { freq: "daily", count: 3 },
+			payment: { roll: "following" },
+			exceptions: [
+				{ date: start, moveTo: "2028-01-03" },
+				{ date: start, patch: { paid: true } },
+				{ date: "2026-12-08", patch: { paid: true } },
+				{ date: "2026-12-08T10:00Z", patch: { paid: false } },
+				{ date: "2026-12-09", cancelled: true },
+			],
+		} as const;
+		const next = nextUnpaid(
+			engine,
+			[{ key: "bill", series }],
+			start,
+			(o) => !o.patch?.paid,
+		);
+		expect(next.map((o) => o.originalDate)).toEqual(["2026-12-08"]);
+	});
+
 	it("stops when a short installment plan runs out after a receipt", () => {
 		let reads = 0;
 		const engine = {

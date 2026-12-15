@@ -1,6 +1,7 @@
 import { orderedChanges } from "../../shared/ordered-changes";
 import { compareDates } from "../../shared/series-days";
 import { type StoredChange } from "./timeline";
+import { epochDay } from "./date-labels";
 import type {
 	CalendarSpec,
 	CompiledSeries,
@@ -206,6 +207,27 @@ const currency = new Intl.NumberFormat("tr-TR", {
 
 export const formatMoney = (amount: number) => currency.format(amount);
 
+// Receipts belong to original dates. Hide them only in the search, before
+// a move or roll on an already paid bill can require more holiday years.
+// Several records can update the same date, including a later unpaid flag.
+function withoutReceipts<K>(
+	item: KeyedSeries<K, string, Patch>,
+): KeyedSeries<K, string, Patch> {
+	const { key, series } = item;
+	if ("between" in series || !series.exceptions?.length) return item;
+	const paid = new Map<number, string>();
+	for (const { date, patch } of series.exceptions) {
+		if (patch?.paid === true) paid.set(epochDay(date), date);
+		else if (patch?.paid === false) paid.delete(epochDay(date));
+	}
+	if (!paid.size) return item;
+	const exceptions = series.exceptions.filter(
+		(e) => !paid.has(epochDay(e.date)),
+	);
+	for (const date of paid.values()) exceptions.push({ date, cancelled: true });
+	return { key, series: { ...series, exceptions } };
+}
+
 /** The next `count` unpaid payments across keyed series, by due date. */
 export function nextUnpaid<K>(
 	engine: Engine<string>,
@@ -215,11 +237,12 @@ export function nextUnpaid<K>(
 	count = 4,
 ): (Occurrence<string, Patch> & { key: K })[] {
 	const options = { by: "dueDate" } as const;
-	// Refill just the slots taken by receipts. Keeping the original series
-	// lets upcoming stop at its end even if fewer than count remain.
+	const plans = items.map(withoutReceipts);
+	// A compiled plan or a paid flag inherited from the entry can still
+	// occupy a slot. Refill only those slots, respecting the plan's end.
 	let ask = count;
 	do {
-		const ahead = engine.upcoming(items, today, ask, options);
+		const ahead = engine.upcoming(plans, today, ask, options);
 		const found = ahead.filter(isUnpaid);
 		if (found.length === count || ahead.length < ask) return found;
 		ask += count - found.length;
@@ -227,7 +250,7 @@ export function nextUnpaid<K>(
 
 	// More than a full page was prepaid. Filter inside the search instead
 	// of repeatedly reading a growing prefix or guessing how far to look.
-	const unpaid = items.map<KeyedSeries<K, string, Patch>>(
+	const unpaid = plans.map<KeyedSeries<K, string, Patch>>(
 		({ key, series }) => ({
 			key,
 			series: {
