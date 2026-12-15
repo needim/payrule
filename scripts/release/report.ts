@@ -125,8 +125,8 @@ export async function releaseReport(
 	current: Build,
 	former: Build | null,
 ): Promise<ReleaseFacts> {
-	const after = readApi(current.types);
 	const before = former && readApi(former.types);
+	const after = readApi(current.types, before?.declarations);
 	const api = apiChanges(after.declarations, before?.declarations);
 	const identifiers = new Set([
 		history.package,

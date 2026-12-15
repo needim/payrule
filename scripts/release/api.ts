@@ -31,7 +31,10 @@ function normalize(declaration: ts.Declaration) {
 
 // Literal options are valid on their own in release notes. They cannot
 // establish that a method of the same name exists.
-export function readApi(file: string): {
+export function readApi(
+	file: string,
+	previous?: ReadonlyMap<string, string>,
+): {
 	declarations: Map<string, string>;
 	allowedIdentifiers: string[];
 	allowedLiterals: string[];
@@ -76,7 +79,17 @@ export function readApi(file: string): {
 			else collectMembers(name, value, [...path, type]);
 		}
 	}
-	function collect(node: ts.Node) {
+	const targetOf = (symbol: ts.Symbol) =>
+		symbol.flags & ts.SymbolFlags.Alias
+			? checker.getAliasedSymbol(symbol)
+			: symbol;
+	const symbols = checker.getExportsOfModule(moduleSymbol);
+	// A newly exported helper previously appeared inside its owners' signatures.
+	// Still compare it there so an unchanged promotion is purely additive.
+	const separate = new Set(
+		symbols.filter((s) => !previous || previous.has(s.getName())).map(targetOf),
+	);
+	function collect(node: ts.Node, dependencies: Set<ts.Symbol>) {
 		if (
 			(ts.isMethodSignature(node) ||
 				ts.isPropertySignature(node) ||
@@ -89,13 +102,33 @@ export function readApi(file: string): {
 			literals.add(node.literal.text);
 		if (ts.isTypeReferenceNode(node) && ts.isIdentifier(node.typeName))
 			names.add(node.typeName.text);
-		ts.forEachChild(node, collect);
+		// The bundled declaration can reference helpers that aren't themselves
+		// exported. A change to such a helper changes the public signature too.
+		const reference = ts.isTypeReferenceNode(node)
+			? node.typeName
+			: ts.isExpressionWithTypeArguments(node)
+				? node.expression
+				: ts.isTypeQueryNode(node)
+					? node.exprName
+					: undefined;
+		const helper = reference && checker.getSymbolAtLocation(reference);
+		if (
+			helper &&
+			!separate.has(helper) &&
+			helper.declarations?.some(
+				(d) =>
+					d.parent === source ||
+					(ts.isVariableDeclaration(d) && d.parent.parent.parent === source),
+			)
+		)
+			dependencies.add(helper);
+		ts.forEachChild(node, (child) => collect(child, dependencies));
 	}
-	for (const symbol of checker.getExportsOfModule(moduleSymbol)) {
-		const target =
-			symbol.flags & ts.SymbolFlags.Alias
-				? checker.getAliasedSymbol(symbol)
-				: symbol;
+	for (const symbol of symbols) {
+		const target = targetOf(symbol);
+		const typeOnly =
+			(target.flags & ts.SymbolFlags.Value) !== 0 &&
+			symbol.declarations?.some(ts.isTypeOnlyExportDeclaration);
 		names.add(symbol.getName());
 		const type =
 			target.flags & ts.SymbolFlags.Type
@@ -103,12 +136,25 @@ export function readApi(file: string): {
 				: checker.getTypeOfSymbol(target);
 		// Package-qualified references such as payrule.createEngine().
 		members.add(symbol.getName());
-		if (target.flags & ts.SymbolFlags.Value && type.getCallSignatures().length)
+		if (
+			!typeOnly &&
+			target.flags & ts.SymbolFlags.Value &&
+			type.getCallSignatures().length
+		)
 			members.add(`${symbol.getName()}()`);
 		collectMembers(symbol.getName(), type, []);
-		for (const d of target.declarations ?? []) collect(d);
-		const text = (target.declarations ?? []).map(normalize).join("\n");
-		declarations.set(symbol.getName(), text);
+		const parts: string[] = [];
+		// Iterating the set also visits newly discovered helpers once, even
+		// when their definitions refer to one another.
+		const dependencies = new Set([target]);
+		for (const dependency of dependencies)
+			for (const d of dependency.declarations ?? []) {
+				collect(d, dependencies);
+				const text = normalize(d);
+				parts.push(dependency === target ? text : text.replace(/^export /, ""));
+			}
+		if (typeOnly) parts.push(`export type { ${symbol.getName()} };`);
+		declarations.set(symbol.getName(), parts.join("\n"));
 	}
 	return {
 		declarations,

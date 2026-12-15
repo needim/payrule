@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, expect, it } from "vite-plus/test";
 import { readApi } from "../scripts/release/api";
+import { releaseReport } from "../scripts/release/report";
 import { previousRelease } from "../scripts/release/versions";
 const dir = mkdtempSync(join(tmpdir(), "payrule-version-test-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -32,6 +33,69 @@ writeFileSync(
 `,
 );
 const { allowedIdentifiers, allowedLiterals, allowedMembers } = readApi(types);
+
+const stableHistory = {
+	package: "payrule",
+	previous: { tag: "v1.0.0", version: "1.0.0" },
+	commits: [],
+	files: [],
+};
+const code = join(import.meta.dirname, "../src/index.ts");
+
+it("requires a breaking bump for a lost runtime export or a changed private type in the public API", async () => {
+	const build = (name: string, amount: string, typeOnly: boolean) => {
+		const types = join(dir, name + ".d.ts");
+		writeFileSync(
+			types,
+			`
+			type Fee = ${amount};
+			interface Details { amount: Fee; next?: Details }
+			interface Rule { details: Details }
+			declare function createEngine(): Rule;
+			declare function lookup(): number;
+			export type { Rule };
+			export ${typeOnly ? "type" : ""} { createEngine };
+			export { ${typeOnly ? "type" : ""} lookup };
+			export declare function stable<T>(input: T): T;
+		`,
+		);
+		return { types, code };
+	};
+	const current = build("after", "string", true);
+	const former = build("before", "number", false);
+	const facts = await releaseReport(stableHistory, current, former);
+	expect(facts.minimumBump).toBe("major");
+	expect(facts.api.changed.map((d) => d.name).sort()).toEqual([
+		"Rule",
+		"createEngine",
+		"lookup",
+	]);
+	const rule = facts.api.changed.find((d) => d.name === "Rule");
+	expect(rule?.before).toContain("type Fee = number");
+	expect(rule?.after).toContain("type Fee = string");
+	const after = readApi(current.types);
+	for (const call of ["createEngine()", "lookup()"]) {
+		expect(after.allowedMembers).not.toContain(call);
+		expect(facts.allowedMembers).toContain(call);
+	}
+});
+
+it("treats publishing an unchanged helper type as an addition alone", async () => {
+	const before = join(dir, "private.d.ts");
+	const after = join(dir, "public.d.ts");
+	const declaration =
+		"type Fee = number; interface Rule { amount: Fee } export type { Rule };";
+	writeFileSync(before, declaration);
+	writeFileSync(after, "export " + declaration);
+	const facts = await releaseReport(
+		stableHistory,
+		{ types: after, code },
+		{ types: before, code },
+	);
+	expect(facts.api.changed).toEqual([]);
+	expect(facts.api.added.map((item) => item.name)).toEqual(["Fee"]);
+	expect(facts.minimumBump).toBe("minor");
+});
 
 it("compares declaration syntax without losing literal content or variable kinds", () => {
 	const declarations = (source: string) => {
