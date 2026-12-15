@@ -78,6 +78,7 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 	const inspect = <P>(series: Series<D, P>) =>
 		inspectSeries(series, adapter, calendars, () => compile(series));
 	const keyed = queries(select, toDay, dateOf, adapter);
+	const diff = compareSeries(select, toDay);
 	return {
 		adapter,
 		calendar,
@@ -88,7 +89,7 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 		upcoming: (...args) => runQuery(() => keyed.upcoming(...args)),
 		remindersBetween: (...args) =>
 			runQuery(() => keyed.remindersBetween(...args)),
-		diff: compareSeries(select, toDay),
+		diff: (...args) => runQuery(() => diff(...args)),
 		...planEdits({
 			compile,
 			probe: (series) => compileTimeline(series, calendars, (day) => day),

@@ -209,12 +209,37 @@ export function compareSeries<D>(
 		let shift = 0;
 		const moved = firstCome.day - firstGone.day;
 		const distance = Math.abs(moved);
-		if (
-			distance <= PAIR_DAYS ||
-			(distance <= MAX_SHIFT &&
-				(longerPeriod(old, firstGone, distance) ||
-					longerPeriod(now, firstCome, distance)))
-		)
+		// Either schedule can establish the gap. Check both with known
+		// years before asking a provider about a later installment.
+		const hasGap = () => {
+			const pending: (() => boolean)[] = [];
+			for (const [side, row] of [
+				[old, firstGone],
+				[now, firstCome],
+			] as const) {
+				const check = () => longerPeriod(side, row, distance);
+				try {
+					if (side[DAYS].withCachedYears(check)) return true;
+				} catch {
+					// An uncached year or unresolved substitute proves nothing.
+					// The normal read below propagates any required failure.
+					pending.push(check);
+				}
+			}
+			// A provider failure on one side is immaterial if the other
+			// calendar proves the gap. Otherwise preserve the first error.
+			const errors: unknown[] = [];
+			for (const check of pending) {
+				try {
+					if (check()) return true;
+				} catch (error) {
+					errors.push(error);
+				}
+			}
+			if (errors.length) throw errors[0];
+			return false;
+		};
+		if (distance <= PAIR_DAYS || (distance <= MAX_SHIFT && hasGap()))
 			shift = moved;
 
 		// Include the shifted target even for a single-day preview. Exact

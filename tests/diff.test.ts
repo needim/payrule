@@ -542,6 +542,94 @@ describe("diff", () => {
 	);
 
 	it.each([false, true])(
+		"uses either schedule's known gap before loading another holiday year (reverse %s)",
+		(reverse) => {
+			const years: number[] = [];
+			const local = createEngine({
+				calendars: {
+					default: {
+						holidays(year) {
+							years.push(year);
+							if (year > 2027) throw new Error("Unexpected year " + year);
+							return [];
+						},
+					},
+				},
+			});
+			const rule: Rule = { freq: "monthly", interval: 2, count: 2 };
+			const first: Series = {
+				start: "2026-12-01",
+				rule: { ...rule, byDayType: "businessDay", bySetPos: [1] },
+			};
+			const later: Series = { start: "2026-12-24", rule };
+			const compare = (other: Series) =>
+				local.diff(
+					reverse ? other : first,
+					reverse ? first : other,
+					first.start,
+					later.start,
+				);
+			// February 24 alone proves that the 23-day shift fits the gap.
+			const result = compare(later);
+			expect(moves(result.changed)).toEqual([
+				reverse ? "2026-12-24>2026-12-01" : "2026-12-01>2026-12-24",
+			]);
+			expect([result.added, result.removed]).toEqual([[], []]);
+			expect(years).toEqual([2025, 2026, 2027]);
+			// A one-off gives no evidence of a gap. The other side must
+			// now check its next business day, calling the provider once.
+			expect(() => compare({ start: later.start })).toThrow(
+				"Unexpected year 2028",
+			);
+			expect(years).toEqual([2025, 2026, 2027, 2028]);
+		},
+	);
+
+	it.each([false, true])(
+		"accepts a gap from the other calendar when one provider fails (reverse %s)",
+		(reverse) => {
+			const missing: number[] = [];
+			const engine = createEngine({
+				calendars: {
+					default: {
+						holidays(year) {
+							if (year <= 2027) return [];
+							missing.push(year);
+							throw new Error("Unavailable " + year);
+						},
+					},
+					office: { holidays: () => [] },
+				},
+			});
+			const rule: Rule = {
+				freq: "monthly",
+				interval: 2,
+				count: 2,
+				byDayType: "businessDay",
+			};
+			const a: Series = {
+				start: "2026-12-01",
+				rule: { ...rule, byMonthDay: [1] },
+			};
+			const b: Series = {
+				start: "2026-12-24",
+				rule: { ...rule, byMonthDay: [24] },
+			};
+			const compare = (other: Series) =>
+				engine.diff(reverse ? other : a, reverse ? a : other, a.start, b.start);
+			// February 24 is a business day in the second calendar.
+			expect(moves(compare({ ...b, calendar: "office" }).changed)).toEqual([
+				reverse ? "2026-12-24>2026-12-01" : "2026-12-01>2026-12-24",
+			]);
+			missing.length = 0;
+			expect(() => compare(b)).toThrow("Unavailable 2028");
+			expect(missing).toEqual([2028]);
+			expect(() => compare(b)).toThrow("Unavailable 2028");
+			expect(missing).toEqual([2028, 2028]);
+		},
+	);
+
+	it.each([false, true])(
 		"keeps a four-year interval when inferring a move (later patch %s)",
 		(patch) => {
 			const plan = (start: string): Series => ({
