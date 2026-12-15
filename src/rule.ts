@@ -223,6 +223,8 @@ export interface CompiledRule {
 	 * Days outside the requested window may be omitted if positions allow.
 	 */
 	days(i: number, out: EpochDay[], lo: EpochDay, hi: EpochDay): number;
+	/** Test a calendar-free weekday candidate before advancing to the next one. */
+	weeklyPosition?: (day: EpochDay) => boolean;
 	/** Periods advance by this many steps between occurrences. */
 	readonly step: number;
 }
@@ -404,32 +406,68 @@ export function compileRule(
 				},
 			};
 
-		case "weekly":
+		case "weekly": {
+			const offsets = weekdays
+				? [...new Set(weekdays.map((w) => intoWeek(w.weekday)))].sort(
+						(a, b) => a - b,
+					)
+				: dayType
+					? [0, 1, 2, 3, 4, 5, 6]
+					: [intoWeek(dayOfWeek(anchorDay))];
+			const eligible = (day: EpochDay) =>
+				(!months || months.has(fromEpochDay(day).month)) && keepDayType(day);
+			// A week can span two holiday years. Count known working days on
+			// either side of the candidate. Only load the other year if its
+			// holidays can change whether either position selects this day.
+			const positioned = (positions: number[]) => (day: EpochDay) => {
+				if (calendar.isHoliday(day)) return false;
+				const first = startOfWeek(day, weekStart);
+				const year = fromEpochDay(day).year;
+				let before = 0;
+				let after = 0;
+				const unknown: EpochDay[] = [];
+				for (const offset of offsets) {
+					const other = first + offset;
+					if (other === day || calendar.isWeekend(other)) continue;
+					const parts = fromEpochDay(other);
+					if (months && !months.has(parts.month)) continue;
+					if (parts.year !== year) unknown.push(other);
+					else if (!calendar.isHoliday(other)) {
+						if (other < day) before++;
+						else after++;
+					}
+				}
+				// All unknown weekdays are on the same side of New Year.
+				const january = fromEpochDay(first).year !== year;
+				const selected = (open: number) =>
+					positions.includes(1 + before + (january ? open : 0)) ||
+					positions.includes(-1 - after - (january ? 0 : open));
+				const result = selected(0);
+				for (let n = 1; n <= unknown.length; n++)
+					if (selected(n) !== result)
+						return selected(
+							unknown.filter((d) => !calendar.isHoliday(d)).length,
+						);
+				return result;
+			};
 			return {
 				step,
+				...(dayType === "businessDay" &&
+					setPos && { weeklyPosition: positioned(setPos) }),
 				periodOf: (day) =>
 					Math.floor((startOfWeek(day, weekStart) - anchorWeek) / 7),
 				periodStart: (i) => anchorWeek + i * 7,
 				days(i, out, lo, hi) {
 					const first = anchorWeek + i * 7;
-					const candidates = weekdays
-						? weekdays.map((w) => first + intoWeek(w.weekday))
-						: dayType
-							? [0, 1, 2, 3, 4, 5, 6].map((k) => first + k)
-							: [first + intoWeek(dayOfWeek(anchorDay))];
-					const filtered = candidates
+					const filtered = offsets
+						.map((offset) => first + offset)
 						.filter(
-							(d) =>
-								// A week can span two holiday years. Only positions
-								// need the weekdays outside the requested window.
-								(setPos || (d >= lo && d <= hi)) &&
-								(!months || months.has(fromEpochDay(d).month)) &&
-								keepDayType(d),
-						)
-						.sort((a, b) => a - b);
+							(day) => (setPos || (day >= lo && day <= hi)) && eligible(day),
+						);
 					return write(pick(filtered), out);
 				},
 			};
+		}
 
 		case "monthly":
 			return {

@@ -1359,11 +1359,151 @@ describe("materializing only the payments selected", () => {
 		for (let i = 0; i < 2; i++) {
 			expect(plan.previousOriginal("2026-02-11")).toBe("2026-02-06");
 			expect(plan.previous("2026-02-11")?.date).toBe("2026-02-06");
+			// Friday closes this week. The preceding December cannot change it.
+			expect(plan.previousOriginal("2026-01-03")).toBe("2026-01-02");
+			expect(plan.previous("2026-01-03")?.date).toBe("2026-01-02");
 		}
-		expect(() => plan.previousOriginal("2026-01-03")).toThrow(
+		expect(() => plan.previousOriginal("2026-01-02")).toThrow(
 			"Unneeded year 2024",
 		);
 	});
+
+	it("stops at the first open weekday even when the week ends in another year", () => {
+		const start = "2026-12-28";
+		const first = "2026-12-29";
+		const plan = only2026([start]).compile({
+			start,
+			rule: { freq: "weekly", byDayType: "businessDay", bySetPos: [1] },
+		});
+		expect(plan.occurrence(start)).toBeNull();
+		expect(plan.nextOriginal(start)).toBe(first);
+		expect(plan.between(first, first).map((o) => o.date)).toEqual([first]);
+		expect(() => plan.nextOriginal(first)).toThrow("Unneeded year 2028");
+	});
+
+	it.each([
+		["2026-01-02", "2026-01-01", "Unneeded year 2024"],
+		["2026-12-28", "2026-12-31", "Unneeded year 2028"],
+	])(
+		"resolves either end of a split week locally on %s",
+		(day, ambiguous, error) => {
+			const plan = only2026().compile({
+				start: "2025-08-01",
+				rule: { freq: "weekly", byDayType: "businessDay", bySetPos: [1, -1] },
+			});
+			expect(plan.occurrence(day)?.date).toBe(day);
+			expect(plan.between(day, day).map((o) => o.date)).toEqual([day]);
+			expect(plan.nextOriginal(day, { inclusive: true })).toBe(day);
+			expect(plan.previousOriginal(day, { inclusive: true })).toBe(day);
+			expect(plan.next(day, { inclusive: true })?.date).toBe(day);
+			expect(plan.previous(day, { inclusive: true })?.date).toBe(day);
+			// The opposite side can still decide if this weekday is first or last.
+			expect(() => plan.occurrence(ambiguous)).toThrow(error);
+		},
+	);
+
+	it.each([
+		[
+			"2025-12-29",
+			"2026-01-02",
+			-1,
+			["2025-12-29", "2025-12-30", "2025-12-31"],
+			"2026-01-02",
+			"Unneeded year 2024",
+		],
+		[
+			"2026-12-28",
+			"2027-01-01",
+			1,
+			["2027-01-01"],
+			"2026-12-28",
+			"Unneeded year 2028",
+		],
+	] as const)(
+		"does not resolve cancelled candidates in the other year of the week of %s",
+		(from, to, position, cancelled, expected, error) => {
+			const plan = only2026().compile({
+				start: "2025-09-01",
+				rule: {
+					freq: "weekly",
+					byDayType: "businessDay",
+					bySetPos: [position],
+				},
+				exceptions: cancelled.map((date) => ({ date, cancelled: true })),
+			});
+			expect(plan.between(from, to).map((o) => o.date)).toEqual([expected]);
+			expect(() => plan.between(from, to, { includeCancelled: true })).toThrow(
+				error,
+			);
+		},
+	);
+
+	it.each([
+		[1, "2026-01-01", "2026-01-02", "2026-01-01"],
+		[12, "2026-12-28", "2026-12-31", "2026-12-28"],
+	] as const)(
+		"ranks days within month %i in a split week",
+		(month, from, to, expected) => {
+			const plan = only2026().compile({
+				start: "2025-10-03",
+				rule: {
+					freq: "weekly",
+					byDayType: "businessDay",
+					byMonth: [month],
+					bySetPos: [1],
+				},
+			});
+			expect(plan.between(from, to).map((o) => o.date)).toEqual([expected]);
+		},
+	);
+
+	it.each([
+		["2026-01-02", [1], false],
+		["2026-12-28", [-1], false],
+		["2026-01-02", [2, 3, 4, 5], true],
+		["2026-12-28", [-4, -5], true],
+	] as const)(
+		"skips the other year when all possible ranks of %s agree for %j",
+		(day, positions, selected) => {
+			const plan = only2026().compile({
+				start: "2025-10-03",
+				rule: { freq: "weekly", byDayType: "businessDay", bySetPos: positions },
+			});
+			expect(plan.isOriginal(day)).toBe(selected);
+			expect(plan.between(day, day).map((o) => o.date)).toEqual(
+				selected ? [day] : [],
+			);
+		},
+	);
+
+	it.each([
+		["2026-01-01", [-2, -3], "Unneeded year 2024"],
+		["2026-12-29", [2, 5], "Unneeded year 2028"],
+	] as const)(
+		"checks only weekly positions that can affect %s",
+		(day, positions, error) => {
+			const series: Series = {
+				start: "2025-12-29",
+				rule: {
+					freq: "weekly",
+					byDayType: "businessDay",
+					byWeekday: ["FR", "MO", "TU", "TU", "TH", "WE"],
+					bySetPos: positions,
+				},
+			};
+			const local = only2026();
+			const plan = local.compile(series);
+			expect(plan.occurrence(day)?.date).toBe(day);
+			expect(
+				local.between([{ key: "loan", series }], day, day).map((o) => o.date),
+			).toEqual([day]);
+			expect(() =>
+				day === "2026-01-01"
+					? plan.between("2025-12-29", day)
+					: plan.between(day, "2027-01-01"),
+			).toThrow(error);
+		},
+	);
 
 	it.each([true, false])(
 		"stops before a different year's moved payment (forward %s)",

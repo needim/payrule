@@ -105,6 +105,29 @@ it("counts a forwarded day before the start in a full year's positions", () => {
 	).toEqual(["2026-05-01"]);
 });
 
+it("counts a spill onto the next month's first only once across yearly positions", () => {
+	const series: Series = {
+		start: "2026-02-01",
+		rule: {
+			freq: "yearly",
+			byMonth: [2, 3],
+			byMonthDay: [1, 31],
+			skip: "forward",
+			setPosScope: "month",
+			bySetPos: [1, -1],
+			count: 3,
+		},
+	};
+	// February's last position and March's first both land on March 1.
+	const plan = engine.compile(series);
+	expect([...plan.originals()]).toEqual([
+		"2026-02-01",
+		"2026-03-01",
+		"2026-03-31",
+	]);
+	expect(plan.ordinal("2026-03-31")).toBe(3);
+});
+
 it("keeps the count, price and due-date order of a spilled payment across dated edits", () => {
 	const series: Series = {
 		start: "2026-01-31",
