@@ -1,10 +1,5 @@
 import type { ReadDay } from "./adapters";
-import {
-	type EpochDay,
-	fromEpochDay,
-	startOfWeek,
-	toEpochDay,
-} from "./calendar";
+import { type EpochDay, fromEpochDay } from "./calendar";
 import { requireCount } from "./invariants";
 import {
 	type Change,
@@ -13,7 +8,7 @@ import {
 	copyChange,
 	copySeries,
 } from "./records";
-import { type Rule, weekStartOf } from "./rule";
+import { compileRule, type Rule } from "./rule";
 import { DAYS, type InternalSeries } from "./series";
 
 export interface ScheduleContext<D> {
@@ -94,18 +89,28 @@ export function placeSchedule<D, P>(
 	// Where the new rule puts this occurrence: its first date in the occurrence's own
 	// period (anchored on the occurrence, so the phase of an interval holds), after
 	// the occurrence before. Earlier than the occurrence: the change starts there.
-	const { year, month } = fromEpochDay(day);
-	const period = {
-		daily: day,
-		weekly: startOfWeek(day, weekStartOf(rule as Rule<unknown>)),
-		monthly: toEpochDay(year, month, 1),
-		yearly: toEpochDay(year, 1, 1),
-	}[rule.freq];
-	// Only an earlier installment in this period can block the new date.
-	// Looking past it can require holiday data from a long-ended schedule.
-	const floor = Math.max(period, toDay(series.start, "start"));
-	const before = compiled[DAYS].previousOriginalDay(day - 1, floor);
-	const lower = before === null ? floor : before + 1;
+	// Only an installment on or after the earliest candidate can block it.
+	// Avoid consulting either holiday calendar for this bound. Keep every
+	// day type and defer positions that depend on which dates are open.
+	const candidates = compileRule(
+		rule.byDayType == null ? rule : { ...rule, bySetPos: null },
+		fromEpochDay(day),
+		day,
+		{ isWeekend: () => rule.byDayType === "weekend", isHoliday: () => false },
+	);
+	const floor = Math.max(
+		candidates.periodStart(0),
+		toDay(series.start, "start"),
+	);
+	const end =
+		rule.until == null
+			? day - 1
+			: Math.min(day - 1, toDay(rule.until, "until"));
+	const days: EpochDay[] = [];
+	candidates.days(0, days, floor, end);
+	const earliest = days.find((d) => d >= floor && d <= end) ?? day;
+	const before = compiled[DAYS].previousOriginalDay(day - 1, earliest);
+	const lower = before === null ? earliest : before + 1;
 	// A start-only change stays on its date and resets the inherited rule's phase.
 	// The probes must see those same anchors when finding the last installment.
 	const anchors = changes.filter(

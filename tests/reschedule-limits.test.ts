@@ -6,6 +6,69 @@ const engine = createEngine();
 const start = "2026-01-01";
 
 describe("rescheduleFrom", () => {
+	const limited = createEngine({
+		calendars: {
+			default: {
+				holidays(year) {
+					if (year < 2025)
+						throw new Error("Unexpected holiday lookup in " + year);
+					return [];
+				},
+			},
+		},
+	});
+
+	it.each([
+		[{ freq: "weekly" }, ["2026-01-01", "2026-01-08"]],
+		[{ freq: "weekly", byWeekday: ["FR"] }, ["2026-01-02", "2026-01-09"]],
+		[
+			{ freq: "weekly", byWeekday: ["FR"], byDayType: "businessDay" },
+			["2026-01-02", "2026-01-09"],
+		],
+		[{ freq: "weekly", byWeekday: ["MO"], until: "2025-12-28" }, []],
+	] satisfies [Rule, string[]][])(
+		"does not read the old calendar when %j has no earlier candidate in the same week",
+		(rule, expected) => {
+			const plan: Series = {
+				start: "2025-12-01",
+				rule: { freq: "daily", byDayType: "businessDay" },
+				changes: [{ from: start, rule: { freq: "weekly", count: 2 } }],
+			};
+			const saved = limited.rescheduleFrom(plan, start, rule);
+			expect([...limited.compile(saved).originals(start)]).toEqual(expected);
+		},
+	);
+
+	it("checks holidays for a new business-day rule only after the prior installment", () => {
+		const prior = "2025-12-31";
+		const plan: Series = { start: prior, rule: { freq: "daily", count: 2 } };
+		const saved = limited.rescheduleFrom(plan, start, {
+			freq: "weekly",
+			byDayType: "businessDay",
+		});
+		expect([...limited.compile(saved).originals()]).toEqual([prior, start]);
+	});
+
+	it("allows the last business day to move earlier when the later candidate is closed", () => {
+		const e = createEngine({
+			calendars: { default: { holidays: ["2026-06-12"] } },
+		});
+		const plan: Series = {
+			start: "2026-06-01",
+			rule: { freq: "monthly", byMonthDay: [1, 10], count: 2 },
+		};
+		const saved = e.rescheduleFrom(plan, "2026-06-10", {
+			freq: "monthly",
+			byMonthDay: [5, 12],
+			byDayType: "businessDay",
+			bySetPos: [-1],
+		});
+		expect([...e.compile(saved).originals()]).toEqual([
+			"2026-06-01",
+			"2026-06-05",
+		]);
+	});
+
 	it.each([
 		[{ freq: "daily" }, ["2026-06-15", "2026-06-16"]],
 		[{ freq: "weekly", byWeekday: ["FR"] }, ["2026-06-19", "2026-06-26"]],
