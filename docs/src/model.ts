@@ -2,7 +2,7 @@ import { termsAt } from "./timeline";
 import { epochDay } from "./date-labels";
 import { addDays } from "../../shared/dates";
 import { compareDates, hasDueOnOrAfter } from "../../shared/series-days";
-import { mergePatch } from "../../src/patch";
+import { mergePatch, sameValue } from "../../src/patch";
 import {
 	addMonthsToYearMonth,
 	daysInMonth,
@@ -354,9 +354,13 @@ export function deferOccurrence(
 	// raise doesn't leave the added payment without its amount), and no note is an empty one.
 	const { paid: _, ...data } = state.data;
 	const defaults: Patch = { ...data, note: data.note ?? "" };
+	// A shared payment may inherit extra application fields not on the entry.
+	const carry = Object.keys({ ...defaults, ...payment.patch }).filter(
+		(key) => key !== "paid",
+	) as (keyof Patch)[];
 	const series = engine.deferOccurrence(state.series, original, {
 		defaults,
-		carry: Object.keys(defaults) as (keyof Patch)[],
+		carry,
 	});
 	// The added payment is the last original, even if it is moved or rolls to a different day.
 	const after = engine.compile(series);
@@ -458,9 +462,7 @@ export function canUndoOccurrence(state: PlaygroundState, date: string) {
 	if (!row || isPostponed(state, date)) return false;
 	if (row.cancelled || row.moveTo || row.dueDate) return true;
 	const carried = replacementAt(state, date)?.carried;
-	return (Object.keys(row.patch ?? {}) as (keyof Patch)[]).some(
-		(key) => row.patch?.[key] !== carried?.[key],
-	);
+	return !sameValue(row.patch ?? {}, carried ?? {});
 }
 
 export function undoOccurrence(

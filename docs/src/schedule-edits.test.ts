@@ -973,6 +973,77 @@ describe("editing the phone story with a temporary end", () => {
 
 describe("replacements", () => {
 	const date = "2026-09-15";
+
+	it("carries a deferred payment's inherited application fields across a later change", async () => {
+		const start = "2026-01-01";
+		const next = "2026-02-01";
+		const inherited = { amount: 100, invoice: { payer: "Can", tags: [] } };
+		const later = { amount: 120, invoice: { payer: "Ada" }, paid: true };
+		const entry: PlaygroundState = {
+			data: initialState.data,
+			series: {
+				start,
+				rule: { freq: "monthly", count: 2 },
+				changes: [
+					{ from: start, patch: inherited },
+					{ from: next, patch: later },
+				],
+			},
+		};
+		const saved = await reopen([
+			{ op: { type: "create", entry }, text: "Create" },
+			{ op: { type: "defer", date: start }, text: "Defer" },
+		]);
+		const plan = engine.compile(saved.series);
+		expect(plan.occurrence(next)?.patch).toEqual(later);
+		expect(plan.occurrence("2026-03-01")?.patch).toEqual({
+			...inherited,
+			paid: false,
+		});
+	});
+
+	it("stops offering undo after restoring a replacement with nested application fields", async () => {
+		const start = "2026-01-01";
+		const added = "2026-03-01";
+		const personal = {
+			amount: 150,
+			invoice: { items: ["Rent"], detail: null },
+		};
+		const entry: PlaygroundState = {
+			data: initialState.data,
+			series: {
+				start,
+				rule: { freq: "monthly", count: 2 },
+				exceptions: [
+					{ date: start, patch: personal },
+					{ date: start + "T12:00Z", patch: { note: "First" } },
+				],
+			},
+		};
+		const result = await reopenSteps([
+			{ op: { type: "create", entry }, text: "Create" },
+			{ op: { type: "defer", date: start }, text: "Defer" },
+			{ op: { type: "paid", date: added, paid: true }, text: "Paid" },
+			{ op: { type: "undo", date: added }, text: "Reset" },
+		]);
+		expect(result.map((step) => step.skipped)).toEqual([
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+		]);
+		const [, before, changed, restored] = result;
+		expect(canUndoOccurrence(changed.state, added)).toBe(true);
+		expect(restored.state.series).toEqual(before.state.series);
+		expect(
+			engine.compile(restored.state.series).occurrence(added)?.patch,
+		).toEqual({
+			...personal,
+			note: "First",
+		});
+		expect(canUndoOccurrence(restored.state, added)).toBe(false);
+	});
+
 	it.each([false, true])(
 		"keeps the original debt when raising the price before or after postponing (raise first: %s)",
 		async (raiseFirst) => {
