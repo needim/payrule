@@ -222,16 +222,18 @@ export function scheduleEdit(
 	const next = toForm(initial.start, rule, payment);
 	next.start = start;
 	const fields = editedFields(prior, next);
-	// "Position → first day" and "Day of month → 1" both reopen as 1.
+	// "Position → fifth day" and "Day of month → 5" both reopen as 5.
 	// If the visible edits alone would retain other paydays or a yearly
 	// position, replay the explicit day selection too.
 	if (
 		rule?.byMonthDay?.length === 1 &&
 		visibleFields(next).includes("monthDay") &&
-		!fields.includes("monthDay") &&
+		!fields.includes("dayMode") &&
 		!sameRule(rule, fromForm({ ...next, source: prior.source }).rule)
-	)
-		fields.push("dayMode", "monthDay");
+	) {
+		fields.push("dayMode");
+		if (!fields.includes("monthDay")) fields.push("monthDay");
+	}
 	if (
 		start === initial.start &&
 		value.end === initial.end &&

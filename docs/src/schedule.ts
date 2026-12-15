@@ -1,4 +1,5 @@
 import { formatDate, weekdayLabel, WEEKDAYS } from "./date-labels";
+import { parseWeekday } from "../../src/weekdays";
 import {
 	describeRule,
 	type PaymentPolicy,
@@ -149,11 +150,21 @@ export function toForm(
 		form.weekdays = rule.byWeekday.map((w) => w.slice(-2) as WeekdayCode);
 	}
 	if (rule.byMonth?.length) form.months = [...rule.byMonth];
+	// A yearly rule with its own day selector considers every month by
+	// default. Only a rule without selectors takes the month from the start.
+	else if (
+		rule.freq === "yearly" &&
+		(rule.byMonthDay?.length || rule.byWeekday?.length || rule.byDayType)
+	)
+		form.months = Array.from({ length: 12 }, (_, i) => i + 1);
 	if (rule.byWeekday?.length && rule.freq !== "weekly") {
-		const match = /^(-?\d)?(\w\w)$/.exec(rule.byWeekday[0]);
+		const weekday = parseWeekday(rule.byWeekday[0]);
+		const everyDay =
+			rule.bySetPos?.length &&
+			WEEKDAYS.every(({ code }) => rule.byWeekday?.includes(code));
 		form.dayMode = "position";
-		form.position = match?.[1] ? Number(match[1]) : 1;
-		form.target = (match?.[2] ?? "MO") as DayTarget;
+		form.position = weekday?.n || rule.bySetPos?.[0] || 1;
+		form.target = everyDay ? "day" : (weekday?.code ?? "MO");
 	} else if (rule.byDayType) {
 		form.dayMode = "position";
 		form.position = rule.bySetPos?.[0] ?? 1;
@@ -207,6 +218,16 @@ export function fromForm(
 			(key) => changes.includes(key) || replayed.includes(key),
 		);
 	const rule: Rule = keepDays ? { ...original } : { freq: form.freq };
+	// Keep a single position across the year when only its target or
+	// number changed. A numbered weekday without months counts in the year.
+	const yearlyPosition =
+		form.freq === "yearly" &&
+		original?.freq === "yearly" &&
+		!original.byMonthDay?.length &&
+		(original.byWeekday?.length || original.byDayType) &&
+		((original.bySetPos?.length && original.setPosScope !== "month") ||
+			(!original.byMonth?.length &&
+				original.byWeekday?.some((w) => parseWeekday(w)?.n)));
 	// An implicit payment day comes from the old start. Make the displayed
 	// choice explicit before moving that lower bound.
 	const writeDays =
@@ -215,7 +236,12 @@ export function fromForm(
 			!rule.byWeekday?.length &&
 			!rule.byMonthDay?.length &&
 			!rule.byDayType);
-	if (original?.freq === form.freq && original.skip) rule.skip = original.skip;
+	if (original?.freq === form.freq) {
+		if (original.skip) rule.skip = original.skip;
+		// Weekly and monthly forms have no control for an imported month filter.
+		if (original.byMonth && !fields.includes("months"))
+			rule.byMonth = original.byMonth;
+	}
 	if (fields.includes("weekStart") && form.weekStart !== "MO")
 		rule.weekStart = form.weekStart;
 	else delete rule.weekStart;
@@ -227,19 +253,56 @@ export function fromForm(
 				WEEKDAYS.findIndex((w) => w.code === a) -
 				WEEKDAYS.findIndex((w) => w.code === b),
 		);
-	if ((writeDays || changes.includes("months")) && fields.includes("months"))
+	if ((writeDays || changes.includes("months")) && fields.includes("months")) {
 		rule.byMonth = [...form.months].sort((a, b) => a - b);
+		// Naming months makes numbered weekdays month-local. Keep the
+		// positions on the same weekday across the selected months.
+		if (
+			yearlyPosition &&
+			!original.byMonth?.length &&
+			!rule.bySetPos?.length &&
+			rule.byWeekday?.length
+		) {
+			const days = rule.byWeekday.map(parseWeekday);
+			const code = days[0]?.code;
+			if (code && days.every((day) => day?.code === code && day.n)) {
+				rule.byWeekday = [code];
+				rule.bySetPos = days.flatMap((day) => day?.n ?? []);
+				delete rule.setPosScope;
+			}
+		}
+	}
 	if (writeDays && fields.includes("dayMode")) {
 		if (fields.includes("monthDay")) {
 			rule.byMonthDay = [form.monthDay];
+			// Changing a single day (explicit or taken from the start)
+			// must not turn one selected month into every month.
+			if (
+				form.freq === "yearly" &&
+				original?.freq === "yearly" &&
+				!changes.includes("dayMode") &&
+				!replayed.includes("dayMode") &&
+				(original.byMonthDay?.length ?? 0) <= 1 &&
+				original.bySetPos?.length
+			) {
+				rule.bySetPos = original.bySetPos;
+				if (original.setPosScope) rule.setPosScope = original.setPosScope;
+			}
 		} else if (WEEKDAYS.some((w) => w.code === form.target)) {
-			rule.byWeekday = [`${form.position}${form.target}` as WeekdaySpec];
+			if (yearlyPosition) {
+				rule.byWeekday = [form.target as WeekdayCode];
+				rule.bySetPos = [form.position];
+			} else rule.byWeekday = [`${form.position}${form.target}` as WeekdaySpec];
 		} else if (form.target === "day") {
-			rule.byMonthDay = [form.position];
+			if (yearlyPosition) {
+				// Select among all calendar days once across the chosen months.
+				rule.byWeekday = WEEKDAYS.map(({ code }) => code);
+				rule.bySetPos = [form.position];
+			} else rule.byMonthDay = [form.position];
 		} else {
 			rule.byDayType = form.target as Rule["byDayType"];
 			rule.bySetPos = [form.position];
-			if (form.freq === "yearly") rule.setPosScope = "month";
+			if (form.freq === "yearly" && !yearlyPosition) rule.setPosScope = "month";
 		}
 	}
 	delete rule.count;

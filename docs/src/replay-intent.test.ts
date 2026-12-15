@@ -45,6 +45,126 @@ async function reopen(steps: Step[]) {
 }
 
 describe("replaying the settings a person edited", () => {
+	it.each<{ rule: Rule; update: Partial<ScheduleForm>; expected: string[] }>([
+		{
+			rule: { freq: "monthly", byMonth: [1, 3, 6], byMonthDay: [10] },
+			update: { monthDay: 15 },
+			expected: ["2026-01-15", "2026-03-15", "2026-06-15"],
+		},
+		{
+			rule: { freq: "weekly", byMonth: [1, 3], byWeekday: ["MO"], interval: 3 },
+			update: { weekdays: ["FR"] },
+			expected: ["2026-01-02", "2026-01-23", "2026-03-06"],
+		},
+		{
+			rule: { freq: "monthly", byWeekday: ["+02FR"] },
+			update: { position: 3 },
+			expected: ["2026-01-16", "2026-02-20", "2026-03-20"],
+		},
+		{
+			rule: { freq: "monthly", byWeekday: ["-01FR"] },
+			update: { target: "TU" },
+			expected: ["2026-01-27", "2026-02-24", "2026-03-31"],
+		},
+		{
+			rule: { freq: "monthly", byWeekday: ["FR"], bySetPos: [-1] },
+			update: { target: "TU" },
+			expected: ["2026-01-27", "2026-02-24", "2026-03-31"],
+		},
+		{
+			rule: { freq: "yearly", byMonthDay: [12] },
+			update: { monthDay: 16 },
+			expected: ["2026-01-16", "2026-02-16", "2026-03-16"],
+		},
+		{
+			rule: { freq: "yearly", byMonthDay: [12], bySetPos: [-1] },
+			update: { monthDay: 16 },
+			expected: ["2026-12-16", "2027-12-16", "2028-12-16"],
+		},
+		{
+			// The day defaults to the start, but the rule still picks one month.
+			rule: { freq: "yearly", byMonth: [3, 8, 12], bySetPos: [1] },
+			update: { monthDay: 5 },
+			expected: ["2026-03-05", "2027-03-05", "2028-03-05"],
+		},
+		{
+			rule: {
+				freq: "yearly",
+				byDayType: "businessDay",
+				bySetPos: [1],
+				setPosScope: "month",
+			},
+			update: { position: -1 },
+			expected: ["2026-01-30", "2026-02-27", "2026-03-31"],
+		},
+		{
+			rule: { freq: "yearly", byWeekday: ["-1FR"] },
+			update: { target: "TU" },
+			expected: ["2026-12-29", "2027-12-28", "2028-12-26"],
+		},
+		{
+			rule: { freq: "yearly", byWeekday: ["-1FR"] },
+			update: { target: "day" },
+			expected: ["2026-12-31", "2027-12-31", "2028-12-31"],
+		},
+		{
+			rule: { freq: "yearly", byWeekday: ["-1FR"] },
+			update: { months: [3, 6] },
+			expected: ["2026-06-26", "2027-06-25", "2028-06-30"],
+		},
+		{
+			// Without bySetPos the stored scope does not affect -1FR.
+			rule: { freq: "yearly", byWeekday: ["-1FR"], setPosScope: "month" },
+			update: { months: [3, 6] },
+			expected: ["2026-06-26", "2027-06-25", "2028-06-30"],
+		},
+		{
+			rule: { freq: "yearly", byWeekday: ["-1FR", "1FR"] },
+			update: { months: [3, 6] },
+			expected: ["2026-03-06", "2026-06-26", "2027-03-05"],
+		},
+		{
+			rule: {
+				freq: "yearly",
+				byWeekday: ["FR"],
+				byMonth: [1, 12],
+				bySetPos: [-1],
+			},
+			update: { target: "TU" },
+			expected: ["2026-12-29", "2027-12-28", "2028-12-26"],
+		},
+		{
+			rule: {
+				freq: "yearly",
+				byDayType: "businessDay",
+				byMonth: [1, 12],
+				bySetPos: [1],
+			},
+			update: { position: -1 },
+			expected: ["2026-12-31", "2027-12-31", "2028-12-29"],
+		},
+	])(
+		"preserves untouched weekdays, months and position scope when editing $rule",
+		async ({ rule, update, expected }) => {
+			const entry = seed({ ...rule, count: 3 });
+			const changed = edit(entry, update);
+			expect(
+				previewSchedule(entry, changed, engine).dates.map((d) => d.date),
+			).toEqual(expected);
+			const [, after] = await reopen([
+				step({ type: "create", entry }),
+				step(changed),
+			]);
+			expect(after.skipped).toBeUndefined();
+			const form = toForm(start, after.state.series.rule);
+			expect(form).toMatchObject(update);
+			if (update.target || update.months) expect(form.position).toBe(-1);
+			expect([...engine.compile(after.state.series).originals()]).toEqual(
+				expected,
+			);
+		},
+	);
+
 	it.each<{ rule: Rule; expected: string[] }>([
 		{
 			rule: { freq: "daily", byDayType: "businessDay" },
@@ -181,6 +301,36 @@ describe("replaying the settings a person edited", () => {
 			const plan = engine.compile(result[2].state.series);
 			expect([...plan.originals()]).toEqual(expected);
 			expect(plan.occurrence("2026-08-01")?.patch?.paid).toBe(true);
+		},
+	);
+
+	it.each<Pick<Rule, "byMonthDay">>([{}, { byMonthDay: [1] }])(
+		"clears a yearly position when choosing the fifth day of each month (previous rule %j)",
+		async (days) => {
+			const entry = seed({
+				freq: "yearly",
+				byMonth: [3, 8, 12],
+				...days,
+				bySetPos: [1],
+				count: 3,
+			});
+			const changed = edit(entry, {
+				dayMode: "position",
+				target: "day",
+				position: 5,
+			});
+			const expected = ["2026-03-05", "2026-08-05", "2026-12-05"];
+			expect(
+				previewSchedule(entry, changed, engine).dates.map((d) => d.date),
+			).toEqual(expected);
+			const [, after] = await reopen([
+				step({ type: "create", entry }),
+				step(changed),
+			]);
+			expect(after.skipped).toBeUndefined();
+			expect([...engine.compile(after.state.series).originals()]).toEqual(
+				expected,
+			);
 		},
 	);
 
