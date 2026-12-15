@@ -1875,6 +1875,26 @@
 				"to": "2030-05-01",
 				"by": "dueDate"
 			}
+		},
+		{
+			"name": "Modified rolls stay within the known year at both ends of the calendar",
+			"calendar": {
+				"covers": { "from": "2026-01-01", "to": "2026-12-31" },
+				"holidays": ["2026-01-01", "2026-12-31"]
+			},
+			"series": {
+				"start": "2026-01-01",
+				"rule": { "freq": "monthly", "count": 1 },
+				"payment": { "roll": "modifiedPreceding" },
+				"changes": [
+					{
+						"from": "2026-12-31",
+						"rule": { "freq": "monthly", "count": 1 },
+						"payment": { "roll": "modifiedFollowing" }
+					}
+				]
+			},
+			"query": { "from": "2026-01-02", "to": "2026-12-30", "by": "dueDate" }
 		}
 	]
 }

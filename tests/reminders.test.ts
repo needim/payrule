@@ -17,6 +17,23 @@ const holiday = "2026-10-29";
 describe("reminders counted back from the final due date", () => {
 	const engine = createEngine({ calendars: { tr: { holidays: [holiday] } } });
 
+	it("skips the calendar when even the shortest business-day offset falls before the window", () => {
+		const plan = createEngine({
+			calendars: {
+				default: {
+					holidays() {
+						throw new Error("Unrelated holiday lookup");
+					},
+				},
+			},
+		}).compile({ start: "2026-01-02" });
+		const schedule = plan.reminders({ before: [2, 5], unit: "businessDays" });
+		expect(schedule.between("2026-01-01", "2026-01-01")).toEqual([]);
+		expect(() => schedule.between("2025-12-31", "2025-12-31")).toThrow(
+			"Unrelated holiday lookup",
+		);
+	});
+
 	it("counts calendar days or business days and snapshots the offsets without editing them", () => {
 		const calendar = engine.calendar("tr");
 		expect(calendar.reminderDates(due, { before: [1, 7, 3, 1] })).toEqual([

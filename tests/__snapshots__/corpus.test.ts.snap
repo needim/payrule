@@ -1799,6 +1799,11 @@ exports[`corpus > Modified preceding stays in the new month 1`] = `
 2026-06-01 → 2026-06-01 due 2026-06-01"
 `;
 
+exports[`corpus > Modified rolls stay within the known year at both ends of the calendar 1`] = `
+"2026-01-01 → 2026-01-01 due 2026-01-02
+2026-12-31 → 2026-12-31 due 2026-12-30"
+`;
+
 exports[`corpus > Month-end salary due after the weekend and a bank holiday 1`] = `
 "2026-01-31 → 2026-01-31 due 2026-02-03 {"paid":true,"amount":3000}
 2026-02-28 → 2026-02-28 due 2026-03-02

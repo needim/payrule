@@ -2,6 +2,95 @@ import { Temporal } from "temporal-polyfill";
 import { describe, expect, it } from "vite-plus/test";
 import { createEngine, temporalAdapter, utcDateAdapter } from "../src";
 
+describe("modified rolls at a calendar boundary", () => {
+	it.each([
+		["modifiedFollowing", "2026-01-01", "2025-12-31"],
+		["modifiedPreceding", "2026-12-31", "2027-01-01"],
+	] as const)(
+		"%s excludes candidates across the month boundary before reading holidays",
+		(roll, due, outside) => {
+			for (const moved of [false, true]) {
+				const engine = createEngine({
+					calendars: {
+						default: {
+							holidays(year) {
+								if (year < 2025 || year > 2027)
+									throw new Error("Unrelated year");
+								return [];
+							},
+						},
+					},
+				});
+				const rule = { freq: "daily", byDayType: "businessDay" } as const;
+				const remote = "2032-01-01";
+				const plan = engine.compile({
+					payment: { roll },
+					...(moved
+						? {
+								start: due,
+								rule: { freq: "daily", count: 1 },
+								changes: [{ from: remote, rule }],
+								exceptions: [{ date: remote, moveTo: outside }],
+							}
+						: { start: "2025-01-01", rule }),
+				});
+				for (let i = 0; i < 2; i++) {
+					const rows = plan.between(due, due, { by: "dueDate" });
+					expect(rows.map((o) => [o.originalDate, o.dueDate])).toEqual([
+						[due, due],
+					]);
+				}
+			}
+		},
+	);
+
+	it.each([
+		["modifiedFollowing", "2026-12-31", "2026-12-30", 1],
+		["modifiedPreceding", "2026-01-01", "2026-01-02", -1],
+	] as const)(
+		"%s can turn around before reading a different month",
+		(roll, start, due, direction) => {
+			const years: number[] = [];
+			const plan = createEngine({
+				calendars: {
+					default: {
+						covers: { from: "2026-01-01", to: "2026-12-31" },
+						holidays(year) {
+							years.push(year);
+							if (year < 2025 || year > 2027) throw new Error("Unrelated year");
+							return year === 2026 ? [start] : [];
+						},
+					},
+				},
+			}).compile({ start, payment: { roll } });
+			for (let i = 0; i < 2; i++) {
+				expect(
+					plan.between(due, due, { by: "dueDate" }).map((o) => o.originalDate),
+				).toEqual([start]);
+				expect(plan.occurrence(start)?.dueDate).toBe(due);
+				expect(plan.provisional(start)).toBe(false);
+				expect(
+					plan
+						.reminders({ before: [0] })
+						.between(due, due)
+						.map((r) => r.dueDate),
+				).toEqual([due]);
+			}
+			expect(years).toEqual([2025, 2026, 2027]);
+
+			// The preferred direction can be closed beyond the entire roll limit.
+			const date = Temporal.PlainDate.from(start);
+			const holidays = Array.from({ length: 367 }, (_, i) =>
+				date.add({ days: direction * i }).toString(),
+			);
+			const engine = createEngine({ calendars: { default: { holidays } } });
+			expect(
+				engine.compile({ start, payment: { roll } }).occurrence(start)?.dueDate,
+			).toBe(due);
+		},
+	);
+});
+
 describe("business days without a series", () => {
 	const engine = createEngine({
 		calendars: {

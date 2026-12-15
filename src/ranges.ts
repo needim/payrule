@@ -1,4 +1,4 @@
-import { dueDay, dueWindow } from "./business";
+import { dueDay, dueOffsets, dueWindow } from "./business";
 import type { EpochDay } from "./calendar";
 import { uniqueOriginals } from "./invariants";
 import { boundary } from "./search";
@@ -55,7 +55,7 @@ export function indexRanges<P>({
 	let searchTo = Number.NEGATIVE_INFINITY;
 
 	for (const segment of segments) {
-		const offsets = dueWindow(0, 0, segment.policy);
+		const offsets = dueOffsets(segment.policy);
 		earliestMove = Math.min(earliestMove, offsets.first);
 		latestMove = Math.max(latestMove, offsets.last);
 		searchFrom = Math.min(
@@ -362,7 +362,7 @@ export function indexRanges<P>({
 	// Only an ordinary payment near a segment's edge can put a due date beyond that edge.
 	// Roll and grace preserve order. The closest such payment bounds every one farther in.
 	const dueBound = (segment: Segment<P>, edge: EpochDay, upper: boolean) => {
-		const offsets = dueWindow(0, 0, segment.policy);
+		const offsets = dueOffsets(segment.policy);
 		const reach = upper ? -offsets.first : offsets.last;
 		for (let offset = 0, span = 32; offset < reach; offset += span, span *= 2) {
 			const far = Math.min(offset + span, reach) - 1;

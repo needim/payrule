@@ -1,5 +1,11 @@
 import { isoDateAdapter } from "./adapters";
-import { dayOfWeek, type EpochDay, fromEpochDay, toEpochDay } from "./calendar";
+import {
+	dayOfWeek,
+	daysInMonth,
+	type EpochDay,
+	fromEpochDay,
+	toEpochDay,
+} from "./calendar";
 import { invalidValue, PayruleError, quotedValue } from "./errors";
 import {
 	type HolidayRule,
@@ -308,11 +314,16 @@ function step(
 	day: EpochDay,
 	direction: 1 | -1,
 	calendar: BusinessCalendar,
+	modified = false,
 ): EpochDay {
 	let result = day;
 	for (let i = 0; i < MAX_RUN; i++) {
 		if (calendar.isBusinessDay(result)) return result;
 		result += direction;
+		// The first day outside the month already rules out this direction.
+		// Its holidays cannot affect the fallback or make it provisional.
+		if (modified && !sameMonth(day, result))
+			return step(day, direction === 1 ? -1 : 1, calendar);
 	}
 	throw new PayruleError(
 		`No business day within ${MAX_RUN} days of ${isoDateAdapter.fromParts(fromEpochDay(day))}; check the holidays`,
@@ -419,10 +430,23 @@ export function prepareReminders(
 	};
 }
 
-/**
- * An inverse bound using the same limits as a real roll. No synthetic date has its policy
- * evaluated: a policy is only applied to an original that uses it, after checking exceptions.
- */
+/** Conservative offsets for the index, before the query's months are known. */
+export function dueOffsets(policy: PaymentPolicy): {
+	first: number;
+	last: number;
+} {
+	const grace = policy.grace ?? 0;
+	// Business-day grace always ends on an open day, so there is no roll.
+	if (policy.graceUnit === "businessDays" && grace > 0)
+		return { first: -grace * MAX_RUN, last: -grace };
+	const roll = policy.roll ?? "none";
+	return {
+		first: -grace - (roll === "none" || roll === "preceding" ? 0 : MAX_RUN - 1),
+		last: -grace + (roll === "none" || roll === "following" ? 0 : MAX_RUN - 1),
+	};
+}
+
+/** Invert the roll on the dates after grace, then subtract grace to find the inputs. */
 export function dueWindow(
 	lo: EpochDay,
 	hi: EpochDay,
@@ -432,22 +456,24 @@ export function dueWindow(
 	to: EpochDay = Infinity,
 ): { first: EpochDay; last: EpochDay } {
 	const grace = policy.grace ?? 0;
-	const business = policy.graceUnit === "businessDays" && grace > 0;
-	// Positive business-day grace always ends on an open day, so even
-	// the conservative window needs no extra reach for a roll.
-	const roll = business ? "none" : (policy.roll ?? "none");
-	const left = lo - (roll === "none" || roll === "preceding" ? 0 : MAX_RUN - 1);
-	const right =
-		hi + (roll === "none" || roll === "following" ? 0 : MAX_RUN - 1);
-	if (!calendar)
-		return {
-			first: left - grace * (business ? MAX_RUN : 1),
-			last: right - grace,
-		};
-	if (business)
-		return businessWindow(lo, hi, from, to, grace, (day) =>
-			calendar.isBusinessDay(day),
-		);
+	const offsets = dueOffsets(policy);
+	if (policy.graceUnit === "businessDays" && grace > 0)
+		return calendar
+			? businessWindow(lo, hi, from, to, grace, (day) =>
+					calendar.isBusinessDay(day),
+				)
+			: { first: lo + offsets.first, last: hi + offsets.last };
+	// A modified roll can cross a month boundary only in its fallback
+	// direction. Exclude impossible moves before consulting their calendars.
+	let left = lo + offsets.first + grace;
+	let right = hi + offsets.last + grace;
+	if (policy.roll === "modifiedFollowing" && Number.isFinite(lo))
+		left = lo - fromEpochDay(lo).day + 1;
+	if (policy.roll === "modifiedPreceding" && Number.isFinite(hi)) {
+		const { year, month, day } = fromEpochDay(hi);
+		right = hi + daysInMonth(year, month) - day;
+	}
+	if (!calendar) return { first: left - grace, last: right - grace };
 	// A roll cannot cross a business day.
 	let first = lo,
 		last = hi;
@@ -484,14 +510,10 @@ export function dueDay(
 			return step(result, 1, calendar);
 		case "preceding":
 			return step(result, -1, calendar);
-		case "modifiedFollowing": {
-			const next = step(result, 1, calendar);
-			return sameMonth(next, result) ? next : step(result, -1, calendar);
-		}
-		case "modifiedPreceding": {
-			const previous = step(result, -1, calendar);
-			return sameMonth(previous, result) ? previous : step(result, 1, calendar);
-		}
+		case "modifiedFollowing":
+			return step(result, 1, calendar, true);
+		case "modifiedPreceding":
+			return step(result, -1, calendar, true);
 		default:
 			// "none": the date stays, business day or not.
 			return result;

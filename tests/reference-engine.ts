@@ -24,11 +24,13 @@ const compare = (a: Day | string, b: Day | string) =>
 /** Roll only after counting grace. Track the dates for which holiday information mattered. */
 function payment(day: Day, policy: PaymentPolicy, calendar: ReferenceCalendar) {
 	let provisional = false;
-	const roll = (start: Day, direction: number) => {
+	const roll = (start: Day, direction: number, modified = false): Day => {
 		let d = start;
 		for (let i = 0; i < 366; i++) {
 			if (!calendar.weekend(d) && calendar.uncertain(d)) provisional = true;
 			if (calendar.open(d)) return d;
+			if (modified && d.day === (direction > 0 ? d.daysInMonth : 1))
+				return roll(start, -direction);
 			d = d.add({ days: direction });
 		}
 		throw new Error("No working day in the reference calendar");
@@ -43,12 +45,7 @@ function payment(day: Day, policy: PaymentPolicy, calendar: ReferenceCalendar) {
 			policy.roll === "following" || policy.roll === "modifiedFollowing"
 				? 1
 				: -1;
-		due = roll(day, direction);
-		if (
-			policy.roll.startsWith("modified") &&
-			(day.month !== due.month || day.year !== due.year)
-		)
-			due = roll(day, -direction);
+		due = roll(day, direction, policy.roll.startsWith("modified"));
 	}
 	return { dueDate: due.toString(), provisional };
 }
