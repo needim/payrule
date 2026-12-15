@@ -532,10 +532,12 @@ describe("materializing only the payments selected", () => {
 		});
 		const between: typeof plan.between = (...args) =>
 			plan.between(...args).filter((o) => !o.patch?.paid);
-		const entries = [{ key: "rent", series: { ...plan, between } }];
-		expect(engine.upcoming(entries, date, 1).map((o) => o.date)).toEqual([
-			"2026-12-31",
-		]);
+		for (const series of [{ ...plan, between }, { between }]) {
+			const entries = [{ key: "rent", series }];
+			expect(engine.upcoming(entries, date, 1).map((o) => o.date)).toEqual([
+				"2026-12-31",
+			]);
+		}
 	});
 
 	it("finds the previous business day without searching the previous year first", () => {
