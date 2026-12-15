@@ -2,11 +2,12 @@ import type { ReadDay } from "./adapters";
 import type { Engine, SeriesDiff } from "./api";
 import type { EpochDay } from "./calendar";
 import { sameValue } from "./patch";
-import { type Series, copyRule } from "./records";
+import type { Series } from "./records";
 import type { Found } from "./ranges";
 import type { Rule } from "./rule";
 import { boundary } from "./search";
 import { DAYS, type InternalSeries, type Occurrence } from "./series";
+import { parseWeekday } from "./weekdays";
 
 /** How far apart an occurrence of an old schedule and its counterpart in the new one may be. */
 const PAIR_DAYS = 15;
@@ -18,14 +19,27 @@ export function compareSeries<D>(
 	compile: <P>(s: Series<D, P>) => InternalSeries<D, P>,
 	toDay: ReadDay<D>,
 ): Engine<D>["diff"] {
-	// Shared records are common after an edit. After a reload compare the
-	// actual rule fields, reading adapter dates as civil days.
+	// A reload may fill in defaults or reorder selectors. Neither changes
+	// the originals, so pairing can still skip that part of the history.
 	const optionalDay = (date: D | null | undefined) =>
 		date == null ? null : toDay(date, "date");
+	const selectors = (values: readonly (number | string)[] | null | undefined) =>
+		[...new Set(values)].sort((a, b) => (a < b ? -1 : 1));
 	const ruleFields = (rule: Rule<D> | null | undefined, ignoreEnd: boolean) =>
 		rule && {
-			...copyRule(rule),
-			count: ignoreEnd ? null : rule.count,
+			freq: rule.freq,
+			interval: rule.interval ?? 1,
+			byWeekday: selectors(
+				rule.byWeekday?.map((spec) => JSON.stringify(parseWeekday(spec))),
+			),
+			byMonthDay: selectors(rule.byMonthDay),
+			byMonth: selectors(rule.byMonth),
+			bySetPos: selectors(rule.bySetPos),
+			byDayType: rule.byDayType ?? null,
+			setPosScope: rule.setPosScope ?? "period",
+			skip: rule.skip ?? "backward",
+			weekStart: rule.weekStart ?? "MO",
+			count: ignoreEnd ? null : (rule.count ?? null),
 			until: ignoreEnd ? null : optionalDay(rule.until),
 		};
 	const sameRule = (

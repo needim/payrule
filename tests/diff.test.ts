@@ -276,6 +276,79 @@ describe("diff", () => {
 		expect(Math.min(...years)).toBeGreaterThanOrEqual(2023);
 	});
 
+	it.each([
+		{
+			before: { freq: "daily" },
+			after: {
+				freq: "daily",
+				interval: 1,
+				count: null,
+				until: null,
+				byWeekday: [],
+				byMonth: null,
+				byMonthDay: [],
+				bySetPos: null,
+				weekStart: "MO",
+				skip: "backward",
+				setPosScope: "period",
+			},
+		},
+		{
+			before: {
+				freq: "monthly",
+				byMonth: [1, 2],
+				byWeekday: ["1MO", "-1FR"],
+				byMonthDay: [6, 31],
+				bySetPos: [1, -1],
+			},
+			after: {
+				freq: "monthly",
+				byMonth: [2, 1, 2],
+				byWeekday: ["-1FR", "+1MO", "1MO"],
+				byMonthDay: [31, 6, 6],
+				bySetPos: [-1, 1],
+			},
+		},
+	] satisfies { before: Rule; after: Rule }[])(
+		"skips equivalent historical selectors after reloading a $before.freq rule",
+		({ before, after }) => {
+			const local = createEngine({
+				calendars: {
+					default: {
+						holidays(year) {
+							throw new Error("Unavailable year " + year);
+						},
+					},
+				},
+			});
+			const first = "2026-01-01";
+			const last = "2026-03-31";
+			const plan = (history: Rule, day: number): Series => ({
+				start: "2020-01-01",
+				rule: { ...history, byDayType: "businessDay" },
+				changes: [
+					{
+						from: first,
+						rule: { freq: "monthly", byMonthDay: [day], count: 3 },
+					},
+				],
+			});
+			const old = plan(before, 1);
+			const updated = plan(after, 5);
+			const diff = local.diff(old, updated, first, last);
+			expect(moves(diff.changed)).toEqual([
+				"2026-01-01>2026-01-05",
+				"2026-02-01>2026-02-05",
+				"2026-03-01>2026-03-05",
+			]);
+			expect([diff.added, diff.removed]).toEqual([[], []]);
+			const changed = plan({ ...after, interval: 2 }, 5);
+			expect(() => local.diff(old, changed, first, last)).toThrow(
+				"Unavailable year 2019",
+			);
+		},
+	);
+
 	it("keeps the first difference when an end or an unsorted anchor precedes a later rule", () => {
 		const before: Series = { start: "2026-01-01", rule: { freq: "monthly" } };
 		const after: Series = {
