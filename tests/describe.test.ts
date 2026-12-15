@@ -886,6 +886,97 @@ describe("describeRule", () => {
 		);
 	});
 
+	it("only names the months an anchored day or week can reach", () => {
+		const weekly: Rule = { freq: "weekly", interval: 2319, byMonth: [1, 4] };
+		const daily: Rule = {
+			freq: "daily",
+			interval: 27,
+			byMonth: [1, 2],
+			byMonthDay: [29],
+			byWeekday: ["SU"],
+			skip: "omit",
+		};
+		for (const [rule, start, step] of [
+			[weekly, "2000-01-03", 2319 * 7],
+			[daily, "2000-01-01", 27],
+		] as const) {
+			const months = new Set<number>();
+			for (let n = 0; ; n += step) {
+				const date = new Date(Date.parse(start) + (n % 146097) * 86400000);
+				const month = date.getUTCMonth() + 1;
+				if (
+					rule.byMonth?.includes(month) &&
+					(rule === weekly ||
+						(date.getUTCDay() === 0 && date.getUTCDate() === 29))
+				)
+					months.add(month);
+				if ((n + step) % 146097 === 0) break;
+			}
+			expect([...months]).toEqual([1]);
+			const locale = (parts: RuleParts) => parts.months.join(",");
+			expect(describeRule(rule, { start, locale })).toBe("1");
+			expect(describeRule(rule, { locale })).toBe(rule.byMonth?.join(","));
+		}
+		expect(describeRule(weekly, { start: "2000-01-03" })).toBe(
+			"Every 2319 weeks on Monday in January",
+		);
+		expect(describeRule(daily, { start: "2000-01-01", locale: trLocale })).toBe(
+			"27 günde bir ocak ayının 29. günü, pazar gününe denk gelirse",
+		);
+		expect(
+			describeRule(
+				{
+					freq: "daily",
+					interval: 2,
+					byMonth: [1, 2, 3, 4],
+					byMonthDay: [31],
+					skip: "omit",
+				},
+				{ start: "2026-01-01" },
+			),
+		).toBe("Every 2 days on the 31st in January and March");
+	});
+
+	it("keeps the source of a forward spill and both months of a split week's position", () => {
+		const cases: [Rule, string, string, string][] = [
+			[
+				{
+					freq: "daily",
+					interval: 2319,
+					byMonth: [2, 4],
+					byMonthDay: [31],
+					skip: "forward",
+				},
+				"2000-03-01",
+				"2400-03-01",
+				"2",
+			],
+			[
+				{
+					freq: "weekly",
+					interval: 2319,
+					byWeekday: ["MO", "SU"],
+					byMonth: [1, 2, 5],
+					bySetPos: [2],
+				},
+				"2000-01-31",
+				"2000-02-06",
+				"1,2",
+			],
+		];
+		for (const [rule, start, first, months] of cases) {
+			expect(engine.compile({ start, rule }).originals().next().value).toBe(
+				first,
+			);
+			expect(
+				describeRule(rule, {
+					start,
+					locale: (p) => (p.empty ? "none" : p.months.join(",")),
+				}),
+			).toBe(months);
+		}
+	});
+
 	it("leaves one weekday open when counting the most possible weekend days", () => {
 		const custom = createEngine({
 			calendars: { default: { weekendDays: [1, 2, 3, 4, 5, 6] } },

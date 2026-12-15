@@ -228,8 +228,30 @@ export function describeRule(
 				)
 			: null;
 	const named = [...new Set(rule.byMonth)];
+	// A day or week can cycle through only some of the named months.
+	// Probe source months separately so a forward spill still belongs to
+	// its source. Weekly positions must see both sides of a split week.
+	const checkMonths =
+		start &&
+		interval > 1 &&
+		named.length > 0 &&
+		(freq === "daily" || freq === "weekly");
+	const canReach = (month: number) => {
+		if (!checkMonths) return !reachable || reachable.has(month);
+		// Don't walk a full cycle for a date that even a leap year lacks.
+		if (
+			rule.skip === "omit" &&
+			monthDays.length &&
+			monthDays.every((day) => Math.abs(day) > daysInMonth(2000, month))
+		)
+			return false;
+		return hasPeriodMatch(
+			{ ...copyRule(rule), byMonth: [month], bySetPos: null },
+			start,
+		);
+	};
 	const months = named.length
-		? named.filter((m) => !reachable || reachable.has(m))
+		? named.filter(canReach)
 		: yearly && !picksDays && startMonth !== null
 			? [startMonth]
 			: [];
@@ -302,6 +324,7 @@ export function describeRule(
 	const checkPhase =
 		start !== null &&
 		interval > 1 &&
+		(!checkMonths || positions.length > 0) &&
 		(monthOrYear || named.length > 0 || monthDays.length > 0);
 	const checkPositions =
 		monthOrYear &&
