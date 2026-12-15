@@ -207,12 +207,13 @@ function moveHistory(
 		const to = e.patch?.deferredTo;
 		const target = to && pairs.get(to);
 		const prior = records.get(date);
-		// Resolve both agreed prices and personal discounts before moving
-		// a legacy replacement away from the date of its price change.
+		// A shortened chain can link an intermediate installment directly
+		// to the final payment. Resolve its price before moving either date.
 		const legacy =
-			replacements.has(e.date) &&
 			e.patch?.amount !== undefined &&
-			e.patch.paidAmount === undefined
+			e.patch.paidAmount === undefined &&
+			(replacements.has(e.date) ||
+				(e.cancelled && e.patch.deferredTo && before.isOriginal(e.date)))
 				? deferredPriceToStore(beforeEngine, entry, e.date)
 				: undefined;
 		// A calendar change or an outstanding deferral carries the rate

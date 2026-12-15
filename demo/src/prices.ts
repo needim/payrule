@@ -18,30 +18,39 @@ import {
 // Index the links before checking the calendar. A regular amount edit
 // needs no deferral lookup and should not count the whole plan.
 const sources = new WeakMap<EntrySeries, Map<string, string[]>>();
-function deferredSource(
-	engine: Engine<string>,
-	series: EntrySeries,
-	date: string,
-) {
+function deferredSource(engine: Engine<string>, entry: Entry, date: string) {
+	const { series } = entry;
 	let index = sources.get(series);
 	if (!index) {
 		index = new Map<string, string[]>();
 		for (const e of exceptionsOf(series)) {
 			const to = e.patch?.deferredTo;
-			if (!e.cancelled || !to || compareDates(e.date, to) >= 0) continue;
+			if (!e.cancelled || !to) continue;
 			const dates = index.get(to);
 			if (dates) dates.push(e.date);
-			else index.set(to, [e.date]);
+			else index.set(to, [to, e.date]);
 		}
-		// A shortened chain can point several cancellations at one payment.
-		// The latest source still on the current calendar supplied its price.
+		// Include the target itself. Restoring an earlier date can leave it
+		// before the other payments in the chain.
 		for (const dates of index.values())
 			dates.sort((a, b) => compareDates(b, a));
 		sources.set(series, index);
 	}
-	return index
-		.get(date)
-		?.find((source) => compiledOf(engine, series).isOriginal(source));
+	const previous = (target: string) =>
+		index
+			.get(target)
+			?.find(
+				(source) =>
+					compareDates(source, date) < 0 &&
+					compiledOf(engine, series).isOriginal(source),
+			);
+	const direct = previous(date);
+	if (direct) return direct;
+	// Restoring one payment can point every other cancellation at it.
+	// An intermediate installment can still inherit an earlier one's price.
+	const edit = exceptionOf(entry, date);
+	if (edit?.cancelled && edit.patch?.deferredTo)
+		return previous(edit.patch.deferredTo);
 }
 
 export function markPaid(
@@ -268,7 +277,7 @@ export function deferredPriceToStore(
 	if (
 		patch?.deferredAmount !== undefined ||
 		patch?.carriedAmount !== undefined ||
-		deferredSource(engine, entry.series, date) === undefined
+		deferredSource(engine, entry, date) === undefined
 	)
 		return undefined;
 	return protectedPrice(engine, entry, date) ?? null;
@@ -334,7 +343,7 @@ export function protectedPrice(
 	if (patch?.amount === undefined || patch.paidAmount !== undefined)
 		return undefined;
 	// Older entries store only the link and the amount on the replacement.
-	const source = deferredSource(engine, entry.series, date);
+	const source = deferredSource(engine, entry, date);
 	if (!source) return undefined;
 	const amount = amountOn(engine, entry, source);
 	if (

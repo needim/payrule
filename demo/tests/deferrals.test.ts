@@ -560,6 +560,69 @@ describe("each installment has at most one live payment", () => {
 			}
 		},
 	);
+	it.each([
+		[1000, 1000],
+		[700, 1500],
+	])(
+		"restores the agreed price beneath %i on a shortened legacy chain",
+		(amount, expected) => {
+			const entry = loan("monthly", jan, 5);
+			// January was deferred to April and then May. An older restore
+			// linked both cancellations directly to May without a price marker.
+			const links = [
+				{ date: jan, cancelled: true, patch: { deferredTo: may } },
+				{ date: apr, cancelled: true, patch: { amount, deferredTo: may } },
+			];
+			for (const order of [links, [...links].reverse()]) {
+				const legacy = only(
+					load({
+						...entry,
+						series: {
+							...entry.series,
+							changes: [{ from: feb, patch: { amount: 1500 } }],
+							exceptions: [...order, { date: feb, patch: { paid: true } }],
+						},
+					}),
+				);
+				for (const scope of ["one", "following"] as const) {
+					const stopped = only(
+						load(cancelOccurrence(engine, legacy, may, scope)),
+					);
+					for (const value of [
+						stopped,
+						restoreOccurrence(engine, stopped, apr),
+					]) {
+						const saved = only(load(resetOccurrence(engine, value, apr)));
+						expect(active(saved)).toEqual([
+							[feb, 1500, true],
+							["2026-03-05", 1500, false],
+							[apr, expected, false],
+						]);
+					}
+					const weekly = updateEntry(
+						engine,
+						stopped,
+						{
+							...draftOf(engine, stopped, today),
+							plan: { ...stopped.plan, repeat: "weekly" },
+						},
+						today,
+					);
+					const state = load(weekly);
+					const reset = reduce(state, {
+						type: "put",
+						entry: resetOccurrence(engine, only(state), "2026-01-26"),
+					});
+					const saved = only(load(only(reset)));
+					expect(
+						totals(monthRows(engine, [saved], "2026-01", today)),
+					).toMatchObject({ expense: 3000 + expected, spent: 1500 });
+					expect(deferredTo(engine, saved, jan)).toBe("2026-01-26");
+					expect(only(reduce(reset, { type: "undo" }))).toEqual(weekly);
+				}
+			}
+		},
+	);
 	it("does not create a hidden rate when the only later payment is protected", () => {
 		const postponed = deferPayment(engine, loan("monthly", jan, 2), jan);
 		const edited = changeAmount(engine, postponed, feb, 1300, "one");
