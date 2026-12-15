@@ -229,6 +229,36 @@ describe("replaying the settings a person edited", () => {
 		},
 	);
 
+	it.each<{ rule: Rule; update: Partial<ScheduleForm>; expected: string[] }>([
+		{
+			rule: { freq: "yearly", byWeekday: ["1FR"], bySetPos: [-1] },
+			update: { target: "TU" },
+			expected: ["2026-06-02", "2027-06-01", "2028-06-06"],
+		},
+		{
+			rule: { freq: "yearly", byMonthDay: [-2], bySetPos: [1] },
+			update: { position: -1 },
+			expected: ["2026-03-31", "2027-03-31", "2028-03-31"],
+		},
+	])(
+		"keeps the yearly selection when changing a monthly position in $rule",
+		async ({ rule, update, expected }) => {
+			const entry = seed({ ...rule, byMonth: [3, 6], count: 3 });
+			const changed = edit(entry, update);
+			expect(
+				previewSchedule(entry, changed, engine).dates.map((d) => d.date),
+			).toEqual(expected);
+			const [, after] = await reopen([
+				step({ type: "create", entry }),
+				step(changed),
+			]);
+			expect(after.skipped).toBeUndefined();
+			expect([...engine.compile(after.state.series).originals()]).toEqual(
+				expected,
+			);
+		},
+	);
+
 	it.each<{ rule: Rule; expected: string[] }>([
 		{
 			rule: { freq: "daily", byDayType: "businessDay" },

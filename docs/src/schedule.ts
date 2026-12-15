@@ -219,6 +219,17 @@ export function fromForm(
 			(key) => changes.includes(key) || replayed.includes(key),
 		);
 	const rule: Rule = keepDays ? { ...original } : { freq: form.freq };
+	// A numbered weekday in named months or a second-to-last calendar
+	// day supplies one candidate per month. A separate bySetPos can
+	// select among those candidates, e.g. the last of two first Fridays.
+	const monthlyPosition =
+		form.freq === "yearly" &&
+		original?.freq === "yearly" &&
+		original.bySetPos?.length &&
+		((original.byMonth?.length &&
+			original.byWeekday?.length === 1 &&
+			parseWeekday(original.byWeekday[0])?.n) ||
+			(original.byMonthDay?.length === 1 && original.byMonthDay[0] === -2));
 	// Keep a single position across the year when only its target or
 	// number changed. A numbered weekday without months counts in the year.
 	const yearlyPosition =
@@ -290,12 +301,12 @@ export function fromForm(
 				if (original.setPosScope) rule.setPosScope = original.setPosScope;
 			}
 		} else if (WEEKDAYS.some((w) => w.code === form.target)) {
-			if (yearlyPosition) {
+			if (yearlyPosition && !monthlyPosition) {
 				rule.byWeekday = [form.target as WeekdayCode];
 				rule.bySetPos = [form.position];
 			} else rule.byWeekday = [`${form.position}${form.target}` as WeekdaySpec];
 		} else if (form.target === "day") {
-			if (yearlyPosition) {
+			if (yearlyPosition && !monthlyPosition) {
 				// Select among all calendar days once across the chosen months.
 				rule.byWeekday = WEEKDAYS.map(({ code }) => code);
 				rule.bySetPos = [form.position];
@@ -304,6 +315,10 @@ export function fromForm(
 			rule.byDayType = form.target as Rule["byDayType"];
 			rule.bySetPos = [form.position];
 			if (form.freq === "yearly" && !yearlyPosition) rule.setPosScope = "month";
+		}
+		if (monthlyPosition && (rule.byWeekday || rule.byMonthDay)) {
+			rule.bySetPos = original.bySetPos;
+			if (original.setPosScope) rule.setPosScope = original.setPosScope;
 		}
 	}
 	delete rule.count;
