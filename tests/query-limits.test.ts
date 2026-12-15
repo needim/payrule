@@ -564,6 +564,74 @@ describe("materializing only the payments selected", () => {
 			},
 		});
 
+	it.each([false, true])(
+		"skips cancelled business days before checking a distant calendar (moved: %s)",
+		(moved) => {
+			const day = "2026-01-05";
+			const remote = "2031-01-06";
+			const local = only2026();
+			const series: Series = {
+				start: remote,
+				until: remote,
+				rule: { freq: "daily", byDayType: "businessDay" },
+				changes: [{ from: remote, shift: -1827 }],
+				exceptions: [
+					{ date: remote, cancelled: true, ...(moved && { moveTo: day }) },
+				],
+			};
+			const plan = local.compile(series);
+			for (const source of [series, plan, plan]) {
+				const items = [
+					{ key: "remote", series: source },
+					{ key: "rent", series: { start: day } },
+				];
+				for (const by of ["date", "dueDate"] as const) {
+					expect(
+						local.between(items, day, day, { by }).map((o) => o.key),
+					).toEqual(["rent"]);
+					expect(
+						local.upcoming(items, day, 1, { by }).map((o) => o.key),
+					).toEqual(["rent"]);
+				}
+				expect(
+					local.remindersBetween(items, day, day).map((o) => o.key),
+				).toEqual(["rent"]);
+				expect(() =>
+					local.between(items, day, day, { includeCancelled: true }),
+				).toThrow("Unneeded year 2030");
+			}
+		},
+	);
+
+	it("skips only the days whose date or due date is supplied by an exception", () => {
+		const local = only2026();
+		const last = "2026-12-31";
+		const next = "2027-01-01";
+		const later = "2027-01-04";
+		const plan = local.compile({
+			start: last,
+			rule: { freq: "daily", byDayType: "businessDay" },
+			exceptions: [{ date: next, dueDate: later }],
+		});
+		const due = { by: "dueDate" } as const;
+		expect(plan.between(last, next, due)).toEqual([plan.occurrence(last)]);
+		expect(() => plan.between(last, next)).toThrow("Unneeded year 2028");
+		expect(() => plan.between(later, later, due)).toThrow("Unneeded year 2028");
+	});
+
+	it("counts a cancelled first business day when selecting the second one", () => {
+		const first = "2026-05-04";
+		const next = "2026-05-05";
+		const plan = only2026(["2026-05-01"]).compile({
+			start,
+			rule: { freq: "monthly", byDayType: "businessDay", bySetPos: [1, 2] },
+			exceptions: [{ date: first, cancelled: true }],
+		});
+		expect(plan.between(first, "2026-05-31").map((o) => o.date)).toEqual([
+			next,
+		]);
+	});
+
 	it.each(["date", "dueDate"] as const)(
 		"stops a keyed %s search once earlier entries fill the first day's ties",
 		(by) => {
@@ -844,6 +912,88 @@ describe("materializing only the payments selected", () => {
 			expect(plan.between(due, due, { by: "dueDate" })).toEqual([expected]);
 		},
 	);
+
+	it.each([
+		["following", "2026-01-05"],
+		["preceding", "2026-01-07"],
+	] as const)(
+		"rules out a %s roll before opening the moved payment's original calendar",
+		(roll, moveTo) => {
+			const remote = "2031-01-06";
+			const day = "2026-01-06";
+			const series: Series = {
+				start: remote,
+				until: remote,
+				rule: { freq: "daily", byDayType: "businessDay" },
+				payment: { roll },
+				exceptions: [{ date: remote, moveTo }],
+			};
+			const local = only2026();
+			const plan = local.compile(series);
+			const due = { by: "dueDate" } as const;
+			const items = [
+				{ key: "remote", series: plan },
+				{ key: "rent", series: { start: day } },
+			];
+			expect(local.between(items, day, day, due).map((o) => o.key)).toEqual([
+				"rent",
+			]);
+			expect(local.upcoming(items, day, 1, due).map((o) => o.key)).toEqual([
+				"rent",
+			]);
+			expect(local.remindersBetween(items, day, day).map((o) => o.key)).toEqual(
+				["rent"],
+			);
+			// A miss for this query must not be cached as an orphan.
+			expect(() => plan.between(moveTo, moveTo, due)).toThrow(
+				"Unneeded year 2030",
+			);
+			expect(() =>
+				only2026([moveTo]).compile(series).between(day, day, due),
+			).toThrow("Unneeded year 2030");
+			const closed = createEngine({
+				calendars: {
+					default: { holidays: (year) => (year === 2026 ? [moveTo] : []) },
+				},
+			}).compile(series);
+			expect(closed.between(day, day, due)).toMatchObject([
+				{ originalDate: remote, date: moveTo, dueDate: day },
+			]);
+		},
+	);
+
+	it("ignores a weekend orphan without consulting either holiday year", () => {
+		const remote = "2031-01-05";
+		const plan = only2026().compile({
+			start: remote,
+			until: remote,
+			rule: { freq: "daily", byDayType: "businessDay" },
+			payment: { roll: "following" },
+			exceptions: [{ date: remote, moveTo: "2035-01-01" }],
+		});
+		expect(plan.between("2035-01-02", "2035-01-02", { by: "dueDate" })).toEqual(
+			[],
+		);
+	});
+
+	it("needs the moved date's roll only when the original is a business day", () => {
+		const original = "2026-01-05";
+		const moveTo = "2031-01-06";
+		const day = "2031-01-07";
+		const series: Series = {
+			start: original,
+			until: original,
+			rule: { freq: "daily", byDayType: "businessDay" },
+			payment: { roll: "following" },
+			exceptions: [{ date: original, moveTo }],
+		};
+		const due = { by: "dueDate" } as const;
+		const orphan = only2026([original]).compile(series);
+		expect(orphan.between(day, day, due)).toEqual([]);
+		expect(orphan.between(moveTo, day, due)).toEqual([]);
+		const active = only2026().compile(series);
+		expect(() => active.between(day, day, due)).toThrow("Unneeded year 2030");
+	});
 
 	it("skips the calendar when even the longest reminder offset cannot reach the first payment", () => {
 		const plan = only2026().compile({ start: "2028-01-01" });

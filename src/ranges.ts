@@ -76,7 +76,9 @@ export function indexRanges<P>({
 
 	// The exceptions that place an occurrence somewhere its original date doesn't say: range
 	// queries visit these, not every exception, so marking payments paid doesn't slow them.
-	const placing = [...exceptions].filter(
+	const stored = [...exceptions];
+	const cancelled = stored.some(([, e]) => e.cancelled);
+	const placing = stored.filter(
 		([, e]) => e.moveTo !== null || e.dueDate !== null,
 	);
 
@@ -128,21 +130,44 @@ export function indexRanges<P>({
 		if (p.hit !== undefined) return p.hit;
 		const window = placementWindow(p, lo, hi);
 		if (p.day < window.first || p.day > window.last) return null;
-		const segment = originalSegment(p.original);
+		const source =
+			p.applyPolicy &&
+			(p.day < lo || p.day > hi) &&
+			segments[firstSegment(p.original)];
+		if (source) {
+			// Reject impossible originals (including weekend orphans) before
+			// checking the roll. A possible business day may be years away,
+			// so don't load its holidays until the move can reach this window.
+			const probe = withoutHolidays(source);
+			if (segmentOriginals(probe, p.original, p.original).next().done) {
+				p.hit = null;
+				return null;
+			}
+			try {
+				const narrowed = dueWindow(
+					lo,
+					hi,
+					source.policy,
+					calendar,
+					p.day,
+					p.day,
+				);
+				if (p.day < narrowed.first || p.day > narrowed.last) return null;
+			} catch (error) {
+				// A move stored on a holiday has no occurrence to roll. Only
+				// discard the error if the original rule proves it's an orphan.
+				if (!source.businessDays || originalSegment(p.original)) throw error;
+				p.hit = null;
+				return null;
+			}
+		}
+		const segment =
+			source && !source.businessDays ? source : originalSegment(p.original);
 		if (!segment) {
 			p.hit = null;
 			return null;
 		}
-		let day = p.day;
-		if (p.applyPolicy) {
-			// Stop the inverse roll at this move's own date plus grace.
-			// Even a single extra day can require another calendar year.
-			if (day < lo || day > hi) {
-				const narrowed = dueWindow(lo, hi, segment.policy, calendar, day, day);
-				if (day < narrowed.first || day > narrowed.last) return null;
-			}
-			day = dueDay(day, segment.policy, calendar);
-		}
+		const day = p.applyPolicy ? dueDay(p.day, segment.policy, calendar) : p.day;
 		p.hit = {
 			day,
 			original: p.original,
@@ -160,39 +185,33 @@ export function indexRanges<P>({
 		byDue: boolean,
 		includeCancelled: boolean,
 	) {
-		const days = segmentOriginals(
+		const include = (original: EpochDay) => {
+			const e = exceptions.get(original);
+			return (
+				!e ||
+				(e.moveTo === null &&
+					(!byDue || e.dueDate === null) &&
+					(includeCancelled || !e.cancelled))
+			);
+		};
+		return segmentOriginals(
 			segment,
 			first - segment.shift,
 			last - segment.shift,
+			placing.length || (cancelled && !includeCancelled) ? include : undefined,
 		);
-		return exceptions.size
-			? filterOrdinaryDays(days, byDue, includeCancelled)
-			: days;
-	}
-
-	function* filterOrdinaryDays(
-		days: Generator<EpochDay>,
-		byDue: boolean,
-		includeCancelled: boolean,
-	) {
-		for (const original of days) {
-			const e = exceptions.get(original);
-			if (
-				e &&
-				(e.moveTo !== null ||
-					(byDue && e.dueDate !== null) ||
-					(e.cancelled && !includeCancelled))
-			)
-				continue;
-			yield original;
-		}
 	}
 
 	// Only use this superset to bound a search. The actual dates must
 	// still be selected with holidays and positions in effect.
 	const withoutHolidays = (segment: Segment<P>) =>
 		segment.weekdayCandidates
-			? { ...segment, rule: segment.weekdayCandidates, businessDays: false }
+			? {
+					...segment,
+					rule: segment.weekdayCandidates,
+					businessDays: false,
+					weekdayCandidates: null,
+				}
 			: segment;
 
 	// A distant end, cancelled installment or exact due date can leave a gap

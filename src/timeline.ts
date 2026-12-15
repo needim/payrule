@@ -74,6 +74,7 @@ export interface Timeline<P> {
 		segment: Segment<P>,
 		lo: EpochDay,
 		hi?: EpochDay,
+		include?: (original: EpochDay) => boolean,
 	) => Generator<EpochDay>;
 	originalSegment: (day: EpochDay) => Segment<P> | null;
 	originalDays: (from?: EpochDay, to?: EpochDay) => Generator<EpochDay>;
@@ -225,12 +226,17 @@ export function compileTimeline<D, P>(
 		segment: Segment<P>,
 		lo: EpochDay,
 		hi: EpochDay = Number.POSITIVE_INFINITY,
+		include?: (original: EpochDay) => boolean,
 	): Generator<EpochDay> {
 		const first = Math.max(lo, segment.from);
 		const end = Math.min(hi, segment.to);
 		if (first > end) return;
 		if (segment.single !== null) {
-			if (segment.single >= first && segment.single <= end)
+			if (
+				segment.single >= first &&
+				segment.single <= end &&
+				(!include || include(segment.single))
+			)
 				yield segment.single;
 			return;
 		}
@@ -247,6 +253,13 @@ export function compileTimeline<D, P>(
 			? Math.max(first, calendar.horizon)
 			: first;
 		const days: EpochDay[] = [];
+		// If exceptions rule out every possible weekday, this period needs no
+		// provider. Otherwise select positions over the full business calendar
+		// before removing any moved or cancelled payments.
+		const candidates = calendar.hasHolidayProvider && segment.weekdayCandidates;
+		const eligible =
+			include &&
+			((day: EpochDay) => day >= first && day <= end && include(day));
 		for (; ; i += compiled.step) {
 			const periodStart = compiled.periodStart(i);
 			if (periodStart > end) return;
@@ -261,13 +274,17 @@ export function compileTimeline<D, P>(
 					return;
 				}
 			}
+			if (candidates && eligible) {
+				days.length = candidates.days(i, days, first, end);
+				if (!days.some(eligible)) continue;
+			}
 			days.length = compiled.days(i, days, first, end);
 			for (const day of days) {
 				if (day < first || day <= last) continue;
 				if (day > end) return;
 				last = day;
 				quietSince = Math.max(quietSince, day);
-				yield day;
+				if (!include || include(day)) yield day;
 			}
 		}
 	}
