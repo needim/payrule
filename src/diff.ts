@@ -2,8 +2,9 @@ import type { ReadDay } from "./adapters";
 import type { Engine, SeriesDiff } from "./api";
 import type { EpochDay } from "./calendar";
 import { sameValue } from "./patch";
-import type { Change, Series } from "./records";
+import { type Change, type Series, copyRule } from "./records";
 import type { Found } from "./ranges";
+import type { Rule } from "./rule";
 import { boundary } from "./search";
 import { DAYS, type InternalSeries, type Occurrence } from "./series";
 
@@ -17,12 +18,27 @@ export function compareSeries<D>(
 	compile: <P>(s: Series<D, P>) => InternalSeries<D, P>,
 	toDay: ReadDay<D>,
 ): Engine<D>["diff"] {
-	// Only rules, anchors and the series end can change which originals exist.
-	// Edits share untouched records. Without a shared base, walk from the start.
-	function firstPossibleDifference<P>(a: Series<D, P>, b: Series<D, P>) {
+	// Shared records are common after an edit. After a reload compare the
+	// actual rule fields, reading adapter dates as civil days.
+	const optionalDay = (date: D | null | undefined) =>
+		date == null ? null : toDay(date, "date");
+	const ruleFields = (rule: Rule<D> | null | undefined, ignoreEnd: boolean) =>
+		rule && {
+			...copyRule(rule),
+			count: ignoreEnd ? null : rule.count,
+			until: ignoreEnd ? null : optionalDay(rule.until),
+		};
+	const sameRule = (
+		a: Rule<D> | null | undefined,
+		b: Rule<D> | null | undefined,
+		ignoreEnd = false,
+	) => a === b || sameValue(ruleFields(a, ignoreEnd), ruleFields(b, ignoreEnd));
+
+	// Only rules and anchors can give each version originals the other lacks.
+	// A cutoff alone leaves one schedule a prefix of the other.
+	function pairingStart<P>(a: Series<D, P>, b: Series<D, P>) {
 		if (
-			a.rule !== b.rule ||
-			a.calendar !== b.calendar ||
+			(a.calendar ?? "default") !== (b.calendar ?? "default") ||
 			toDay(a.start, "start") !== toDay(b.start, "start")
 		)
 			return undefined;
@@ -30,19 +46,38 @@ export function compareSeries<D>(
 			(s.changes ?? []).filter((c) => c.rule !== undefined || c.start != null);
 		const left = schedule(a);
 		const right = schedule(b);
+		// With no restart or new anchor, count, until and a final pause
+		// can only trim the same sequence. There is no second side to pair.
+		const pause = (c: Change<D, P>) => c.rule === null;
+		const single = left.every(pause) && right.every(pause);
+		if (!sameRule(a.rule, b.rule, single)) return undefined;
+		if (single) return Infinity;
 		let shared = 0;
-		while (shared < left.length && left[shared] === right[shared]) shared++;
+		for (const change of left) {
+			const other = right[shared];
+			if (
+				!other ||
+				(change !== other &&
+					(toDay(change.from, "from") !== toDay(other.from, "from") ||
+						optionalDay(change.start) !== optionalDay(other.start) ||
+						!sameRule(change.rule, other.rule)))
+			)
+				break;
+			shared++;
+		}
 		// Storage order need not be chronological. Check every unshared change.
-		const edge = (s: Series<D, P>, changes: Change<D, P>[]) => {
-			let first =
-				s.until == null
-					? Number.POSITIVE_INFINITY
-					: toDay(s.until, "until") + 1;
+		const edge = (changes: Change<D, P>[]) => {
+			let first = Infinity;
 			for (const [i, change] of changes.entries())
 				if (i >= shared) first = Math.min(first, toDay(change.from, "from"));
 			return first;
 		};
-		return Math.min(edge(a, left), edge(b, right));
+		const first = Math.min(edge(left), edge(right));
+		const end = Math.min(
+			optionalDay(a.until) ?? Infinity,
+			optionalDay(b.until) ?? Infinity,
+		);
+		return first > end ? Infinity : first;
 	}
 
 	return function diff<P>(
@@ -79,18 +114,17 @@ export function compareSeries<D>(
 		// By original date: in the range on either side, the other looked up wherever it is.
 		// Whether an occurrence in the range has no counterpart by original date: only such
 		// a one can be removed, added, or in a pair with one that is.
-		let alone = false;
 		for (const [original, o] of olds) {
 			const match = news.get(original) ?? now.occurrence(o.originalDate);
 			news.delete(original);
-			if (!match) alone = true;
+			if (!match) result.removed.push(o);
 			else if (!same(o, match))
 				result.changed.push({ before: o, after: match });
 		}
 		for (const o of news.values()) {
 			const match = old.occurrence(o.originalDate);
 			// In the range now and not before: it differs, or it would have been in both.
-			if (!match) alone = true;
+			if (!match) result.added.push(o);
 			else result.changed.push({ before: match, after: o });
 		}
 		const orphaned = new Set(old.orphans().map((o) => day(o.date)));
@@ -104,7 +138,9 @@ export function compareSeries<D>(
 			);
 			return result;
 		};
-		if (!alone) return sorted();
+		if (!result.removed.length && !result.added.length) return sorted();
+		const scanFrom = pairingStart(before, after);
+		if (scanFrom === Infinity) return sorted();
 		// What has no counterpart: a new schedule gave the occurrences new original dates.
 		// The first occurrence each side has alone says which way the schedule moved and
 		// how far ("the 12th became the 31st": 19 days later), as long as that is less
@@ -127,7 +163,6 @@ export function compareSeries<D>(
 		let reach = Number.NEGATIVE_INFINITY;
 		for (const hits of [gone, come])
 			for (const hit of hits) reach = Math.max(reach, hit.original);
-		const scanFrom = firstPossibleDifference(before, after);
 		const firstLone = (side: typeof old, other: typeof old) => {
 			for (const original of side[DAYS].originals(scanFrom, reach)) {
 				if (!other[DAYS].at(original)) return side[DAYS].at(original);

@@ -29,6 +29,111 @@ describe("diff", () => {
 		});
 	});
 
+	it.each([false, true])(
+		"compares a cutoff and its removal without consulting other years (reload %s)",
+		(reload) => {
+			const local = createEngine({
+				calendars: {
+					default: {
+						holidays(year) {
+							if (year < 2025 || year > 2027)
+								throw new Error("Unneeded year " + year);
+							return [];
+						},
+					},
+				},
+			});
+			const first = "2026-05-29";
+			const last = "2026-06-02";
+			const plan: Series = {
+				start: "2026-01-01",
+				rule: { freq: "daily", byDayType: "businessDay" },
+				changes: [
+					{ from: "2026-03-01", start: "2026-03-02" },
+					{
+						from: "2026-05-01",
+						rule: { freq: "daily", byDayType: "businessDay" },
+					},
+				],
+				exceptions: [{ date: last, cancelled: true, moveTo: "2026-06-01" }],
+			};
+			const ended = local.editOccurrence(
+				local.endBefore(plan, "2026-06-01"),
+				first,
+				{ patch: { paid: true } },
+			);
+			const before = reload ? structuredClone(plan) : plan;
+			const cut = local.diff(before, ended, first, last);
+			expect(cut.removed.map((o) => [o.originalDate, o.cancelled])).toEqual([
+				["2026-06-01", false],
+				[last, true],
+			]);
+			expect(cut.changed).toMatchObject([
+				{ after: { originalDate: first, patch: { paid: true } } },
+			]);
+			expect(cut.orphans.map((o) => o.date)).toEqual([last]);
+			expect(cut.added).toEqual([]);
+			const resumed = local.diff(ended, before, first, last);
+			expect(resumed.added).toEqual(cut.removed);
+			expect(resumed.removed).toEqual([]);
+			expect(resumed.orphans).toEqual([]);
+		},
+	);
+
+	it.each(["rule", "anchor"])(
+		"still pairs two schedules with a different %s on the same boundary",
+		(field) => {
+			const plan = (day: number): Series => ({
+				...rent,
+				changes: [
+					{
+						from: "2026-06-01",
+						...(field === "rule"
+							? { rule: { freq: "monthly", byMonthDay: [day] } }
+							: { start: `2026-06-${day}` }),
+					},
+				],
+			});
+			const result = engine.diff(
+				plan(10),
+				plan(30),
+				"2026-06-01",
+				"2026-06-30",
+			);
+			expect(moves(result.changed)).toEqual(["2026-06-10>2026-06-30"]);
+			expect([result.removed, result.added]).toEqual([[], []]);
+		},
+	);
+
+	it("treats a rule end, count or final pause as a cutoff in a single phase", () => {
+		const start = "2026-05-27";
+		const rule: Rule = { freq: "daily", byDayType: "businessDay" };
+		const open = { start, rule };
+		const first = "2026-06-01";
+		const last = "2026-06-02";
+		for (const cut of [
+			{ start, rule: { ...rule, until: first } },
+			{ start, rule: { ...rule, count: 4 } },
+			{ start, rule, changes: [{ from: last, rule: null }] },
+			{ start, rule, calendar: "default", until: first },
+		] satisfies Series[]) {
+			const local = createEngine({
+				calendars: {
+					default: {
+						holidays(year) {
+							if (year < 2025 || year > 2027)
+								throw new Error("Unneeded year " + year);
+							return [];
+						},
+					},
+				},
+			});
+			const ended = local.diff(open, cut, first, last);
+			expect(ended.removed.map((o) => o.originalDate)).toEqual([last]);
+			expect(local.diff(cut, open, first, last).added).toEqual(ended.removed);
+		}
+	});
+
 	it("skips the shared years of a schedule when looking for the first moved payment", () => {
 		const years = new Set<number>();
 		const local = createEngine({
