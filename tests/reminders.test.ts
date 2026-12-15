@@ -131,6 +131,48 @@ describe("reminders counted back from the final due date", () => {
 		).toEqual(["2023-12-31"]);
 	});
 
+	it("does not load the calendar of an entry with reminders turned off", () => {
+		const source = createEngine({
+			calendars: {
+				remote: {
+					holidays() {
+						throw new Error("Unavailable calendar");
+					},
+				},
+			},
+		});
+		const remote = {
+			key: "off",
+			series: {
+				start: due,
+				calendar: "remote",
+				rule: { freq: "daily", count: 1, byDayType: "businessDay" },
+			},
+		} as const;
+		const on = { key: "on", series: { start: due } };
+		const off = { before: [] };
+		expect(
+			source.remindersBetween([{ ...remote, reminders: off }, on], due, due),
+		).toMatchObject([{ key: "on", reminderDate: due }]);
+		expect(
+			source.remindersBetween(
+				[remote, { ...on, reminders: { before: [0] } }],
+				due,
+				due,
+				off,
+			),
+		).toMatchObject([{ key: "on", reminderDate: due }]);
+		expect(() =>
+			source.remindersBetween([on], due, due, {
+				before: [],
+				unit: "weeks" as never,
+			}),
+		).toThrow(/unit/);
+		expect(() => source.remindersBetween([remote], due, due)).toThrow(
+			/Unavailable/,
+		);
+	});
+
 	it("respects custom reminders on a copy of a compiled series", () => {
 		const series = {
 			...engine.compile({ start: due }),

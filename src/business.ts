@@ -369,6 +369,18 @@ function businessWindow(
 	};
 }
 
+/** Validate even a disabled schedule before skipping it in a keyed query. */
+export function checkReminderOptions(
+	options: ReminderOptions,
+): "days" | "businessDays" {
+	if (!Array.isArray(options?.before))
+		throw new PayruleError("before must be an array of reminder offsets");
+	const { unit = "days" } = options;
+	if (unit !== "days" && unit !== "businessDays")
+		throw new PayruleError("Reminder unit must be days or businessDays");
+	return unit;
+}
+
 /** Copy the offsets once so a prepared query is independent of later edits. */
 export function prepareReminders(
 	options: ReminderOptions,
@@ -385,11 +397,7 @@ export function prepareReminders(
 		to: EpochDay,
 	): { first: EpochDay; last: EpochDay };
 } {
-	if (!Array.isArray(options?.before))
-		throw new PayruleError("before must be an array of reminder offsets");
-	const { unit = "days" } = options;
-	if (unit !== "days" && unit !== "businessDays")
-		throw new PayruleError("Reminder unit must be days or businessDays");
+	const unit = checkReminderOptions(options);
 	const before = [...new Set(options.before)];
 	for (const offset of before)
 		if (!Number.isInteger(offset) || offset < 0 || offset > MAX_PAYMENT_OFFSET)

@@ -21,6 +21,15 @@ const rent: Series<string, Bill> = {
 };
 
 describe("upcoming", () => {
+	it("does not consume the entry list when no payments were requested", () => {
+		const start = "2026-01-01";
+		const entries = [{ key: 1, series: { start } }].values();
+		expect(engine.upcoming(entries, start, 0)).toEqual([]);
+		expect(engine.upcoming(entries, start, 1)).toMatchObject([
+			{ key: 1, originalDate: start },
+		]);
+	});
+
 	it("respects a replacement between on a copy of a compiled plan", () => {
 		const start = "2026-01-01";
 		const plan = engine.compile<Bill>({

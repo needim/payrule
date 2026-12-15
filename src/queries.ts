@@ -5,7 +5,7 @@ import {
 	skippedLocalDay,
 } from "./adapters";
 import type { Engine, KeyedReminderSeries, KeyedSeries } from "./api";
-import type { ReminderOptions } from "./business";
+import { checkReminderOptions, type ReminderOptions } from "./business";
 import type { EpochDay } from "./calendar";
 import type { Series } from "./records";
 import {
@@ -62,13 +62,19 @@ export function queries<D>(
 			if (toDay(from, "from") > toDay(to, "to")) return [];
 			const found: { day: EpochDay; key: K; reminder: Reminder<D, P> }[] = [];
 			for (const { key, series, reminders } of items) {
+				const settings = reminders ?? options;
+				// Even compilation can load holidays for a counted rule.
+				if (settings?.before?.length === 0) {
+					checkReminderOptions(settings);
+					continue;
+				}
 				const compiled = isCompiled(series) ? series : compile(series);
 				const internal = (compiled as Partial<InternalSeries<D, P>>)[DAYS];
 				const plan =
 					internal && internal.reminders === compiled.reminders
 						? internal.view(adapter, dateOf)
 						: compiled;
-				const schedule = plan.reminders(reminders ?? options);
+				const schedule = plan.reminders(settings);
 				for (const reminder of schedule.between(from, to))
 					found.push({
 						day: toDay(reminder.reminderDate, "reminderDate"),
@@ -83,6 +89,7 @@ export function queries<D>(
 		upcoming(items, from, count, options) {
 			const first = toDay(from, "from");
 			checkCount(count);
+			if (!count) return [];
 			const list = prepare(items);
 			return upcomingRows(
 				first,
