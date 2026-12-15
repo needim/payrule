@@ -329,33 +329,40 @@ export function daysUntil(
 		: { count: dayDiff(today, dueDate), unit: "days" };
 }
 
-// A move or exact due has its own candidate. Keep ordinary originals in
-// order so we can look past any shifted or rolled into the past.
+// Within a constant shift, ordinary payments stay in original order.
+// A move or exact due date has its own candidate.
 function* ordinaryDates(
+	engine: Engine<string>,
 	entry: Entry,
-	plan: ReturnType<typeof compiledOf>,
+	series: Entry["series"],
 	today: string,
+	{ from, shift }: { from: string; shift: number },
+	until?: string,
 ) {
-	// An imported shift can carry an earlier original well into the future.
-	let from = today;
-	for (const change of entry.series.changes ?? []) {
-		const shift = change.shift ?? 0;
-		if (shift <= 0 || compareDates(change.from, from) >= 0) continue;
-		const first =
-			dayDiff(change.from, today) > shift
-				? addDays(today, -shift)
-				: change.from;
-		if (compareDates(first, from) < 0) from = first;
+	if (compareDates(from, today) < 0) {
+		if (shift <= 0) from = today;
+		else if (dayDiff(from, today) > shift) from = addDays(today, -shift);
 	}
-	for (const date of plan.originals(from)) {
-		const edit = exceptionOf(entry, date);
-		if (
-			!edit?.moveTo &&
-			!edit?.dueDate &&
-			!edit?.cancelled &&
-			!edit?.patch?.paid
-		)
-			yield date;
+	if (until && compareDates(from, until) >= 0) return;
+	// Even asking for the first original can step into the next rule if
+	// this phase is exhausted. Pause there before visiting its calendar.
+	const plan = until
+		? engine.compile({
+				...series,
+				changes: [
+					...(series.changes ?? []).filter(
+						(c) => compareDates(c.from, until) < 0,
+					),
+					{ from: until, rule: null },
+				],
+			})
+		: compiledOf(engine, series);
+	for (const original of plan.originals(from)) {
+		const edit = exceptionOf(entry, original);
+		if (edit?.moveTo || edit?.dueDate || edit?.cancelled || edit?.patch?.paid)
+			continue;
+		const date = shift ? plan.occurrence(original)?.date : original;
+		if (date && compareDates(date, today) >= 0) yield { original, date };
 	}
 }
 
@@ -377,25 +384,57 @@ export function nextDue(
 	// first so a later payment need not load another year's holidays.
 	const candidates: { date: string; due: () => string | undefined }[] = [];
 	for (const { key: entry, series } of plans) {
-		const plan = compiledOf(engine, series);
+		const dueOf = (date: string) => occurrenceAt(engine, series, date)?.dueDate;
 		for (const edit of exceptionsOf(series)) {
 			const date = edit.dueDate ?? edit.moveTo;
 			if (edit.cancelled || !date || compareDates(date, today) < 0) continue;
-			candidates.push({ date, due: () => plan.occurrence(edit.date)?.dueDate });
+			candidates.push({ date, due: () => dueOf(edit.date) });
 		}
-		const dates = ordinaryDates(entry, plan, today);
-		let step = dates.next();
-		if (step.done) continue;
-		candidates.push({
-			date: step.value,
-			due() {
-				while (!step.done) {
-					const due = plan.occurrence(step.value)?.dueDate;
-					if (due && compareDates(due, today) >= 0) return due;
-					step = dates.next();
+		const changes = orderedChanges(series);
+		let shift = 0;
+		let needsCalendar = series.rule?.byDayType === "businessDay";
+		const phases = [{ from: series.start, shift, needsCalendar }];
+		for (const change of changes) {
+			if (change.shift == null && change.rule?.byDayType !== "businessDay")
+				continue;
+			shift = change.shift ?? shift;
+			// Compiling a later phase also counts its predecessors.
+			needsCalendar ||= change.rule?.byDayType === "businessDay";
+			phases.push({ from: change.from, shift, needsCalendar });
+		}
+		// Compare shifted dates before asking for holidays. A later original
+		// can start a different shift and come due thousands of days sooner.
+		const unrolled = phases.some((phase) => phase.shift)
+			? {
+					...series,
+					payment: null,
+					changes: changes.map((change) => ({ ...change, payment: null })),
 				}
-			},
-		});
+			: series;
+		for (const [i, phase] of phases.entries()) {
+			const until = phases[i + 1]?.from;
+			if (phase.from === until) continue;
+			const dates = ordinaryDates(engine, entry, unrolled, today, phase, until);
+			// Counting a business-day phase can itself require a future
+			// calendar. Defer that walk until we need its first candidate.
+			const first = phase.needsCalendar ? undefined : dates.next();
+			if (first?.done) continue;
+			candidates.push({
+				date: first
+					? first.value.date
+					: phase.shift
+						? addDays(phase.from, phase.shift)
+						: phase.from,
+				due() {
+					let step = first ?? dates.next();
+					while (!step.done) {
+						const due = dueOf(step.value.original);
+						if (due && compareDates(due, today) >= 0) return due;
+						step = dates.next();
+					}
+				},
+			});
+		}
 	}
 	for (const candidate of candidates.sort((a, b) =>
 		compareDates(a.date, b.date),

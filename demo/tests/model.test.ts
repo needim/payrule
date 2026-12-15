@@ -442,6 +442,142 @@ describe("reading", () => {
 		},
 	);
 
+	test("an installment shifted into December is not a January candidate after a prepayment", () => {
+		const day = "2026-01-02";
+		const limited = createEngine({
+			calendars: {
+				tr: {
+					holidays(year) {
+						if (year < 2025) throw new Error("Missing year " + year);
+						return [];
+					},
+				},
+			},
+		});
+		const bill = createEntry("bill", {
+			...rent,
+			start: day,
+			plan: { repeat: "monthly", roll: "preceding", count: 2 },
+		});
+		const series = {
+			...bill.series,
+			changes: [{ from: day, shift: -2 }],
+			exceptions: [{ date: "2026-02-02", patch: { paid: true, amount: 750 } }],
+		};
+		const state = initialState(
+			JSON.stringify({ entries: [{ ...bill, series }], holidays: false }),
+			day,
+			"en",
+		);
+		expect(state.unreadable).toBeFalsy();
+		const { entries } = state;
+		const plain = makeEngine(false);
+		expect(monthRows(plain, entries, "2025-12", day)).toMatchObject([
+			{
+				status: "overdue",
+				amount: 1000,
+				occurrence: { originalDate: day, dueDate: "2025-12-31" },
+			},
+		]);
+		expect(totals(monthRows(limited, entries, "2026-01", day))).toMatchObject({
+			expense: 750,
+			spent: 750,
+		});
+		expect(
+			remindersDue(limited, entries, day, { before: 3, unit: "businessDays" }),
+		).toEqual([]);
+		expect(nextDue(limited, entries, day)).toBeNull();
+	});
+
+	test("the earlier shifted payment bounds the search even across a second shift", () => {
+		const day = "2026-01-02";
+		const limited = createEngine({
+			calendars: {
+				tr: {
+					holidays(year) {
+						if (year > 4100) throw new Error("Missing year " + year);
+						return [];
+					},
+				},
+			},
+		});
+		const bill = createEntry("bill", {
+			...rent,
+			start: day,
+			plan: { repeat: "monthly", roll: "following", count: 2 },
+		});
+		const series = {
+			...bill.series,
+			changes: [
+				{ from: "2026-02-02", shift: 5 * 146097, patch: { amount: 1250 } },
+				{ from: day, shift: 10 * 146097 },
+			],
+		};
+		const shifted = { ...bill, series };
+		const entries = [shifted];
+		expect(nextDue(limited, entries, day)).toMatchObject({
+			amount: 1250,
+			occurrence: { originalDate: "2026-02-02", dueDate: "4026-02-02" },
+		});
+		expect(forecast(limited, entries, "4026-02", 1, day)[0]).toMatchObject({
+			expense: 1250,
+			spent: 0,
+			net: -1250,
+		});
+		expect(() =>
+			nextDue(
+				limited,
+				[markPaid(makeEngine(false), shifted, "2026-02-02", true)],
+				day,
+			),
+		).toThrow(/Missing year/);
+	});
+
+	test("a later business-day count waits until the nearer payment is paid", () => {
+		const years: number[] = [];
+		const limited = createEngine({
+			calendars: {
+				tr: {
+					holidays(year) {
+						years.push(year);
+						if (year > 4100) throw new Error("Missing year " + year);
+						return [];
+					},
+				},
+			},
+		});
+		const day = "2026-01-02";
+		const bill = once("bill", day, 500, "expense");
+		const entry = {
+			...bill,
+			series: {
+				...bill.series,
+				payment: { roll: "following" as const },
+				changes: [
+					{ from: day, shift: 5 * 146097 },
+					{
+						from: "6026-01-02",
+						shift: 0,
+						rule: {
+							freq: "monthly",
+							byDayType: "businessDay",
+							bySetPos: [1],
+							count: 1,
+						} as const,
+					},
+					{ from: "7026-03-01", rule: { freq: "monthly" as const, count: 1 } },
+				],
+			},
+		};
+		expect(nextDue(limited, [entry], day)?.occurrence.dueDate).toBe(
+			"4026-01-02",
+		);
+		expect(years).toEqual([4025, 4026, 4027]);
+		expect(() =>
+			nextDue(limited, [markPaid(engine, entry, day, true)], day),
+		).toThrow("Missing year 6025");
+	});
+
 	test("a past original can be shifted beyond the upcoming search window", () => {
 		// Four hundred Gregorian years are 146097 days. Five cycles preserve April 1.
 		const start = "2020-04-01";
