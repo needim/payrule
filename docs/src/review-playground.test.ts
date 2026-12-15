@@ -94,6 +94,42 @@ describe("playground exports", () => {
 		run(exportTest(input));
 	});
 
+	it("reads a nested application amount once per generated snippet", () => {
+		let reads = 0;
+		const line = {
+			get amount() {
+				reads++;
+				return 125;
+			},
+		};
+		const patch = { amount: 125, lines: [[[[[line]]]]] };
+		const input = {
+			name: "Invoice",
+			title: "Move",
+			series: {
+				start,
+				exceptions: [{ date: start, patch, moveTo: "2025-12-31" }],
+			},
+			calendar: {},
+			from: "2025-12-31",
+			to: start,
+			occurrences: [
+				{ originalDate: start, date: "2025-12-31", dueDate: "2025-12-31" },
+			],
+		};
+		const code = exportCode(input);
+		expect(reads).toBe(1);
+		const test = exportTest(input);
+		expect(reads).toBe(2);
+		expect(run(code)).toMatchObject([
+			{
+				...input.occurrences[0],
+				patch: { amount: 125, lines: [[[[[{ amount: 125 }]]]]] },
+			},
+		]);
+		run(test);
+	});
+
 	it("type-checks mixed patches with a field named constructor", () => {
 		const invoice = { constructor: "Acme", note: 'Jane\'s "quote"\nRent' };
 		const state: PlaygroundState = {

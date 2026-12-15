@@ -43,11 +43,18 @@ export interface ExportInput {
 function literal(value: unknown, indent: string): string {
 	if (Array.isArray(value)) {
 		if (value.length === 0) return "[]";
-		const plain = value.every((v) => v === null || typeof v !== "object");
-		const inline = `[${value.map((v) => literal(v, indent)).join(", ")}]`;
-		if (plain && inline.length <= 60) return inline;
 		const inner = `${indent}\t`;
-		return `[\n${value.map((v) => `${inner}${literal(v, inner)},`).join("\n")}\n${indent}]`;
+		// Rendering children twice would double the work at every nesting level.
+		let plain = true;
+		const items = value.map((v) => {
+			if (v !== null && typeof v === "object") plain = false;
+			return literal(v, inner);
+		});
+		if (plain) {
+			const inline = `[${items.join(", ")}]`;
+			if (inline.length <= 60) return inline;
+		}
+		return `[\n${items.map((item) => `${inner}${item},`).join("\n")}\n${indent}]`;
 	}
 	if (value && typeof value === "object") {
 		const entries = Object.entries(value).filter(([, v]) => v !== undefined);
