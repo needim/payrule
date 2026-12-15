@@ -1,5 +1,6 @@
 import { termsAt } from "./timeline";
 import { addDays } from "../../shared/dates";
+import { compareDates } from "../../shared/series-days";
 import { mergePatch } from "../../src/patch";
 import {
 	addMonthsToYearMonth,
@@ -78,7 +79,7 @@ export function replacementSources(
 ) {
 	const sources: Record<string, string> = {};
 	for (const [from, to] of state[postponed] ?? []) {
-		if (to.date > date) continue;
+		if (compareDates(to.date, date) > 0) continue;
 		sources[to.date] = sources[from] ?? from;
 	}
 	return Object.fromEntries(
@@ -374,7 +375,7 @@ export function deferOccurrence(
 			"The replacement would take a hidden payment. Resume the series first.",
 		);
 	if (
-		(today && replacement.dueDate < today) ||
+		(today && compareDates(replacement.dueDate, today) < 0) ||
 		before.next(replacement.dueDate, { by: "dueDate", inclusive: true })
 	)
 		throw new Error(
@@ -550,7 +551,9 @@ export function setSchedule(
 				? state.series.payment
 				: (payment ?? undefined),
 		// Changes before the new start no longer apply.
-		changes: state.series.changes?.filter((c) => c.from >= start),
+		changes: state.series.changes?.filter(
+			(c) => compareDates(c.from, start) >= 0,
+		),
 	});
 	// A later phase can intentionally cut the base count short. A temporary
 	// stop only hides payments, so count them as they would appear on Resume.
@@ -596,7 +599,7 @@ export function scheduleAt(
 		const compiled = engine.compile(fullSchedule(series));
 		let remaining = 0;
 		for (const day of compiled.originals(original)) {
-			if (nextPhase && day >= nextPhase) break;
+			if (nextPhase && compareDates(day, nextPhase) >= 0) break;
 			if (++remaining === rule.count) break;
 		}
 		rule.count = remaining;
@@ -695,12 +698,12 @@ function changeEnd(
 			throw new Error("The schedule no longer includes this payment.");
 	}
 	const changes = next.series.changes ?? [];
-	const later = changes.filter((c) => c.from > original);
+	const later = changes.filter((c) => compareDates(c.from, original) > 0);
 	if (!rule.count || !later.some((c) => c.rule !== undefined)) return next;
 	// A longer count can push later schedules. Measure it from the same
 	// anchor, including the dates before the selection only in this probe.
 	// Starting the probe on a spill would lose the preceding month's date.
-	const start = anchor < original ? anchor : original;
+	const start = compareDates(anchor, original) < 0 ? anchor : original;
 	const calendar = state.series.calendar;
 	const repeats = withEnd(start === anchor ? source : rule);
 	const position = engine
@@ -716,8 +719,10 @@ function changeEnd(
 	return withSeries(next, {
 		...next.series,
 		changes: [
-			...changes.filter((c) => c.from <= original),
-			...(pushed.changes ?? []).filter((c) => c.from > original),
+			...changes.filter((c) => compareDates(c.from, original) <= 0),
+			...(pushed.changes ?? []).filter(
+				(c) => compareDates(c.from, original) > 0,
+			),
 		],
 	});
 }
@@ -767,7 +772,10 @@ export function scheduleFrom(
 		const paused = addChange(real, state, { from: original, rule: null });
 		const changes = paused.series.changes ?? [];
 		const conflict = changes.find(
-			(c) => c.rule !== undefined && c.from > original && c.from <= start,
+			(c) =>
+				c.rule !== undefined &&
+				compareDates(c.from, original) > 0 &&
+				compareDates(c.from, start) <= 0,
 		);
 		if (conflict)
 			throw new Error(
@@ -783,7 +791,7 @@ export function scheduleFrom(
 				start,
 				rule: inheritDate ? { freq: "daily", until: rule.until } : undefined,
 				calendar: state.series.calendar,
-				changes: changes.filter((c) => c.from >= start),
+				changes: changes.filter((c) => compareDates(c.from, start) >= 0),
 			},
 			start,
 			inheritDate ? withEnd(rule) : rule,
@@ -799,7 +807,7 @@ export function scheduleFrom(
 		return withSeries(paused, {
 			...paused.series,
 			changes: [
-				...changes.filter((c) => c.from < start),
+				...changes.filter((c) => compareDates(c.from, start) < 0),
 				...(tail.changes ?? []),
 			],
 		});

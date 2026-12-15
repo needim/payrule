@@ -1,4 +1,5 @@
 import { orderedChanges } from "../../shared/ordered-changes";
+import { compareDates } from "../../shared/series-days";
 import { mergePatch } from "../../src/patch";
 import type { Patch, PlaygroundSeries } from "./model";
 
@@ -20,7 +21,7 @@ export function termsAt(
 	let patch: Patch | undefined;
 	for (const change of orderedChanges(series)) {
 		if (change === through) break;
-		if (change.from > date) {
+		if (compareDates(change.from, date) > 0) {
 			if (change.rule !== undefined) {
 				nextPhase = change.from;
 				break;

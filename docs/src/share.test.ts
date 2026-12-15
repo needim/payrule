@@ -1,7 +1,8 @@
 import { expect, it } from "vite-plus/test";
 import { createEngine } from "../../src";
-import { initialState, scheduleAt } from "./model";
-import { newStory, replay, type Step } from "./story";
+import { deferCheck, initialState, scheduleAt } from "./model";
+import { bindPayments, newStory, replay, type Step } from "./story";
+import { buildRows } from "./support";
 import { SCENARIOS } from "./scenarios";
 import { decodeShared, encodeShared, type Shared } from "./share";
 
@@ -51,6 +52,92 @@ it("reads older links with a creation ID and keeps the scenario when sharing aga
 		expect(replay(reopened.steps, createEngine())[0].state).toEqual(entry);
 		expect(await decodeShared(await encodeShared(reopened))).toEqual(reopened);
 	}
+});
+
+it.each(["end", "both"] as const)(
+	"keeps the later phase when a %s edit pushes it into year 10000",
+	async (change) => {
+		const start = "9999-12-30";
+		const entry = {
+			data: { ...initialState.data, amount: 100 },
+			series: {
+				start,
+				rule: { freq: "daily", count: 1 },
+				changes: [
+					{
+						from: "9999-12-31",
+						rule: { freq: "monthly", count: 2 },
+						patch: { amount: 200 },
+					},
+				],
+			},
+		};
+		const steps = [
+			{ op: { type: "create", entry }, text: "Create" },
+			{
+				op: {
+					type: "scheduleFrom",
+					start,
+					date: start,
+					change,
+					rule: { freq: "daily", count: 3 },
+				},
+				text: "Extend",
+			},
+			{
+				op: { type: "setSchedule", start, rule: { freq: "weekly" } },
+				text: "Change the base",
+			},
+		];
+		const link = await decodeShared(plain({ ...sample, steps, selected: 2 }));
+		expect.assert(link);
+		const engine = createEngine();
+		for (const { state, skipped } of replay(link.steps, engine).slice(1)) {
+			expect(skipped).toBeUndefined();
+			const { rows } = buildRows(state, engine.compile(state.series), 6);
+			expect(
+				rows.map((row) => [
+					row.original,
+					row.data.amount,
+					row.segment,
+					row.changeStarts.length,
+				]),
+			).toEqual([
+				[start, 100, 0, 1],
+				["9999-12-31", 100, 0, 0],
+				["+010000-01-01", 100, 0, 0],
+				["+010000-01-31", 200, 1, 1],
+				["+010000-02-29", 200, 1, 0],
+			]);
+			expect(scheduleAt(state.series, engine, start).rule?.count).toBe(3);
+			expect(
+				scheduleAt(state.series, engine, "+010000-01-01").rule,
+			).toMatchObject({ freq: "daily", count: 1 });
+		}
+	},
+);
+
+it("keeps a new year's replacement out of the previous year's receipt", async () => {
+	const start = "9999-12-30";
+	const entry = {
+		data: initialState.data,
+		series: { start, rule: { freq: "daily", count: 2 } },
+	};
+	const steps = [
+		{ op: { type: "create", entry }, text: "Create" },
+		{ op: { type: "defer", date: start }, text: "Postpone" },
+	];
+	const link = await decodeShared(plain({ ...sample, steps, selected: 1 }));
+	expect.assert(link);
+	const engine = createEngine();
+	const [before, after] = replay(link.steps, engine);
+	expect(deferCheck(engine, before.state, start, start)).toBe("ok");
+	expect(after.skipped).toBeUndefined();
+	const receipt = bindPayments(after.state, {
+		op: { type: "paidUpTo", date: "9999-12-31" },
+		text: "Paid through December",
+	});
+	expect(receipt.replacements).toEqual({});
 });
 
 it("falls back before a broken calendar can reach the ledger", async () => {
