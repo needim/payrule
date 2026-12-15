@@ -18,9 +18,40 @@ const arg = (name: string): string => {
 	return value;
 };
 
+// Examples and draft comments don't explain a release. Keep inline code
+// spans for the API checks, including a literal comment marker in a span.
+function releaseProse(markdown: string) {
+	const lines: string[] = [];
+	let fence = "";
+	let comment = false;
+	for (let line of markdown.split(/\r\n?|\n/)) {
+		const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+		const run = marker?.[1] ?? "";
+		const info = marker?.[2] ?? "";
+		if (fence) {
+			// A closing fence uses the same character at least as many times.
+			if (run.startsWith(fence) && !info.trim()) fence = "";
+			continue;
+		}
+		if (!comment && run && (run.startsWith("~") || !info.includes("`"))) {
+			fence = run;
+			continue;
+		}
+		if (comment) line = "<!--" + line;
+		lines.push(
+			line.replace(/(`+).*?\1|<!--(?:.*?-->|.*$)/g, (part) => {
+				if (part.startsWith("`")) return part;
+				comment = !part.endsWith("-->");
+				return " ".repeat(part.length);
+			}),
+		);
+	}
+	return lines.join("\n");
+}
+
 const facts = JSON.parse(readFileSync(arg("facts"), "utf8")) as ReleaseFacts;
 const version = arg("version").replace(/^v/, "");
-const notes = readFileSync(arg("notes"), "utf8");
+const notes = releaseProse(readFileSync(arg("notes"), "utf8"));
 const problems: string[] = [];
 
 const next = parseVersion(version);
@@ -65,11 +96,12 @@ for (const { name } of [...facts.api.removed, ...facts.api.changed])
 
 if (facts.behaviour.changed.length > 0) {
 	let depth = 0;
-	const explained = notes.split(/\r?\n/).some((line) => {
-		const heading = /^(#{1,6})[ \t]+(.+)/.exec(line);
-		if (!heading) return depth > 0 && line.trim() !== "";
+	const explained = notes.split("\n").some((line) => {
+		const heading = /^ {0,3}(#{1,6})(?:[ \t]+(.*))?$/.exec(line);
+		if (!heading) return depth > 0 && /[\p{L}\p{N}]/u.test(line);
 		const level = heading[1]?.length ?? 0;
-		if (/^Behaviou?r changes$/i.test(heading[2]?.trim() ?? "")) depth = level;
+		if (/^Behaviou?r changes(?:[ \t]+#+)?$/i.test(heading[2]?.trim() ?? ""))
+			depth = level;
 		else if (level <= depth) depth = 0;
 		return false;
 	});
