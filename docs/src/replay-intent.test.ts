@@ -919,6 +919,59 @@ describe("keeping receipts attached to the original debt", () => {
 		expect(paid(await reopen(steps))).toEqual(expected);
 	});
 
+	it.each(["move", "count"] as const)(
+		"keeps later payments unchanged when removing Restore leaves the %s target cancelled",
+		async (kind) => {
+			const date = "2026-01-08";
+			const cancel = step({ type: "deleteOnly", date });
+			const restore = step({ type: "restore", date });
+			const restored = replay([create, cancel, restore], engine)[2].state;
+			const op =
+				kind === "move"
+					? followingEdit(date, { amount: 200 }, date, "2026-01-11")
+					: edit(restored, { count: 2 }, date);
+			const action = bindPayments(restored, step(op));
+			const payments = (state: PlaygroundState) => {
+				const plan = engine.compile(state.series);
+				return [...plan.originals()].flatMap((day) => {
+					const row = plan.occurrence(day)!;
+					return row.cancelled
+						? []
+						: [[row.date, row.patch?.amount ?? state.data.amount]];
+				});
+			};
+			const current = await reopen([create, cancel, restore, action]);
+			expect(current[3].skipped).toBeUndefined();
+			expect(payments(current[3].state)).toEqual(
+				kind === "move"
+					? [
+							[start, 100],
+							["2026-01-11", 200],
+							["2026-01-18", 200],
+							["2026-01-25", 200],
+						]
+					: [
+							[start, 100],
+							[date, 100],
+							["2026-01-15", 100],
+						],
+			);
+			const removed = [create, cancel, action];
+			for (const [, before, after] of [
+				replay(removed, engine),
+				await reopen(removed),
+			]) {
+				expect(after.skipped).toMatch(/cancelled/);
+				expect(after.state).toBe(before.state);
+				expect(payments(after.state)).toEqual([
+					[start, 100],
+					["2026-01-15", 100],
+					["2026-01-22", 100],
+				]);
+			}
+		},
+	);
+
 	it.each([
 		{ type: "undo", date: replacement },
 		{ type: "paid", date: replacement, paid: true },

@@ -156,7 +156,7 @@ function orphanDates(state: PlaygroundState, engine: Engine<string>) {
 		.map((e) => e.date);
 }
 
-export const targetsPayment = (op: Op) =>
+const needsActivePayment = (op: Op) =>
 	op.type === "paid" ||
 	op.type === "paidUpTo" ||
 	op.type === "editOnly" ||
@@ -166,8 +166,13 @@ export const targetsPayment = (op: Op) =>
 	(op.type === "scheduleFrom" && op.change !== undefined) ||
 	op.type === "defer" ||
 	op.type === "deleteOnly" ||
+	op.type === "undo";
+
+// Restore acts on a cancellation. A temporary end can hide a cancelled
+// installment and all later payments until Resume.
+export const targetsPayment = (op: Op) =>
+	needsActivePayment(op) ||
 	op.type === "deleteFollowing" ||
-	op.type === "undo" ||
 	op.type === "restore";
 
 /** Capture which debts and edits the user selected before replay changes the schedule. */
@@ -440,14 +445,7 @@ function applyStep(
 		}
 		// Removing Restore or reviving a skipped postponement can leave the
 		// original cancelled. A payment action cannot implicitly restore it.
-		if (
-			(op.type === "paid" ||
-				op.type === "paidUpTo" ||
-				op.type === "editOnly" ||
-				op.type === "deleteOnly" ||
-				op.type === "undo") &&
-			plan.occurrence(target)?.cancelled
-		)
+		if (needsActivePayment(op) && plan.occurrence(target)?.cancelled)
 			throw new Error(
 				isPostponed(state, target)
 					? POSTPONED_HINT
