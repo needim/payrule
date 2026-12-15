@@ -299,7 +299,7 @@ export function validatePolicy(policy: PaymentPolicy): string[] {
 const MAX_PAYMENT_OFFSET = 3660;
 
 /** Longest run of non-business days a roll steps over. */
-const MAX_RUN = 366;
+export const MAX_RUN: number = 366;
 
 function step(
 	day: EpochDay,
@@ -328,20 +328,42 @@ export function addBusinessDays(
 	return day;
 }
 
-/** Walk in reverse to bound a query. An endpoint can be synthetic, so stop at the
- * maximum possible travel instead of throwing inside an extended closure. */
-function businessDayBound(
-	day: EpochDay,
+/** Find the input days in [from, to] that can reach [lo, hi] after a positive
+ * business-day offset. For reminders we walk the same intervals in reverse. */
+function businessWindow(
+	lo: EpochDay,
+	hi: EpochDay,
+	from: EpochDay,
+	to: EpochDay,
 	count: number,
-	direction: 1 | -1,
-	calendar: BusinessCalendar,
-	limit = day + direction * count * MAX_RUN,
-): EpochDay {
-	while (count && day !== limit) {
-		day += direction;
-		if (calendar.isBusinessDay(day)) count--;
+	open: (day: EpochDay) => boolean,
+) {
+	const reach = count * MAX_RUN;
+	if (hi < from + count || lo > to + reach) return { first: 1, last: 0 };
+	// A synthetic endpoint can be years beyond the last payment. Count
+	// forward from that payment instead of reading the distant calendar.
+	if (hi > to + count) {
+		const limit = Math.min(hi, to + reach);
+		hi = to;
+		for (let n = count; n && hi < limit;) {
+			if (open(++hi)) n--;
+		}
+		if (hi < lo) return { first: 1, last: 0 };
 	}
-	return day;
+	// The offset excludes the input day. Use one cutoff on both sides
+	// so a window entirely inside a long closure stays empty.
+	const floor = Math.max(from, lo - reach);
+	const back = (day: EpochDay) => {
+		for (let n = count; n && day > floor;) {
+			day--;
+			if (day > floor && open(day)) n--;
+		}
+		return day;
+	};
+	return {
+		first: Math.max(from, back(lo)),
+		last: Math.min(to, back(hi + 1) - 1),
+	};
 }
 
 /** Copy the offsets once so a prepared query is independent of later edits. */
@@ -356,6 +378,8 @@ export function prepareReminders(
 		lo: EpochDay,
 		hi: EpochDay,
 		before: number,
+		from: EpochDay,
+		to: EpochDay,
 	): { first: EpochDay; last: EpochDay };
 } {
 	if (!Array.isArray(options?.before))
@@ -374,16 +398,12 @@ export function prepareReminders(
 		unit,
 		day: (due, n) =>
 			unit === "days" ? due - n : addBusinessDays(due, -n, calendar),
-		window(lo, hi, n) {
+		window(lo, hi, n, from, to) {
 			if (unit === "days" || !n) return { first: lo + n, last: hi + n };
-			// The nth open day counted back excludes the due day itself. At least n open
-			// days must have elapsed since lo, but fewer than n since the end of hi.
-			// A Friday reminder can therefore cover Saturday, Sunday and Monday dues.
-			const last = businessDayBound(hi, n, 1, calendar);
-			// Use the same cutoff on both sides. A closed range cannot have a
-			// reminder even when the forward search runs out of days.
-			const first = businessDayBound(lo - 1, n, 1, calendar, last) + 1;
-			return { first, last };
+			const { first, last } = businessWindow(-hi, -lo, -to, -from, n, (day) =>
+				calendar.isBusinessDay(-day),
+			);
+			return { first: -last, last: -first };
 		},
 	};
 }
@@ -397,6 +417,8 @@ export function dueWindow(
 	hi: EpochDay,
 	policy: PaymentPolicy,
 	calendar?: BusinessCalendar,
+	from: EpochDay = -Infinity,
+	to: EpochDay = Infinity,
 ): { first: EpochDay; last: EpochDay } {
 	const grace = policy.grace ?? 0;
 	const roll = policy.roll ?? "none";
@@ -409,17 +431,23 @@ export function dueWindow(
 			first: left - grace * (business ? MAX_RUN : 1),
 			last: right - grace,
 		};
-	// A roll cannot cross a business day. Reverse a business-day grace by counting open
-	// days backward, with the same maximum travel as the corresponding forward steps.
+	// A positive business-day grace already ends on an open day.
+	if (business)
+		return businessWindow(lo, hi, from, to, grace, (day) =>
+			calendar.isBusinessDay(day),
+		);
+	// A roll cannot cross a business day.
 	let first = lo,
 		last = hi;
-	while (first > left && !calendar.isBusinessDay(first - 1)) first--;
-	while (last < right && !calendar.isBusinessDay(last + 1)) last++;
-	if (!business) return { first: first - grace, last: last - grace };
-	return {
-		first: businessDayBound(first, grace, -1, calendar),
-		last: businessDayBound(last + 1, grace, -1, calendar) - 1,
-	};
+	while (
+		first > left &&
+		first > from + grace &&
+		!calendar.isBusinessDay(first - 1)
+	)
+		first--;
+	while (last < right && last < to + grace && !calendar.isBusinessDay(last + 1))
+		last++;
+	return { first: first - grace, last: last - grace };
 }
 
 /** Whether two days are in the same month of the same year. */

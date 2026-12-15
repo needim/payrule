@@ -1857,6 +1857,24 @@
 				"to": "2026-04-01",
 				"includeCancelled": true
 			}
+		},
+		{
+			"name": "An exact final due date stays separate from the moved payment's ninety business days",
+			"calendar": {},
+			"series": {
+				"start": "2026-01-01",
+				"rule": { "freq": "daily", "count": 2 },
+				"payment": { "grace": 90, "graceUnit": "businessDays" },
+				"exceptions": [
+					{ "date": "2026-01-01", "moveTo": "2026-01-02" },
+					{ "date": "2026-01-02", "dueDate": "2030-05-01" }
+				]
+			},
+			"query": {
+				"from": "2026-05-08",
+				"to": "2030-05-01",
+				"by": "dueDate"
+			}
 		}
 	]
 }

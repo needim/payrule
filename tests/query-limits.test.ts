@@ -385,6 +385,105 @@ describe("materializing only the payments selected", () => {
 		]);
 		expect(asked).toEqual([2025, 2026, 2027]);
 	});
+	it.each([false, true])(
+		"bounds inverse business-day searches to finite payment dates (moved: %s)",
+		(moved) => {
+			const due = { by: "dueDate" } as const;
+			const later = "2030-05-01";
+			const bill: Series = {
+				start,
+				rule: { freq: "daily", count: 2 },
+				payment: { grace: 90, graceUnit: "businessDays" },
+				exceptions: [
+					...(moved ? [{ date: start, moveTo: "2026-01-02" }] : []),
+					{ date: "2026-01-02", dueDate: later },
+				],
+			};
+			const engine = createEngine({
+				calendars: {
+					default: {
+						holidays(year) {
+							if (year < 2025 || year > 2027)
+								throw new Error("Unneeded year " + year);
+							return [];
+						},
+					},
+				},
+			});
+			// Eighteen work weeks after Thursday 1 or Friday 2 January.
+			const early = moved ? "2026-05-08" : "2026-05-07";
+			const plan = engine.compile(bill);
+			for (let i = 0; i < 2; i++) {
+				const reminders = plan.reminders({ before: [2], unit: "businessDays" });
+				expect(reminders.between("2040-01-01", "2040-01-02")).toEqual([]);
+				expect(
+					reminders
+						.between("1990-01-01", "2026-12-31")
+						.map((o) => o.reminderDate),
+				).toEqual([moved ? "2026-05-06" : "2026-05-05"]);
+				expect(plan.between("2040-01-01", "2040-01-02", due)).toEqual([]);
+				expect(plan.next("2040-01-01", due)).toBeNull();
+				expect(plan.previous("2060-01-01", due)?.dueDate).toBe(later);
+				expect(plan.upcoming(start, 2, due).map((o) => o.dueDate)).toEqual([
+					early,
+					later,
+				]);
+				expect(
+					plan.between(early, "2060-01-01", due).map((o) => o.dueDate),
+				).toEqual([early, later]);
+				expect(plan.between(early, early, due)).toEqual([
+					plan.occurrence(start),
+				]);
+			}
+		},
+	);
+
+	it("keeps the final exact due date out of an earlier installment's business-day grace", () => {
+		for (const interval of [1, 14]) {
+			const engine = createEngine({
+				calendars: {
+					default: {
+						holidays(year) {
+							if (year < 2025 || year > 2027)
+								throw new Error("Unneeded year " + year);
+							return [];
+						},
+					},
+				},
+			});
+			const date = interval === 1 ? "2027-01-01" : "2040-01-01";
+			const dueDate = "2030-05-01";
+			const plan = engine.compile({
+				start,
+				rule: { freq: "yearly", count: 2, interval },
+				payment: { grace: 90, graceUnit: "businessDays" },
+				exceptions: [{ date, dueDate }],
+			});
+			expect(plan.between(dueDate, dueDate, { by: "dueDate" })).toEqual([
+				plan.occurrence(date),
+			]);
+			expect(plan.occurrence(start)?.dueDate).toBe("2026-05-07");
+		}
+	});
+
+	it("rolls both weekend moves to the same Monday without any business-day grace", () => {
+		const plan = createEngine().compile({
+			start,
+			rule: { freq: "monthly", count: 2 },
+			payment: { grace: 0, graceUnit: "businessDays", roll: "following" },
+			exceptions: [
+				{ date: start, moveTo: "2026-01-04" },
+				{ date: "2026-02-01", moveTo: "2026-01-03" },
+			],
+		});
+		const monday = "2026-01-05";
+		expect(
+			plan
+				.between(monday, monday, { by: "dueDate" })
+				.map((r) => r.originalDate),
+		).toEqual([start, "2026-02-01"]);
+	});
+
 	it("stops consulting distant calendars once the final due date is known", () => {
 		const years: number[] = [];
 		const s = createEngine({

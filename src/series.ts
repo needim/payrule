@@ -12,6 +12,7 @@ import {
 import {
 	type BusinessCalendar,
 	dueDay,
+	MAX_RUN,
 	prepareReminders,
 	type ReminderOptions,
 } from "./business";
@@ -312,9 +313,24 @@ function seriesView<D, P>(
 					if (lo > hi) return [];
 					const found: { day: EpochDay; hit: Found<P>; before: number }[] = [];
 					for (const before of plan.before) {
-						const { first, last } = plan.window(lo, hi, before);
+						// Beyond the final payment date a long grace period can
+						// overstate the range of dues by centuries. Bound the
+						// reminder search with the actual remaining dues.
+						const candidates =
+							plan.unit === "businessDays" && before && hi >= index.lastDate
+								? collect(lo + before, hi + before * MAX_RUN, true)
+								: null;
+						if (candidates?.length === 0) continue;
+						const { first, last } = plan.window(
+							lo,
+							hi,
+							before,
+							candidates?.[0]?.day ?? searchFrom,
+							candidates?.at(-1)?.day ?? searchTo,
+						);
 						if (first > last) continue;
-						for (const hit of collect(first, last, true)) {
+						for (const hit of candidates ?? collect(first, last, true)) {
+							if (hit.day < first || hit.day > last) continue;
 							const day = plan.day(hit.day, before);
 							found.push({ day, hit, before });
 						}

@@ -23,6 +23,7 @@ export interface RangeIndex<P> {
 
 	searchFrom: EpochDay;
 	searchTo: EpochDay;
+	lastDate: EpochDay;
 	bounds: () => { from: EpochDay; to: EpochDay };
 }
 
@@ -52,6 +53,7 @@ export function indexRanges<P>({
 	// at the far end could fail before the first window has even been read.
 	let searchFrom = Number.POSITIVE_INFINITY;
 	let searchTo = Number.NEGATIVE_INFINITY;
+	let lastDate = Number.NEGATIVE_INFINITY;
 
 	for (const segment of segments) {
 		const offsets = dueWindow(0, 0, segment.policy);
@@ -61,13 +63,12 @@ export function indexRanges<P>({
 			searchFrom,
 			segment.from + segment.shift - Math.max(0, offsets.last),
 		);
-		if (segment.single !== null || segment.rule)
-			searchTo = Math.max(
-				searchTo,
-				Math.min(segment.to, segment.single ?? segment.to) +
-					segment.shift -
-					offsets.first,
-			);
+		if (segment.single !== null || segment.rule) {
+			const end =
+				Math.min(segment.to, segment.single ?? segment.to) + segment.shift;
+			lastDate = Math.max(lastDate, end);
+			searchTo = Math.max(searchTo, end - offsets.first);
+		}
 		earliestOffset = Math.min(earliestOffset, offsets.first - segment.shift);
 		latestOffset = Math.max(
 			latestOffset,
@@ -83,6 +84,7 @@ export function indexRanges<P>({
 
 	for (const [, e] of placing) {
 		if (e.moveTo !== null) {
+			lastDate = Math.max(lastDate, e.moveTo);
 			searchFrom = Math.min(searchFrom, e.moveTo - latestMove);
 			searchTo = Math.max(searchTo, e.moveTo - earliestMove);
 		}
@@ -132,13 +134,20 @@ export function indexRanges<P>({
 		if (p.applyPolicy) {
 			const window = dueWindow(lo, hi, segment.policy);
 			if (day < window.first || day > window.last) return null;
-			// A move outside the query can be years inside the maximum
-			// grace window. Check the actual calendar once per segment.
+			// Business-day grace can put a move years inside the maximum
+			// window. Bound each move separately. Rolls share a segment window.
 			if (windows && (day < lo || day > hi)) {
 				let narrowed = windows.get(segment);
 				if (!narrowed) {
-					narrowed = dueWindow(lo, hi, segment.policy, calendar);
-					windows.set(segment, narrowed);
+					if (
+						segment.policy.graceUnit === "businessDays" &&
+						segment.policy.grace
+					)
+						narrowed = dueWindow(lo, hi, segment.policy, calendar, day, day);
+					else {
+						narrowed = dueWindow(lo, hi, segment.policy, calendar);
+						windows.set(segment, narrowed);
+					}
 				}
 				if (day < narrowed.first || day > narrowed.last) return null;
 			}
@@ -189,6 +198,25 @@ export function indexRanges<P>({
 		}
 	}
 
+	// A last installment with its own due date does not use the policy.
+	// Look back to the last ordinary date within the candidate window.
+	function lastOrdinary(
+		segment: Segment<P>,
+		first: EpochDay,
+		end: EpochDay,
+		includeCancelled: boolean,
+	) {
+		for (let span = 32; end > first; span *= 2) {
+			const lo = Math.max(first + 1, end - span + 1);
+			let last: EpochDay | undefined;
+			for (const day of ordinary(segment, lo, end, true, includeCancelled))
+				last = day;
+			if (last !== undefined) return last + segment.shift;
+			end = lo - 1;
+		}
+		return first;
+	}
+
 	// A business-day grace can make the conservative limit many years too
 	// late. Once a query reaches the final original, later windows need no
 	// calendar lookups for ordinary payments in that segment.
@@ -230,8 +258,20 @@ export function indexRanges<P>({
 				(segment.from + segment.shift < lo ||
 					(segment.single ?? segment.to) + segment.shift > hi)
 			) {
-				if (originals.next().done) continue;
-				const narrowed = dueWindow(lo, hi, segment.policy, calendar);
+				const candidate = originals.next();
+				if (candidate.done) continue;
+				const from = candidate.value + segment.shift;
+				const end = (segment.single ?? segment.to) + segment.shift;
+				const to =
+					segment.policy.graceUnit === "businessDays" && Number.isFinite(end)
+						? lastOrdinary(
+								segment,
+								from,
+								Math.min(end, window.last),
+								includeCancelled,
+							)
+						: end;
+				const narrowed = dueWindow(lo, hi, segment.policy, calendar, from, to);
 				originals = ordinary(
 					segment,
 					narrowed.first,
@@ -330,5 +370,5 @@ export function indexRanges<P>({
 		cached = { from, to: Math.max(from, to) };
 		return cached;
 	};
-	return { collect, searchFrom, searchTo, bounds };
+	return { collect, searchFrom, searchTo, lastDate, bounds };
 }

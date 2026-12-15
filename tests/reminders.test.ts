@@ -186,6 +186,38 @@ describe("reminders counted back from the final due date", () => {
 		expect(start.getUTCDate()).toBe(2);
 	});
 
+	it("limits business-day reminder lookups to the payments on a finite plan", () => {
+		const asked: number[] = [];
+		const local = createEngine({
+			calendars: {
+				default: {
+					holidays(year) {
+						asked.push(year);
+						return [];
+					},
+				},
+			},
+		});
+		const plan = local.compile({
+			start: "2026-05-04",
+			rule: { freq: "daily", count: 2 },
+		});
+		const reminders = plan.reminders({ before: [1], unit: "businessDays" });
+		for (const year of ["1990", "2060"]) {
+			expect(reminders.between(year + "-01-01", year + "-12-31")).toEqual([]);
+		}
+		expect(asked).toEqual([]);
+		expect(
+			reminders
+				.between("1990-01-01", "2060-12-31")
+				.map((r) => [r.reminderDate, r.dueDate]),
+		).toEqual([
+			["2026-05-01", "2026-05-04"],
+			["2026-05-04", "2026-05-05"],
+		]);
+		expect(asked).toEqual([2025, 2026, 2027]);
+	});
+
 	it("visits only the years around the requested reminders on an unbounded series", () => {
 		const years = new Set<number>();
 		const engine = createEngine({
