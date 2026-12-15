@@ -294,6 +294,40 @@ describe("reminders", () => {
 		).toEqual(["bill 2026-05-04"]);
 	});
 
+	test("same-name reminders follow the ledger when calendars send them on different days", () => {
+		const from = "2026-04-30";
+		const bill = createEntry("bill", draft({ start: "2026-05-04" }));
+		const { calendar: _, ...series } = bill.series;
+		const legacy = { ...bill, id: "legacy", amount: 300, series };
+		const saved = initialState(
+			JSON.stringify({ entries: [legacy, bill], holidays: false }),
+			from,
+			"en",
+		);
+		// A two-business-day reminder for May 4 falls on April 30 without
+		// holidays and April 29 on the Turkish calendar. Both are now due.
+		for (const state of [
+			saved,
+			reduce(saved, { type: "holidays", on: true }),
+		]) {
+			const calendar = makeEngine(state.holidays);
+			const { entries } = state;
+			const expected = ["legacy 2026-05-04", "bill 2026-05-04"];
+			expect(due(monthRows(calendar, entries, "2026-05", from))).toEqual(
+				expected,
+			);
+			expect(nextDue(calendar, entries, from)?.entry.id).toBe("legacy");
+			expect(
+				due(
+					remindersDue(calendar, entries, from, {
+						before: 2,
+						unit: "businessDays",
+					}),
+				),
+			).toEqual(expected);
+		}
+	});
+
 	test("days until a due date, as the reminders count them", () => {
 		expect(
 			daysUntil(engine, today, "2026-12-15", "businessDays", internet),

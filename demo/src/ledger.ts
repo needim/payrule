@@ -202,11 +202,17 @@ export function remindersDue(
 	const options = reminderOptions(setting);
 	const [from = today] = calendarOf(engine).reminderDates(today, options);
 	const { plans, entryOf } = queryEntries(engine, entries);
+	// Different calendars can send reminders on different days for the same
+	// due date. Break name ties in ledger order, independent of send date.
+	const order = new Map(entries.map((entry, i) => [entry, i]));
 	return engine
 		.remindersBetween(plans, from, today, options)
 		.filter((row) => compareDates(row.dueDate, today) >= 0 && !row.patch?.paid)
 		.map((row) => toRow(engine, entryOf(row), row, today))
-		.sort(dueOrder);
+		.sort(
+			(a, b) =>
+				dueOrder(a, b) || (order.get(a.entry) ?? 0) - (order.get(b.entry) ?? 0),
+		);
 }
 
 export function daysUntil(
