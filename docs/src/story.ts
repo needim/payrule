@@ -198,10 +198,13 @@ const needsActivePayment = (op: Op) =>
 	op.type === "paid" ||
 	op.type === "paidUpTo" ||
 	op.type === "editOnly" ||
-	// Absolute moves and form reschedules select a particular payment.
-	// Dated terms, relative shifts and authored phases stay on their dates.
+	// A row's schedule form selects a payment even when it changes only
+	// grace or rolling. Independently authored policies stay on their dates.
 	(op.type === "editFollowing" && op.moveTo !== undefined) ||
 	(op.type === "scheduleFrom" && op.change !== undefined) ||
+	(op.type === "setPayment" &&
+		op.date !== undefined &&
+		op.fields !== undefined) ||
 	op.type === "defer" ||
 	op.type === "deleteOnly" ||
 	op.type === "undo";

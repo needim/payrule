@@ -1285,6 +1285,33 @@ describe("keeping receipts attached to the original debt", () => {
 		},
 	);
 
+	it("skips a row's policy edit when removing Restore cancels the chosen payment", async () => {
+		const date = "2026-01-08";
+		const cancel = step({ type: "deleteOnly", date });
+		const restore = step({ type: "restore", date });
+		const restored = replay([create, cancel, restore], engine)[2].state;
+		const action = bindPayments(
+			restored,
+			step(edit(restored, { grace: 2 }, date)),
+		);
+		const current = await reopen([create, cancel, restore, action]);
+		const later = "2026-01-15";
+		expect(
+			engine.compile(current[3].state.series).occurrence(later)?.dueDate,
+		).toBe("2026-01-17");
+		const removed = [create, cancel, action];
+		for (const [, before, after] of [
+			replay(removed, engine),
+			await reopen(removed),
+		]) {
+			expect(after.skipped).toMatch(/cancelled/);
+			expect(after.state).toBe(before.state);
+			expect(
+				engine.compile(after.state.series).occurrence(later)?.dueDate,
+			).toBe(later);
+		}
+	});
+
 	it.each(["move", "count"] as const)(
 		"keeps later payments unchanged when removing Restore leaves the %s target cancelled",
 		async (kind) => {
@@ -1425,7 +1452,7 @@ describe("keeping receipts attached to the original debt", () => {
 		},
 	);
 
-	it.each(["move", "count"] as const)(
+	it.each(["move", "count", "grace"] as const)(
 		"keeps a selected replacement's %s edit off another debt after removing a postponement",
 		async (kind) => {
 			const before = [create, personal, first, second];
@@ -1442,7 +1469,11 @@ describe("keeping receipts attached to the original debt", () => {
 			const op =
 				kind === "move"
 					? followingEdit(replacement, {}, "2026-02-02", "2026-02-04")
-					: edit(prior.at(-1)!.state, { count: 3 }, replacement);
+					: edit(
+							prior.at(-1)!.state,
+							kind === "grace" ? { grace: 2 } : { count: 3 },
+							replacement,
+						);
 			const unbound = [...before, step(op)];
 			const current = unbound.map((s, i) =>
 				i ? bindPayments(prior[i - 1].state, s, engine) : s,
@@ -1462,12 +1493,13 @@ describe("keeping receipts attached to the original debt", () => {
 				const saved = engine.compile(result.state.series);
 				expect(saved.occurrence(replacement)).toMatchObject({
 					date: kind === "move" ? "2026-02-04" : replacement,
+					...(kind === "grace" && { dueDate: "2026-01-31" }),
 					patch: { amount: 800 },
 				});
 				expect(saved.occurrence("2026-02-05")?.date).toBe(
 					kind === "move" ? "2026-02-07" : "2026-02-05",
 				);
-				expect(saved.size()).toBe(kind === "move" ? 6 : 7);
+				expect(saved.size()).toBe(kind === "count" ? 7 : 6);
 				const removed = steps.filter((_, i) => i !== 2);
 				for (const history of [
 					replay(removed, engine),
@@ -1479,6 +1511,7 @@ describe("keeping receipts attached to the original debt", () => {
 					expect(plan.size()).toBe(5);
 					expect(plan.occurrence(replacement)).toMatchObject({
 						date: replacement,
+						dueDate: replacement,
 						patch: { amount: 100 },
 					});
 				}
@@ -1510,7 +1543,7 @@ describe("keeping receipts attached to the original debt", () => {
 		expect(plan.occurrence(replacement)?.patch?.amount).toBe(900);
 	});
 
-	it("keeps an authored phase and a relative shift when a replacement date is reused", async () => {
+	it("keeps an authored phase, dated policy and relative shift when a replacement date is reused", async () => {
 		const state = replay([create, first, second], engine)[2].state;
 		const phase = step({
 			type: "scheduleFrom",
@@ -1524,13 +1557,24 @@ describe("keeping receipts attached to the original debt", () => {
 			patch: {},
 			days: 2,
 		});
-		for (const action of [phase, shift])
+		const policy = step({
+			type: "setPayment",
+			date: replacement,
+			payment: { grace: 1 },
+		});
+		for (const action of [phase, shift, policy])
 			expect(bindPayments(state, action)).toBe(action);
-		const result = await reopen([create, second, phase, shift]);
+		const result = await reopen([create, second, phase, shift, policy]);
 		expect(result.filter((row) => row.skipped)).toEqual([]);
-		const plan = engine.compile(result[3].state.series);
-		expect(plan.occurrence(replacement)?.date).toBe("2026-01-31");
-		expect(plan.occurrence("2026-02-05")?.date).toBe("2026-02-07");
+		const plan = engine.compile(result[4].state.series);
+		expect(plan.occurrence(replacement)).toMatchObject({
+			date: "2026-01-31",
+			dueDate: "2026-02-01",
+		});
+		expect(plan.occurrence("2026-02-05")).toMatchObject({
+			date: "2026-02-07",
+			dueDate: "2026-02-08",
+		});
 	});
 
 	it.each(["paid", "paidUpTo"] as const)(
