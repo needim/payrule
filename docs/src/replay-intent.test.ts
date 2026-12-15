@@ -576,6 +576,93 @@ describe("keeping receipts attached to the original debt", () => {
 	const second = step({ type: "defer", date: "2026-01-08" });
 	const replacement = "2026-01-29";
 
+	it.each([
+		{ type: "undo", date: replacement },
+		{ type: "paid", date: replacement, paid: true },
+		{ type: "paidUpTo", date: replacement },
+		{ type: "editOnly", date: replacement, patch: { amount: 850 } },
+	] as const)(
+		"does not apply $type to a cancelled replacement after removing Restore",
+		async (op) => {
+			const before = [
+				create,
+				first,
+				step({ type: "editOnly", date: replacement, patch: { amount: 250 } }),
+				step({ type: "deleteOnly", date: replacement }),
+			];
+			const restore = step({ type: "restore", date: replacement });
+			const restored = await reopen([...before, restore]);
+			const edit = bindPayments(restored[4].state, step(op));
+			const original = await reopen([...before, restore, edit]);
+			expect(original[5].skipped).toBeUndefined();
+			const removed = await reopen([...before, edit]);
+			expect(removed[4].skipped).toMatch(/cancelled/);
+			const plan = engine.compile(removed[4].state.series);
+			expect(plan.occurrence(replacement)).toMatchObject({
+				cancelled: true,
+				patch: { amount: 250 },
+			});
+			expect(plan.occurrence(replacement)?.patch?.paid).toBeUndefined();
+			expect(
+				plan
+					.between(start, replacement)
+					.map((o) => [o.originalDate, !!o.patch?.paid]),
+			).toEqual([
+				["2026-01-08", false],
+				["2026-01-15", false],
+				["2026-01-22", false],
+			]);
+		},
+	);
+
+	it.each([
+		{ type: "paid", date: "2026-01-02", paid: true },
+		{ type: "paidUpTo", date: "2026-01-02" },
+		{ type: "editOnly", date: "2026-01-02", patch: { amount: 850 } },
+		{ type: "deleteOnly", date: "2026-01-02" },
+	] as const)(
+		"skips $type if a previously blocked postponement becomes active again",
+		async (op) => {
+			const entry = seed({ freq: "daily", count: 3 });
+			const created = step({ type: "create", entry });
+			const roll = step({ type: "setPayment", payment: { roll: "following" } });
+			const clear = step({ type: "setPayment", payment: null });
+			const defer = bindPayments(entry, step({ type: "defer", date: op.date }));
+			const original = await reopen([created, roll, clear, defer]);
+			expect(original[3].skipped).toBeUndefined();
+
+			// Without the clear, both Saturday and Sunday's replacement roll to Monday.
+			const blocked = await reopen([created, roll, defer]);
+			expect(blocked[2].skipped).toMatch(/after all current payments/);
+			const edit = bindPayments(blocked[2].state, step(op));
+			const active = await reopen([created, roll, defer, edit]);
+			expect(active[3].skipped).toBeUndefined();
+
+			// Removing the roll restores the postponement. The selected Friday
+			// is now its cancelled source, and the edit must not be applied.
+			const changed = await reopen([created, defer, edit]);
+			expect(changed[2].skipped).toMatch(/postponement/);
+			const plan = engine.compile(changed[2].state.series);
+			expect(plan.occurrence(op.date)).toMatchObject({
+				cancelled: true,
+				patch: undefined,
+			});
+			expect(
+				plan
+					.between(start, "2026-01-04")
+					.map((o) => [
+						o.originalDate,
+						o.patch?.amount ?? entry.data.amount,
+						!!o.patch?.paid,
+					]),
+			).toEqual([
+				[start, 100, false],
+				["2026-01-03", 100, false],
+				["2026-01-04", 100, false],
+			]);
+		},
+	);
+
 	it("skips a cancellation from a reused replacement but keeps independent dated terms", async () => {
 		const state = replay([create, personal, first, second], engine)[3].state;
 		const terms = bindPayments(

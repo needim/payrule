@@ -9,8 +9,10 @@ import {
 	editAll,
 	editOnly,
 	initialState,
+	isPostponed,
 	keepPostponements,
 	type Patch,
+	POSTPONED_HINT,
 	removeEntry,
 	replacementSources,
 	restore,
@@ -375,11 +377,27 @@ function applyStep(
 	// An authored phase may restart a paused series on an arbitrary date.
 	// A form opened from a payment must still find that payment.
 	if (target !== undefined && (op.type !== "scheduleFrom" || op.change)) {
-		if (!engine.compile(state.series).isOriginal(target)) {
+		const plan = engine.compile(state.series);
+		if (!plan.isOriginal(target)) {
 			throw new Error(
 				`the schedule no longer has an occurrence on ${formatDay(target)}`,
 			);
 		}
+		// Removing Restore or reviving a skipped postponement can leave the
+		// original cancelled. A payment action cannot implicitly restore it.
+		if (
+			(op.type === "paid" ||
+				op.type === "paidUpTo" ||
+				op.type === "editOnly" ||
+				op.type === "deleteOnly" ||
+				op.type === "undo") &&
+			plan.occurrence(target)?.cancelled
+		)
+			throw new Error(
+				isPostponed(state, target)
+					? POSTPONED_HINT
+					: `The payment on ${formatDay(target)} is cancelled. Restore it first.`,
+			);
 	}
 	if ("fields" in op && op.fields) {
 		const resolved = resolveSchedule(state, op, engine);
