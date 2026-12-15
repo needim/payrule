@@ -1104,6 +1104,60 @@ describe("describeRule", () => {
 		expect(describeRule({ freq: "monthly", weekStart: "SU" })).toBe("Monthly");
 	});
 
+	it.each([
+		{
+			start: "2024-02-29",
+			rule: { freq: "yearly", interval: 20, skip: "forward" },
+			day: "29",
+			en: "Every 20 years on February 29th",
+			tr: "20 yılda bir 29 Şubat",
+		},
+		{
+			start: "2017-06-01",
+			rule: {
+				freq: "monthly",
+				interval: 80,
+				byMonth: [2],
+				byMonthDay: [-29],
+				skip: "omit",
+			},
+			day: "01",
+			en: "Every 80 months on the 29th-to-last day in February",
+			tr: "80 ayda bir şubat ayının sondan 29. günü",
+		},
+	] satisfies {
+		start: string;
+		rule: Rule;
+		day: string;
+		en: string;
+		tr: string;
+	}[])(
+		"omits the missing-day note when a $rule.freq interval reaches only leap Februaries",
+		({ start, rule, day, en, tr }) => {
+			// Every 80 months from June visits February once every 20 years.
+			// The full Gregorian cycle avoids all non-leap centuries.
+			const expected = Array.from(
+				{ length: 20 },
+				(_, i) => `${2024 + i * 20}-02-${day}`,
+			);
+			const plan = engine.compile({ start, rule, until: "2423-12-31" });
+			expect([...plan.originals()]).toEqual(expected);
+			expect(describeRule(rule, { start })).toBe(en);
+			expect(describeRule(rule, { start, locale: trLocale })).toBe(tr);
+		},
+	);
+
+	it("keeps the missing-day note when the interval reaches 2100", () => {
+		const start = "2024-02-29";
+		const rule: Rule = { freq: "yearly", interval: 4, skip: "forward" };
+		expect(engine.compile({ start, rule }).nextOriginal("2096-02-29")).toBe(
+			"2100-03-01",
+		);
+		expect(describeRule(rule, { start })).toBe(
+			"Every 4 years on February 29th (or the 1st of the next month)",
+		);
+	});
+
 	it("names what makes a missing day possible, and only then", () => {
 		const said = (rule: Rule, start?: string) =>
 			describeRule(rule, { start: start ?? null });

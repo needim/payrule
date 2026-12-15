@@ -441,9 +441,24 @@ export function describeRule(
 		};
 	}
 
-	const shortest = Math.min(
-		...reached.map((month) => daysInMonth(2001, month)),
-	);
+	const shortestMonth = (month: number) => {
+		if (month !== 2 || !start || !monthOrYear || interval === 1)
+			return daysInMonth(2001, month);
+		// Some intervals visit February only in leap years. Follow the
+		// source months until the phase repeats in the Gregorian cycle.
+		const step = yearly ? interval * 12 : interval;
+		const first = yearly ? 1 : start.month - 1;
+		for (let offset = 0; ; offset += step) {
+			const index = first + offset;
+			if (
+				index % 12 === 1 &&
+				daysInMonth(start.year + Math.floor(index / 12), 2) === 28
+			)
+				return 28;
+			if ((offset + step) % (400 * 12) === 0) return 29;
+		}
+	};
+	const shortest = Math.min(...reached.map(shortestMonth));
 	const missing = new Set(
 		dayNumbers
 			.filter((day) => Math.abs(day) > shortest)
