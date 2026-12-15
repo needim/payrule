@@ -1254,6 +1254,16 @@ describe("a schedule change preserves a loan with or without deferrals", () => {
 			true,
 		);
 		const ended = cancelOccurrence(engine, paid, "2026-01-26", "following");
+		const preview = previewEdit(
+			engine,
+			ended,
+			{
+				...draftOf(engine, ended, today),
+				plan: { ...ended.plan, repeat: "biweekly" },
+			},
+			today,
+		);
+		expect(preview.change).toEqual({ changed: 1, added: 0, removed: 1 });
 		const saved = only(load(change(ended, "biweekly")));
 		expect(active(saved)).toEqual([
 			[jan, 1000, false],
@@ -1538,6 +1548,58 @@ describe("a schedule change preserves a loan with or without deferrals", () => {
 			expect(canResetOccurrence(engine, saved, second)).toBe(false);
 		}
 	});
+	it("pairs the remaining installments even before any receipt is stored", () => {
+		const entry = loan("weekly", jan, 4);
+		const day = "2026-01-08";
+		const form = {
+			...draftOf(engine, entry, day),
+			plan: { ...entry.plan, repeat: "biweekly" as const },
+		};
+		const preview = previewEdit(engine, entry, form, day);
+		expect(active(preview.saved).map(([date]) => date)).toEqual([
+			jan,
+			"2026-01-12",
+			"2026-01-26",
+			"2026-02-09",
+		]);
+		expect(preview.change).toEqual({ changed: 2, added: 0, removed: 0 });
+	});
+
+	it.each([false, true])(
+		"previews the carried receipt instead of a deletion at an overlapping date (cancelled third: %s)",
+		(cancelled) => {
+			const second = "2026-01-12";
+			const third = "2026-01-19";
+			const paid = markPaid(engine, loan("weekly"), second, true);
+			const entry = cancelled
+				? cancelOccurrence(engine, paid, third, "one")
+				: paid;
+			const draft = {
+				...draftOf(engine, entry, today),
+				plan: { ...entry.plan, repeat: "biweekly" as const },
+			};
+			const preview = previewEdit(engine, entry, draft, today);
+			expect(preview.change).toEqual({
+				changed: cancelled ? 1 : 2,
+				added: 0,
+				removed: 0,
+			});
+			const saved = only(load(updateEntry(engine, entry, draft, today)));
+			expect(preview.saved).toEqual(saved);
+			expect(active(saved)).toEqual([
+				[jan, 1000, false],
+				[third, 1000, true],
+				...(cancelled ? [] : [["2026-02-02", 1000, false]]),
+			]);
+			expect(
+				totals(monthRows(engine, [saved], "2026-01", today)),
+			).toMatchObject({
+				expense: 2000,
+				spent: 1000,
+			});
+		},
+	);
+
 	it.each([3, null])(
 		"carries the second payment onto a former third date with count %s",
 		(count) => {

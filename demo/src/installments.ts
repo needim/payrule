@@ -106,7 +106,8 @@ function pairInstallments(
 	}
 	if (
 		mode.kind === "schedule" &&
-		(hasRaise || mode.newPrice !== undefined) &&
+		// A loan preview also needs the installment pairs before the first receipt.
+		(agreed || hasRaise || mode.newPrice !== undefined) &&
 		(!lastEdit || compareDates(mode.active, lastEdit) > 0)
 	)
 		lastEdit = mode.active;
@@ -216,11 +217,16 @@ export function carryInstallments(
 	beforeEngine: Engine<string>,
 	entry: Entry,
 	mode: Extract<Change, { kind: "schedule" }>,
-): EntrySeries {
+) {
 	const pairing = pairInstallments(beforeEngine, entry, mode);
-	return pairing
-		? carryPaired(beforeEngine, entry, mode, pairing)
-		: mode.series;
+	return {
+		series: pairing
+			? carryPaired(beforeEngine, entry, mode, pairing)
+			: mode.series,
+		// Open schedules are paired only through the last edit.
+		pairs:
+			pairing && pairing.before.size() !== null ? pairing.pairs : undefined,
+	};
 }
 
 function carryPaired(

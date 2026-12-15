@@ -136,6 +136,15 @@ export function updateEntry(
 	draft: Draft,
 	today: string,
 ): Entry {
+	return prepareEntry(engine, entry, draft, today).saved;
+}
+
+function prepareEntry(
+	engine: Engine<string>,
+	entry: Entry,
+	draft: Draft,
+	today: string,
+): { saved: Entry; pairs?: ReadonlyMap<string, string> } {
 	const base = {
 		...entry,
 		name: draft.name,
@@ -169,7 +178,7 @@ export function updateEntry(
 			compiledOf(engine, series).originals().next().done
 		)
 			throw new PayruleError("The new schedule would remove every payment");
-		return { ...base, amount, plan, series };
+		return { saved: { ...base, amount, plan, series } };
 	}
 
 	if (entry.plan.repeat === "once") {
@@ -191,7 +200,7 @@ export function updateEntry(
 					...(dateChanged && { moveTo: start }),
 					...(changed && { patch: { amount: draft.amount } }),
 				});
-			return { ...base, plan, series };
+			return { saved: { ...base, plan, series } };
 		}
 		// Even with no source edit to move, rekeying a one-off would adopt
 		// any orphaned receipt or cancellation stored on the new date.
@@ -215,10 +224,12 @@ export function updateEntry(
 				});
 		}
 		return {
-			...base,
-			amount: changed ? draft.amount : entry.amount,
-			plan,
-			series,
+			saved: {
+				...base,
+				amount: changed ? draft.amount : entry.amount,
+				plan,
+				series,
+			},
 		};
 	}
 
@@ -230,7 +241,7 @@ export function updateEntry(
 	const repeatChanged = plan.repeat !== entry.plan.repeat;
 	const rollChanged = plan.roll !== entry.plan.roll;
 	const current = firstEditable(engine, entry, today);
-	if (!current.active) return base;
+	if (!current.active) return { saved: base };
 	// A new cadence starts at the next original. Earlier installments moved
 	// into that period keep their dates and their own terms.
 	const {
@@ -250,6 +261,7 @@ export function updateEntry(
 		? changeAmount(engine, entry, selected, draft.amount, "following", today)
 		: entry;
 	let series = priced.series;
+	let pairs: ReadonlyMap<string, string> | undefined;
 	const rule = planRule({ ...plan, count: null });
 	if (repeatChanged && rule) {
 		series = engine.rescheduleFrom(series, from, rule, {
@@ -257,20 +269,20 @@ export function updateEntry(
 			...(amountChanged &&
 				selected === from && { patch: { amount: draft.amount } }),
 		});
-		series = carryInstallments(engine, priced, {
+		({ series, pairs } = carryInstallments(engine, priced, {
 			kind: "schedule",
 			from,
 			series,
 			active: amountChanged ? selected : active,
 			...(amountChanged && { newPrice: draft.amount }),
-		});
+		}));
 	} else if (rollChanged)
 		series = engine.editFollowing(series, from, {
 			payment: withRoll(series, from, plan),
 		});
 
 	protectPast(engine, entry, series, from, today);
-	return { ...base, plan, series };
+	return { saved: { ...base, plan, series }, ...(pairs && { pairs }) };
 }
 
 function firstActive(
@@ -330,16 +342,79 @@ function previewWindow(
 
 type PaymentChanges = { changed: number; added: number; removed: number };
 
+// Preserving a receipt can change its stored metadata alone.
+function paymentChanged(
+	entry: Entry,
+	saved: Entry,
+	before: EntryOccurrence,
+	after: EntryOccurrence,
+) {
+	return (
+		before.originalDate !== after.originalDate ||
+		before.date !== after.date ||
+		before.dueDate !== after.dueDate ||
+		entry.kind !== saved.kind ||
+		(before.patch?.amount ?? entry.amount) !==
+			(after.patch?.amount ?? saved.amount) ||
+		before.patch?.paid !== after.patch?.paid
+	);
+}
+
+// A new installment may occupy a different installment's former date. Use
+// the actual transfer of receipts and cancellations before matching dates.
+function installmentChanges(
+	engine: Engine<string>,
+	entry: Entry,
+	saved: Entry,
+	pairs: ReadonlyMap<string, string>,
+	from: string,
+	to: string,
+): PaymentChanges {
+	const visible = (e: Entry) =>
+		new Map(
+			compiledOf(engine, e.series)
+				.between(from, to, { by: "dueDate" })
+				.map((row) => [row.originalDate, row]),
+		);
+	const before = visible(entry);
+	const after = visible(saved);
+	let changed = 0;
+	for (const [old, next] of pairs) {
+		const a = before.get(old);
+		const b = after.get(next);
+		if (!a && !b) continue;
+		// Both dates represent the same debt even if one rolls out of the window.
+		if (!a || !b || paymentChanged(entry, saved, a, b)) changed++;
+		before.delete(old);
+		after.delete(next);
+	}
+	// Unchanged earlier dates can still change sign. A fixed end can
+	// leave extra payments on just one side of the paired schedule.
+	for (const date of before.keys()) {
+		if (!after.delete(date)) continue;
+		before.delete(date);
+		if (entry.kind !== saved.kind) changed++;
+	}
+	return { changed, added: after.size, removed: before.size };
+}
+
 export function previewEdit(
 	engine: Engine<string>,
 	entry: Entry,
 	draft: Draft,
 	today: string,
 ): { saved: Entry; first: EntryOccurrence | null; change: PaymentChanges } {
-	const saved = updateEntry(engine, entry, draft, today);
+	const { saved, pairs } = prepareEntry(engine, entry, draft, today);
 	const { first, from } = previewWindow(engine, entry, saved, today);
 	if (entry.series === saved.series && entry.kind === saved.kind)
 		return { saved, first, change: { changed: 0, added: 0, removed: 0 } };
+	const to = yearAheadEnd(today);
+	if (pairs)
+		return {
+			saved,
+			first,
+			change: installmentChanges(engine, entry, saved, pairs, from, to),
+		};
 
 	const payments = ({
 		series,
@@ -366,7 +441,6 @@ export function previewEdit(
 			exceptions: (series.exceptions ?? []).map(forPreview),
 		};
 	};
-	const to = yearAheadEnd(today);
 	// diff pairs payments by date. Include dates rolled into this due window
 	// from either side, then count only payments visible in the ledger.
 	let start = from;
@@ -391,17 +465,8 @@ export function previewEdit(
 	};
 	for (const { before, after } of diff.changed) {
 		if (!visible(before) && !visible(after)) continue;
-		// Preserving a receipt can change its stored metadata alone.
 		if (!before.cancelled && !after.cancelled) {
-			if (
-				before.originalDate !== after.originalDate ||
-				before.date !== after.date ||
-				before.dueDate !== after.dueDate ||
-				before.patch?.amount !== after.patch?.amount ||
-				before.patch?.kind !== after.patch?.kind ||
-				before.patch?.paid !== after.patch?.paid
-			)
-				change.changed++;
+			if (paymentChanged(entry, saved, before, after)) change.changed++;
 		} else if (!before.cancelled) change.removed++;
 		else if (!after.cancelled) change.added++;
 	}
