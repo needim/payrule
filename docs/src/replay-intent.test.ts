@@ -4,6 +4,7 @@ import { recordStory, redoStory, undoStory } from "./history";
 import { initialState, scheduleAt, type PlaygroundState } from "./model";
 import { fromForm, toForm, type ScheduleForm } from "./schedule";
 import { decodeShared, encodeShared } from "./share";
+import { calendarSpec } from "./support";
 import {
 	applyOp,
 	bindPayments,
@@ -562,6 +563,53 @@ describe("replaying the settings a person edited", () => {
 			]);
 		}
 	});
+
+	it.each([
+		{ hidden: { byMonth: [2, 3] }, legacy: false },
+		{ hidden: { byDayType: "businessDay" as const }, legacy: true },
+	])(
+		"does not revive $hidden when replaying a switch to Weekly on a holiday",
+		async ({ hidden, legacy }) => {
+			const entry = seed({ ...weekly, byWeekday: ["TH"], ...hidden });
+			const daily = edit(entry, { freq: "daily" });
+			const interim = applyOp(entry, daily, engine);
+			const weeklyAgain = edit(interim, { freq: "weekly" });
+			const change: Op = legacy
+				? { ...weeklyAgain, fields: ["freq"] }
+				: weeklyAgain;
+			const create = step({ type: "create", entry });
+			const paid = step({ type: "paid", date: start, paid: true });
+			for (const steps of [
+				[create, step(daily), step(change), paid],
+				[create, step(change), paid],
+			]) {
+				const shared = await decodeShared(
+					await encodeShared({
+						steps,
+						selected: steps.length - 1,
+						weekendDays: [6, 7],
+						useHolidays: true,
+					}),
+				);
+				expect.assert(shared);
+				const calendar = createEngine({
+					calendars: {
+						default: calendarSpec(shared.weekendDays, shared.useHolidays),
+					},
+				});
+				const result = replay(shared.steps, calendar);
+				expect(result.filter((s) => s.skipped)).toEqual([]);
+				const plan = calendar.compile(result.at(-1)!.state.series);
+				expect([...plan.originals()]).toEqual([
+					start,
+					"2026-01-08",
+					"2026-01-15",
+					"2026-01-22",
+				]);
+				expect(plan.occurrence(start)?.patch?.paid).toBe(true);
+			}
+		},
+	);
 
 	it("keeps a newly visible weekday when applying a change from one payment", async () => {
 		const entry = seed({ freq: "weekly", byWeekday: ["TH", "FR"], count: 3 });

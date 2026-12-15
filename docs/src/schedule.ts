@@ -205,7 +205,9 @@ export function fromForm(
 
 	const fields = visibleFields(form);
 	const { source } = form;
-	const original = source?.rule;
+	// An explicit frequency switch starts a new rule. Removing an earlier
+	// step can leave the same frequency here, with unrelated hidden filters.
+	const original = replayed.includes("freq") ? undefined : source?.rule;
 	const changes = source
 		? editedFields(toForm(source.start, source.rule), form)
 		: fields;
@@ -218,12 +220,8 @@ export function fromForm(
 			(key) => changes.includes(key) || replayed.includes(key),
 		);
 	// The weekly checkboxes replace only byWeekday. They cannot edit a
-	// day-type filter or positions within the week. A switch to Weekly
-	// still starts a new rule, even if an earlier step was removed.
-	const editWeekdays =
-		original?.freq === "weekly" &&
-		form.freq === "weekly" &&
-		!replayed.includes("freq");
+	// day-type filter or positions within the week.
+	const editWeekdays = original?.freq === "weekly" && form.freq === "weekly";
 	const rule: Rule =
 		keepDays || editWeekdays ? { ...original } : { freq: form.freq };
 	// A numbered weekday in named months or a second-to-last calendar
