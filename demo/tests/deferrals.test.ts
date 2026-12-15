@@ -1291,6 +1291,105 @@ describe("a schedule change preserves a loan with or without deferrals", () => {
 			});
 		}
 	});
+	it("checks distant live payments before deferring past the last installment", () => {
+		const moved = only(load(moveOccurrence(engine, loan(), feb, "3999-12-01")));
+		const row = rowOf(engine, moved, jan, today);
+		expect.assert(row);
+		expect(canDefer(engine, row, today)).toBe(false);
+		expect(previewDefer(engine, moved, jan, today)).toBeNull();
+		expect(() => deferPayment(engine, moved, jan, today)).toThrow(/due after/);
+		const cancelled = cancelOccurrence(engine, moved, feb, "one");
+		expect(
+			previewDefer(engine, cancelled, jan, today)?.occurrence.dueDate,
+		).toBe(apr);
+	});
+
+	it("keeps an imported rule end when changing the cadence of a subscription", () => {
+		const initial = loan("weekly", jan, null);
+		const ended = only(
+			load({
+				...initial,
+				series: {
+					...initial.series,
+					rule: { freq: "weekly", until: "2026-01-25" },
+				},
+			}),
+		);
+		for (const paid of [false, true]) {
+			const entry = paid ? markPaid(engine, ended, "2026-01-12", true) : ended;
+			const form = {
+				...draftOf(engine, entry, today),
+				plan: { ...entry.plan, repeat: "biweekly" as const },
+			};
+			const saved = updateEntry(engine, entry, form, today);
+			expect(engine.compile(saved.series).size()).toBe(2);
+			expect(previewEdit(engine, entry, form, today).saved).toEqual(saved);
+			const reloaded = only(load(saved));
+			expect(active(reloaded)).toEqual([
+				[jan, 1000, false],
+				["2026-01-19", 1000, paid],
+			]);
+			expect(
+				totals(monthRows(engine, [reloaded], "2026-02", today)),
+			).toMatchObject({
+				expense: 0,
+				spent: 0,
+			});
+		}
+		const form = draftOf(engine, ended, today);
+		const longer = updateEntry(
+			engine,
+			ended,
+			{
+				...form,
+				plan: { ...form.plan, repeat: "biweekly", count: 3 },
+			},
+			today,
+		);
+		expect(active(longer)).toEqual([
+			[jan, 1000, false],
+			["2026-01-19", 1000, false],
+			["2026-02-02", 1000, false],
+		]);
+		const paidLast = markPaid(engine, ended, "2026-01-19", true);
+		expect(() => change(paidLast, "biweekly")).toThrow(/edited payment/);
+		expect(() => change(ended, "monthEnd")).toThrow(/remove every payment/);
+	});
+
+	it("pairs a fixed-end subscription the same way before and after its first receipt", () => {
+		const ended = cancelOccurrence(
+			engine,
+			loan("weekly", jan, null),
+			"2026-01-26",
+			"following",
+		);
+		for (const paid of [false, true]) {
+			const entry = paid ? markPaid(engine, ended, jan, true) : ended;
+			const form = {
+				...draftOf(engine, entry, today),
+				plan: { ...entry.plan, repeat: "biweekly" as const },
+			};
+			const preview = previewEdit(engine, entry, form, today);
+			// The January 12 payment takes the 19th. The former third payment is gone.
+			expect(preview.change).toEqual({ changed: 1, added: 0, removed: 1 });
+			const saved = updateEntry(engine, entry, form, today);
+			expect(preview.saved).toEqual(saved);
+			const state = reduce(load(entry), { type: "put", entry: saved });
+			expect(only(reduce(state, { type: "undo" }))).toEqual(entry);
+			const reloaded = only(load(only(state)));
+			expect(active(reloaded)).toEqual([
+				[jan, 1000, paid],
+				["2026-01-19", 1000, false],
+			]);
+			expect(
+				totals(monthRows(engine, [reloaded], "2026-01", today)),
+			).toMatchObject({
+				expense: 2000,
+				spent: paid ? 1000 : 0,
+			});
+		}
+	});
+
 	it("keeps a paid subscription slot after ending it early and changing the cadence", () => {
 		const paid = markPaid(
 			engine,

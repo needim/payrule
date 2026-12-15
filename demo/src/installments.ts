@@ -12,6 +12,7 @@ import {
 	type Patch,
 	compiledOf,
 	exceptionsOf,
+	scheduleOf,
 	withSeries,
 } from "./model.ts";
 import {
@@ -81,7 +82,7 @@ function pairInstallments(
 		mode.kind === "schedule" &&
 		!deferred &&
 		entry.plan.count === null &&
-		entry.series.until != null;
+		(entry.series.until != null || scheduleOf(entry, from).rule?.until != null);
 	if (!flexible && size !== after.size())
 		throw new PayruleError("The number of installments would change");
 	// Every installment of a loan has an agreed price. For subscriptions and
@@ -106,8 +107,9 @@ function pairInstallments(
 	}
 	if (
 		mode.kind === "schedule" &&
-		// A loan preview also needs the installment pairs before the first receipt.
-		(agreed || hasRaise || mode.newPrice !== undefined) &&
+		// A finite plan needs installment pairs for its preview even before
+		// the first receipt, including subscriptions with a fixed end.
+		(size !== null || hasRaise || mode.newPrice !== undefined) &&
 		(!lastEdit || compareDates(mode.active, lastEdit) > 0)
 	)
 		lastEdit = mode.active;

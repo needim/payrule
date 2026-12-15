@@ -1,4 +1,19 @@
-import { isoDateAdapter, type Rule, type Series } from "../src";
+import {
+	isoDateAdapter,
+	type CompiledSeries,
+	type Rule,
+	type Series,
+} from "../src";
+
+/** A deferral must follow every active payment. A move or an exact due date
+ * can be farther away than next() searches. Bounds also include cancellations. */
+export function hasDueOnOrAfter<P>(
+	plan: CompiledSeries<string, P>,
+	date: string,
+) {
+	const { to } = plan.bounds();
+	return to === null || plan.between(date, to, { by: "dueDate" }).length > 0;
+}
 
 // Four-digit years sort as text. PayRule also returns signed six-digit years.
 export function compareDates(a: string, b: string): number {

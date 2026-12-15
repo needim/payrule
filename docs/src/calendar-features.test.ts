@@ -205,6 +205,31 @@ describe("postponing to the end", () => {
 		expect(deferCheck(without, once, once.series.start)).toBe("once");
 	});
 
+	it.each(["moveTo", "dueDate"] as const)(
+		"checks a distant %s beyond the navigation limit before postponing",
+		(key) => {
+			const date = "2026-03-15";
+			const state = entry({
+				...plan.series,
+				exceptions: [{ date, [key]: "3999-12-01" }],
+			});
+			expect(deferCheck(without, state, "2026-02-15")).toBe("blocked");
+			expect(() => applyOp(state, defer.op, without)).toThrow(
+				/after all current payments/,
+			);
+
+			// A cancelled payment still widens the bounds but has no active debt.
+			const removed = applyOp(state, { type: "deleteOnly", date }, without);
+			expect(deferCheck(without, removed, "2026-02-15")).toBe("ok");
+			const extended = applyOp(removed, defer.op, without);
+			const saved = without.compile(extended.series);
+			expect(saved.occurrence("2026-04-15")).toMatchObject({
+				dueDate: "2026-04-15",
+				patch: { amount: 300 },
+			});
+		},
+	);
+
 	it("keeps both ends of a postponement together through edits and a shared story", async () => {
 		const edit: Step = {
 			op: { type: "editOnly", date: "2026-03-15", patch: { amount: 400 } },

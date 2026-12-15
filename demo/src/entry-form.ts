@@ -161,8 +161,16 @@ function prepareEntry(
 			series.changes = series.changes.filter(
 				(c) => compareDates(c.from, start) >= 0,
 			);
-		if (repeatChanged) series.rule = planRule(plan);
-		else if (plan.count !== entry.plan.count && series.rule) {
+		if (repeatChanged) {
+			// The form has no field for an imported end date. Keep it when
+			// changing cadence unless an explicit count replaces that end.
+			const until = series.rule?.until;
+			const rule = planRule(plan);
+			series.rule =
+				rule && until != null && plan.count === entry.plan.count
+					? { ...rule, until }
+					: rule;
+		} else if (plan.count !== entry.plan.count && series.rule) {
 			// A new count replaces the end without changing an imported cadence.
 			series.rule = { ...series.rule };
 			delete series.rule.until;
@@ -174,7 +182,7 @@ function prepareEntry(
 		// Moving the anchor can also make every selected month unreachable,
 		// even for a rule with a count or no end at all.
 		if (
-			start !== entry.series.start &&
+			(start !== entry.series.start || repeatChanged) &&
 			compiledOf(engine, series).originals().next().done
 		)
 			throw new PayruleError("The new schedule would remove every payment");

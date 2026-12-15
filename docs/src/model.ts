@@ -1,6 +1,6 @@
 import { termsAt } from "./timeline";
 import { addDays } from "../../shared/dates";
-import { compareDates } from "../../shared/series-days";
+import { compareDates, hasDueOnOrAfter } from "../../shared/series-days";
 import { mergePatch } from "../../src/patch";
 import {
 	addMonthsToYearMonth,
@@ -377,7 +377,7 @@ export function deferOccurrence(
 		);
 	if (
 		(today && compareDates(replacement.dueDate, today) < 0) ||
-		before.next(replacement.dueDate, { by: "dueDate", inclusive: true })
+		hasDueOnOrAfter(before, replacement.dueDate)
 	)
 		throw new Error(
 			"The new payment must come due after all current payments and cannot be overdue.",

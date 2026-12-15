@@ -4,6 +4,7 @@ import {
 	mergeException,
 	PayruleError,
 } from "payrule";
+import { hasDueOnOrAfter } from "../../shared/series-days.ts";
 import { compareDates } from "./dates.ts";
 import {
 	hasPersonalAmount,
@@ -299,7 +300,7 @@ export function deferPayment(
 	if (
 		!due ||
 		(today && compareDates(due, today) < 0) ||
-		before.next(due, { by: "dueDate", inclusive: true })
+		hasDueOnOrAfter(before, due)
 	)
 		throw new PayruleError(
 			"A deferred payment must be due after every current payment and cannot be overdue",
