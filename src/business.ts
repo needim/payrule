@@ -13,7 +13,7 @@ import {
 	nearestWeekday,
 	ruleHolidays,
 } from "./holidays";
-import { NEEDS_YEAR } from "./search";
+import { CalendarSearchError, NEEDS_YEAR } from "./search";
 
 /** Weekend days and holidays of one place. */
 export interface CalendarSpec<D> {
@@ -198,7 +198,7 @@ export function createBusinessCalendar(
 			from++;
 		}
 		if (waiting)
-			throw new PayruleError(
+			throw new CalendarSearchError(
 				`Cannot resolve substitute holidays for ${year} within the preceding 366 days; supply their dates explicitly`,
 			);
 		const placed = new Set<EpochDay>();
@@ -207,7 +207,7 @@ export function createBusinessCalendar(
 			let next = Math.max(day, last) + 1;
 			while (next - day <= MAX_SUBSTITUTE && !available(next)) next++;
 			if (next - day > MAX_SUBSTITUTE)
-				throw new PayruleError(
+				throw new CalendarSearchError(
 					`No day to observe the holiday of ${isoDateAdapter.fromParts(fromEpochDay(day))} on within ${MAX_SUBSTITUTE} days; check the holidays`,
 				);
 			placed.add(next);
@@ -339,7 +339,7 @@ function step(
 		if (modified && !sameMonth(day, result))
 			return step(day, direction === 1 ? -1 : 1, calendar);
 	}
-	throw new PayruleError(
+	throw new CalendarSearchError(
 		`No business day within ${MAX_RUN} days of ${isoDateAdapter.fromParts(fromEpochDay(day))}; check the holidays`,
 	);
 }

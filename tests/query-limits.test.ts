@@ -321,6 +321,81 @@ describe("materializing only the payments selected", () => {
 	const closed = Array.from({ length: 397 }, (_, i) =>
 		new Date(Date.UTC(2025, 0, 1 + i)).toISOString().slice(0, 10),
 	);
+	it.each(["following", "preceding"] as const)(
+		"returns a nearby due date before an impossible %s roll in the same search window",
+		(roll) => {
+			const forward = roll === "following";
+			const other = iso(forward ? 1 : -1);
+			const holidays = Array.from({ length: 367 }, (_, i) =>
+				iso((forward ? 1 : -1) * (i + 1)),
+			);
+			const local = createEngine({ calendars: { default: { holidays } } });
+			const options = { by: "dueDate", inclusive: true } as const;
+			for (const moved of [false, true]) {
+				const plan = local.compile({
+					start: forward ? start : other,
+					rule: { freq: "daily", count: 2 },
+					payment: { roll },
+					...(moved
+						? { exceptions: [{ date: other, moveTo: iso(forward ? 2 : -2) }] }
+						: {
+								changes: [
+									{ from: forward ? other : start, patch: { amount: 5 } },
+								],
+							}),
+				});
+				const read = (from: string) =>
+					forward ? plan.next(from, options) : plan.previous(from, options);
+				for (let i = 0; i < 2; i++) {
+					expect(read(start)).toMatchObject({
+						originalDate: start,
+						dueDate: start,
+					});
+					expect(() => read(other)).toThrow(/No business day within 366 days/);
+				}
+			}
+		},
+	);
+	it("stops a keyed search before an impossible roll but reports it when more payments are requested", () => {
+		const local = createEngine({
+			calendars: { default: { holidays: closed } },
+		});
+		const items = [
+			{
+				key: "closed",
+				series: { start: "2025-01-01", payment: { roll: "following" } },
+			},
+			{ key: "open", series: { start: "2024-12-31" } },
+		] as const;
+		const due = { by: "dueDate" } as const;
+		expect(local.upcoming(items, "2024-12-01", 1, due)).toMatchObject([
+			{ key: "open", dueDate: "2024-12-31" },
+		]);
+		expect(() => local.upcoming(items, "2024-12-01", 2, due)).toThrow(
+			/No business day within 366 days/,
+		);
+	});
+	it("does not require a substitute holiday in January to return a December installment", () => {
+		const local = createEngine({
+			calendars: {
+				default: {
+					holidays: Array.from({ length: 367 }, (_, i) => iso(i + 2)),
+					holidayRules: [
+						{ month: 1, day: 3, fromYear: 2026, observed: "next" },
+					],
+				},
+			},
+		});
+		const date = "2025-12-31";
+		const plan = local.compile({
+			start: date,
+			rule: { freq: "daily", interval: 2, count: 2 },
+			changes: [{ from: "2026-01-02", payment: { roll: "following" } }],
+		});
+		const due = { by: "dueDate" } as const;
+		expect(plan.upcoming(date, 1, due)).toMatchObject([{ dueDate: date }]);
+		expect(() => plan.upcoming(date, 2, due)).toThrow(/No day to observe/);
+	});
 	it.each(["single", "moved"] as const)(
 		"keeps an unrelated %s payment in a long closure out of later business-day queries",
 		(kind) => {

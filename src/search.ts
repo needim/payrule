@@ -41,6 +41,9 @@ function* searchWindows(
 // error is never retried or suppressed.
 export const NEEDS_YEAR: Error = new Error("Uncached holiday year");
 
+/** A roll or substitute failed for one of the dates in a search window. */
+export class CalendarSearchError extends PayruleError {}
+
 // A caller can wrap between() to filter payments. Recognize the forwarded
 // query only during that call, without adding fields to the public options.
 export const probing: WeakSet<object> = new WeakSet();
@@ -59,7 +62,13 @@ export function searchRows<T>(
 		try {
 			rows = collect(lo, hi, count - found.length);
 		} catch (error) {
-			if (error !== NEEDS_YEAR) throw error;
+			// The failing date can be past the last requested payment. Narrow
+			// the window, propagating the error if we reach that date.
+			if (
+				lo === hi ||
+				(error !== NEEDS_YEAR && !(error instanceof CalendarSearchError))
+			)
+				throw error;
 			const mid = Math.floor((lo + hi) / 2);
 			if (direction === "forward") {
 				visit(lo, mid);
