@@ -1,8 +1,18 @@
 import { createEngine, type Engine } from "../../src";
 import { dayDiff, utc } from "../../shared/dates";
 import type { Patch } from "./model";
-import { opDays, replacementDays, storyDay, type Op, type Step } from "./story";
+import {
+	bindPayments,
+	opDays,
+	replacementDays,
+	replay,
+	storyDay,
+	targetsPayment,
+	type Op,
+	type Step,
+} from "./story";
 import { scheduleFields } from "./schedule";
+import { calendarSpec } from "./support";
 
 export type LedgerView = "list" | "month" | "flow";
 
@@ -191,13 +201,34 @@ function validOp(op: Op, engine: Engine<string>): boolean {
 				engine.issues({ start: op.start, rule: op.rule, payment: op.payment })
 					.length === 0
 			);
+		case "removeOrphans":
+			return (
+				op.dates === undefined ||
+				(Array.isArray(op.dates) && op.dates.every(isPaymentDate))
+			);
 		case "removeEntry":
 		case "restoreEntry":
 		case "resume":
-		case "removeOrphans":
 			return true;
 		default:
 			return false;
+	}
+}
+
+// Capture missing targets on the link's calendar before a holiday or
+// weekend change can hide more edits or reuse a postponed payment's date.
+function bindLegacyTargets(steps: Step[], engine: Engine<string>) {
+	let original: ReturnType<typeof replay> | undefined;
+	let hasDeferral = false;
+	for (const [index, step] of steps.entries()) {
+		const { op } = step;
+		const cleanup = op.type === "removeOrphans" && !op.dates;
+		const payment = hasDeferral && !step.replacements && targetsPayment(op);
+		if (op.type === "defer") hasDeferral = true;
+		if (!cleanup && !payment) continue;
+		original ??= replay(steps, engine);
+		if (!original[index].skipped)
+			steps[index] = bindPayments(original[index - 1].state, step, engine);
 	}
 }
 
@@ -213,7 +244,9 @@ export async function decodeShared(hash: string): Promise<Shared | null> {
 		);
 		const value = JSON.parse(text) as Shared;
 		const engine = createEngine({
-			calendars: { default: { weekendDays: value.weekendDays } },
+			calendars: {
+				default: calendarSpec(value.weekendDays, value.useHolidays),
+			},
 		});
 		const ok =
 			value &&
@@ -258,6 +291,7 @@ export async function decodeShared(hash: string): Promise<Shared | null> {
 		}
 		if (value.limit !== undefined)
 			value.limit = Math.min(value.limit, MAX_LINK_ROWS);
+		bindLegacyTargets(value.steps, engine);
 		return value;
 	} catch {
 		return null;

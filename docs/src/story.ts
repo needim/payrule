@@ -103,7 +103,8 @@ export type Op =
 			payment?: PaymentPolicy | null;
 			end?: "never" | "once";
 	  })
-	| { type: "removeOrphans" };
+	/** Only the unused edits shown when the action was taken. Older links omit the list. */
+	| { type: "removeOrphans"; dates?: string[] };
 
 type ScheduleOp = Extract<
 	Op,
@@ -128,6 +129,8 @@ export function opDays(source: Op): Op {
 	if ("date" in op && op.date) op.date = storyDay(op.date);
 	if ("start" in op) op.start = storyDay(op.start);
 	if ("moveTo" in op && op.moveTo) op.moveTo = storyDay(op.moveTo);
+	if (op.type === "removeOrphans" && op.dates)
+		op.dates = op.dates.map(storyDay);
 	if (op.type === "create" && op.entry)
 		op.entry = { ...op.entry, series: seriesDays(op.entry.series) };
 	if ((op.type === "setSchedule" || op.type === "scheduleFrom") && op.rule)
@@ -146,21 +149,33 @@ export function replacementDays(sources: Record<string, string>) {
 	return replacements;
 }
 
-/** Capture which debt each date represents before replay can reuse a date. */
-export function bindPayments(state: PlaygroundState, step: Step): Step {
+function orphanDates(state: PlaygroundState, engine: Engine<string>) {
+	const plan = engine.compile(state.series);
+	return (state.series.exceptions ?? [])
+		.filter((e) => !plan.isOriginal(e.date))
+		.map((e) => e.date);
+}
+
+export const targetsPayment = (op: Op) =>
+	op.type === "paid" ||
+	op.type === "paidUpTo" ||
+	op.type === "editOnly" ||
+	op.type === "defer" ||
+	op.type === "deleteOnly" ||
+	op.type === "deleteFollowing" ||
+	op.type === "undo" ||
+	op.type === "restore";
+
+/** Capture which debts and edits the user selected before replay changes the schedule. */
+export function bindPayments(
+	state: PlaygroundState,
+	step: Step,
+	engine?: Engine<string>,
+): Step {
 	const { op } = step;
-	if (
-		step.replacements ||
-		(op.type !== "paid" &&
-			op.type !== "paidUpTo" &&
-			op.type !== "editOnly" &&
-			op.type !== "defer" &&
-			op.type !== "deleteOnly" &&
-			op.type !== "deleteFollowing" &&
-			op.type !== "undo" &&
-			op.type !== "restore")
-	)
-		return step;
+	if (op.type === "removeOrphans" && !op.dates && engine)
+		return { ...step, op: { ...op, dates: orphanDates(state, engine) } };
+	if (step.replacements || !targetsPayment(op)) return step;
 	return {
 		...step,
 		replacements: replacementSources(state, op.date, op.type === "paidUpTo"),
@@ -542,10 +557,10 @@ function applyResolved(
 				),
 			);
 		case "removeOrphans": {
-			const compiled = engine.compile(state.series);
-			return (state.series.exceptions ?? [])
-				.filter((e) => !compiled.isOriginal(e.date))
-				.reduce((s, e) => undoOccurrence(engine, s, e.date, true), state);
+			const selected = op.dates && new Set(op.dates);
+			return orphanDates(state, engine)
+				.filter((date) => !selected || selected.has(date))
+				.reduce((s, date) => undoOccurrence(engine, s, date, true), state);
 		}
 	}
 }

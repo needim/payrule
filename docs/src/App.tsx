@@ -354,11 +354,11 @@ function Playground() {
 	const run = useCallback(
 		(op: Op, text: string, detail?: string) => {
 			commit(`Add “${text}”`, (now) =>
-				appendStep(now, bindPayments(state, { op, text, detail })),
+				appendStep(now, bindPayments(state, { op, text, detail }, engine)),
 			);
 			setModal(null);
 		},
-		[commit, state],
+		[commit, state, engine],
 	);
 
 	const [composerOpen, setComposerOpen] = useState(false);
@@ -366,13 +366,13 @@ function Playground() {
 	const removeStep = (index: number) =>
 		commit(`Remove step ${index + 1}`, (now) => ({
 			...now,
-			// Old links have no receipt metadata. Capture it before removing a step.
+			// Capture the original targets of steps in older links before the schedule changes.
 			steps: now.steps.flatMap((step, k) =>
 				k === index
 					? []
 					: k < index || replayed[k].skipped
 						? step
-						: bindPayments(replayed[k - 1].state, step),
+						: bindPayments(replayed[k - 1].state, step, engine),
 			),
 			selected: now.selected >= index ? now.selected - 1 : now.selected,
 		}));

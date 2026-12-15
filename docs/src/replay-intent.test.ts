@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import { createEngine, type Rule } from "../../src";
+import { recordStory, redoStory, undoStory } from "./history";
 import { initialState, scheduleAt, type PlaygroundState } from "./model";
 import { fromForm, toForm, type ScheduleForm } from "./schedule";
 import { decodeShared, encodeShared } from "./share";
@@ -787,6 +788,54 @@ describe("keeping receipts attached to the original debt", () => {
 	const first = step({ type: "defer", date: start });
 	const second = step({ type: "defer", date: "2026-01-08" });
 	const replacement = "2026-01-29";
+
+	it("only clears the listed orphan when removing a resume step hides more receipts", async () => {
+		const feb = "2026-02-01";
+		const mar = "2026-03-01";
+		const apr = "2026-04-01";
+		const steps = [
+			step({ type: "create", entry: seed({ freq: "monthly", count: 4 }) }),
+			step({ type: "editOnly", date: mar, patch: { amount: 950 } }),
+			step({ type: "paidUpTo", date: apr }),
+			step({ type: "deleteFollowing", date: feb }),
+			step({ type: "resume" }),
+			step({ type: "deleteFollowing", date: apr }),
+		];
+		const stopped = replay(steps, engine).at(-1)!.state;
+		steps.push(bindPayments(stopped, step({ type: "removeOrphans" }), engine));
+		steps.push(step({ type: "resume" }));
+		const now = { steps, selected: steps.length - 1 };
+		const removed = recordStory(
+			{ now, past: [], future: [] },
+			"Remove Resume",
+			{
+				steps: steps.filter((_, i) => i !== 4),
+				selected: now.selected - 1,
+			},
+		);
+		const undone = undoStory(removed);
+		for (const history of [removed, undone, redoStory(undone)]) {
+			const story = history.now.steps;
+			for (const result of [replay(story, engine), await reopen(story)]) {
+				const state = result.at(-1)!.state;
+				const plan = engine.compile(state.series);
+				expect(
+					plan
+						.between(start, apr)
+						.map((row) => [
+							row.originalDate,
+							row.patch?.amount ?? state.data.amount,
+							!!row.patch?.paid,
+						]),
+				).toEqual([
+					[start, 100, true],
+					[feb, 100, true],
+					[mar, 950, true],
+					[apr, 100, false],
+				]);
+			}
+		}
+	});
 
 	it.each(["2026-01-15T16:30+03:00", "+002026-01-15"])(
 		"stops a bulk receipt at the same installment before and after sharing %s",

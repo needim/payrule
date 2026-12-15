@@ -2,7 +2,7 @@ import { expect, it } from "vite-plus/test";
 import { createEngine } from "../../src";
 import { deferCheck, initialState, scheduleAt } from "./model";
 import { bindPayments, newStory, replay, type Step } from "./story";
-import { buildRows } from "./support";
+import { buildRows, calendarSpec } from "./support";
 import { SCENARIOS } from "./scenarios";
 import { decodeShared, encodeShared, type Shared } from "./share";
 
@@ -139,6 +139,142 @@ it("keeps a new year's replacement out of the previous year's receipt", async ()
 	});
 	expect(receipt.replacements).toEqual({});
 });
+
+it.each([
+	{ dates: undefined, kept: ["2026-01-01", "2026-02-01"] },
+	{
+		dates: ["2026-02-01", "+002026-04-01"],
+		kept: ["2026-01-01", "2026-02-01", "2026-03-01"],
+	},
+	{ dates: [], kept: ["2026-01-01", "2026-02-01", "2026-03-01", "2026-04-01"] },
+])(
+	"clears only still-unused dates from a shared cleanup ($dates)",
+	async ({ dates, kept }) => {
+		const engine = createEngine();
+		const entry = {
+			data: initialState.data,
+			series: {
+				start: "2026-01-01",
+				rule: { freq: "monthly" as const, count: 4 },
+			},
+		};
+		const steps: Step[] = [
+			{ op: { type: "create", entry }, text: "Create" },
+			{ op: { type: "paidUpTo", date: "2026-04-01" }, text: "Paid" },
+			{ op: { type: "deleteFollowing", date: "2026-03-01" }, text: "Stop" },
+			{ op: { type: "removeOrphans", dates }, text: "Clear unused edits" },
+			{ op: { type: "resume" }, text: "Resume" },
+		];
+		const link = await decodeShared(plain({ ...sample, steps, selected: 4 }));
+		expect.assert(link);
+		const result = replay(link.steps, engine);
+		expect(result.filter((s) => s.skipped)).toEqual([]);
+		expect(result[4].state.series.exceptions?.map((e) => e.date)).toEqual(kept);
+		const bound = bindPayments(result[2].state, link.steps[3], engine);
+		if (dates === undefined)
+			expect(bound.op).toEqual({
+				type: "removeOrphans",
+				dates: ["2026-03-01", "2026-04-01"],
+			});
+		else expect(bound).toBe(link.steps[3]);
+	},
+);
+
+const calendarEngine = (holidays: boolean) =>
+	createEngine({ calendars: { default: calendarSpec([6, 7], holidays) } });
+
+it("keeps an old cleanup on the original calendar's orphan dates", async () => {
+	const start = "2026-01-01";
+	const feb = "2026-02-01";
+	const rule = { freq: "monthly" as const, count: 2 };
+	const entry = { data: initialState.data, series: { start, rule } };
+	const steps: Step[] = [
+		{ op: { type: "create", entry }, text: "Create" },
+		{ op: { type: "paidUpTo", date: feb }, text: "Paid" },
+		{
+			op: {
+				type: "setSchedule",
+				start,
+				rule: { ...rule, byDayType: "businessDay", bySetPos: [1] },
+			},
+			text: "First business day",
+		},
+		{ op: { type: "removeOrphans" }, text: "Remove February's receipt" },
+		{ op: { type: "setSchedule", start, rule }, text: "First of each month" },
+	];
+	const link = await decodeShared(
+		plain({ ...sample, useHolidays: false, steps, selected: 1 }),
+	);
+	expect.assert(link);
+	for (const holidays of [false, true]) {
+		const replayed = replay(link.steps, calendarEngine(holidays));
+		expect(replayed.filter((step) => step.skipped)).toEqual([]);
+		expect(replayed[4].state.series.exceptions).toEqual([
+			{ date: start, patch: { paid: true } },
+		]);
+	}
+	expect(link.steps[3].op).toEqual({ type: "removeOrphans", dates: [feb] });
+});
+
+it.each(["paid", "paidUpTo"] as const)(
+	"keeps legacy %s receipts attached to their original debt across calendar changes",
+	async (type) => {
+		const feb = "2026-02-27";
+		const may = "2026-05-26";
+		const june = "2026-06-30";
+		const entry = {
+			data: initialState.data,
+			series: {
+				start: "2026-01-01",
+				rule: {
+					freq: "monthly",
+					count: 5,
+					byDayType: "businessDay",
+					bySetPos: [-1],
+				},
+			},
+		} as const;
+		const steps: Step[] = [
+			{ op: { type: "create", entry }, text: "Create" },
+			{
+				op: { type: "editOnly", date: feb, patch: { amount: 300 } },
+				text: "February",
+			},
+			{
+				op: { type: "editOnly", date: may, patch: { amount: 900 } },
+				text: "May",
+			},
+			{ op: { type: "defer", date: may }, text: "Postpone May" },
+			{ op: { type: "defer", date: feb }, text: "Postpone February" },
+			{
+				op:
+					type === "paid"
+						? { type, date: june, paid: true }
+						: { type, date: june },
+				text: "Paid",
+			},
+		];
+		const story = { ...sample, steps, selected: 5 };
+		for (const hash of [plain(story), await encodeShared(story)]) {
+			const link = await decodeShared(hash);
+			expect.assert(link);
+			expect(link.steps[5].replacements).toEqual({ [june]: may });
+			const original = calendarEngine(true);
+			const paid = replay(link.steps, original)[5];
+			expect(
+				original.compile(paid.state.series).occurrence(june)?.patch,
+			).toEqual({ amount: 900, paid: true });
+			const changed = calendarEngine(false);
+			const skipped = replay(link.steps, changed)[5];
+			expect(
+				changed.compile(skipped.state.series).occurrence(june)?.patch,
+			).toEqual({ amount: 300 });
+			expect(skipped.skipped).toMatch(/same installment/);
+			const saved = { ...link, useHolidays: false };
+			expect(await decodeShared(await encodeShared(saved))).toEqual(saved);
+		}
+	},
+);
 
 it("falls back before a broken calendar can reach the ledger", async () => {
 	expect(
@@ -337,6 +473,8 @@ it.each([
 
 it.each([
 	{ type: "unsupported" },
+	{ type: "removeOrphans", dates: "2026-02-01" },
+	{ type: "removeOrphans", dates: ["2026-02-29"] },
 	{ type: "editOnly", date: "2026-01-01", moveTo: "2026-01-02" },
 	{ type: "editFollowing", date: "2026-01-01", patch: { amount: {} } },
 	{ type: "editFollowing", date: "2026-01-01", patch: {}, days: 800_000_000 },
