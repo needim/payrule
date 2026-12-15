@@ -13,6 +13,7 @@ import {
 	versionIssue,
 	isRecord,
 	copyFields,
+	copyRule,
 	POLICY_FIELDS,
 	storedRows,
 	changeOrder,
@@ -34,6 +35,8 @@ export interface Segment<P> {
 	readonly ruleFrom: EpochDay;
 	/** Whether the rule picks business days, so its dates depend on the holidays. */
 	readonly businessDays: boolean;
+	/** A superset of business-day originals for bounding a search without holidays. */
+	readonly weekdayCandidates: CompiledRule | null;
 	/** Whether a day can spill into the next period (`skip: "forward"`). */
 	readonly spills: boolean;
 	/** Earliest selection a retained business-day count depends on. */
@@ -163,15 +166,21 @@ export function compileTimeline<D, P>(
 	let single: EpochDay | null = series.rule ? null : start;
 
 	const push = (from: EpochDay, field: string) => {
-		const compiled = rule
-			? compileRule(rule, fromEpochDay(anchor), ruleFrom, calendar)
-			: null;
+		const compile = (r: Rule<D>) =>
+			compileRule(r, fromEpochDay(anchor), ruleFrom, calendar);
+		// A holiday can change which weekday is first or last in the period.
+		// Apply positions only when expanding the real, narrowed window.
+		const weekdayCandidates =
+			rule?.byDayType === "businessDay"
+				? compile({ ...copyRule(rule), byDayType: "weekday", bySetPos: null })
+				: null;
 		segments.push({
 			from,
 			to: Math.min(seriesUntil, ruleEnd(rule, field)),
-			rule: compiled,
+			rule: rule ? compile(rule) : null,
 			ruleFrom,
-			businessDays: rule?.byDayType === "businessDay",
+			businessDays: weekdayCandidates !== null,
+			weekdayCandidates,
 			// A yearly period ends in December, which has all 31 days.
 			spills: rule?.freq === "monthly" && rule.skip === "forward",
 			countFrom: Number.POSITIVE_INFINITY,

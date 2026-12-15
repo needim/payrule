@@ -118,7 +118,6 @@ export function indexRanges<P>({
 		byDue: boolean,
 		lo: EpochDay,
 		hi: EpochDay,
-		windows?: Map<Segment<P>, ReturnType<typeof dueWindow>>,
 	) => {
 		if (p.hit !== undefined) return p.hit;
 		if (!p.applyPolicy && (p.day < lo || p.day > hi)) return null;
@@ -131,21 +130,10 @@ export function indexRanges<P>({
 		if (p.applyPolicy) {
 			const window = dueWindow(lo, hi, segment.policy);
 			if (day < window.first || day > window.last) return null;
-			// Business-day grace can put a move years inside the maximum
-			// window. Bound each move separately. Rolls share a segment window.
-			if (windows && (day < lo || day > hi)) {
-				let narrowed = windows.get(segment);
-				if (!narrowed) {
-					if (
-						segment.policy.graceUnit === "businessDays" &&
-						segment.policy.grace
-					)
-						narrowed = dueWindow(lo, hi, segment.policy, calendar, day, day);
-					else {
-						narrowed = dueWindow(lo, hi, segment.policy, calendar);
-						windows.set(segment, narrowed);
-					}
-				}
+			// Stop the inverse roll at this move's own date plus grace.
+			// Even a single extra day can require another calendar year.
+			if (day < lo || day > hi) {
+				const narrowed = dueWindow(lo, hi, segment.policy, calendar, day, day);
 				if (day < narrowed.first || day > narrowed.last) return null;
 			}
 			day = dueDay(day, segment.policy, calendar);
@@ -195,6 +183,13 @@ export function indexRanges<P>({
 		}
 	}
 
+	// Only use this superset to bound a search. The actual dates must
+	// still be selected with holidays and positions in effect.
+	const withoutHolidays = (segment: Segment<P>) =>
+		segment.weekdayCandidates
+			? { ...segment, rule: segment.weekdayCandidates, businessDays: false }
+			: segment;
+
 	// A distant end, cancelled installment or exact due date can leave a gap
 	// with no payments to roll. Look only as far as this reminder could reach.
 	// Don't read holidays just to decide which side to search from.
@@ -206,8 +201,8 @@ export function indexRanges<P>({
 			const last = Math.min(through, segment.to + segment.shift);
 			if (first > last) continue;
 			if (
-				segment.businessDays ||
-				!ordinary(segment, first, last, true, false).next().done
+				!ordinary(withoutHolidays(segment), first, last, true, false).next()
+					.done
 			)
 				return true;
 		}
@@ -264,7 +259,7 @@ export function indexRanges<P>({
 			const segment = segments[i];
 			if (!segment || segment.from > hi + latestOffset) break;
 			if (byDue && (finalDues.get(segment) ?? Infinity) < lo) continue;
-			const window = byDue
+			let window = byDue
 				? dueWindow(lo, hi, segment.policy)
 				: { first: lo, last: hi };
 			if (
@@ -272,13 +267,6 @@ export function indexRanges<P>({
 				segment.from > window.last - segment.shift
 			)
 				continue;
-			let originals = ordinary(
-				segment,
-				window.first,
-				window.last,
-				byDue,
-				includeCancelled,
-			);
 			// Only consult the calendar at the query edges when a payment
 			// outside the requested dates might be due inside them.
 			if (
@@ -286,28 +274,41 @@ export function indexRanges<P>({
 				(segment.from + segment.shift < lo ||
 					(segment.single ?? segment.to) + segment.shift > hi)
 			) {
-				const candidate = originals.next();
+				// The theoretical reach can span years. Bound it without
+				// asking the holiday provider about those distant periods.
+				const probe = withoutHolidays(segment);
+				const candidate = ordinary(
+					probe,
+					window.first,
+					window.last,
+					true,
+					includeCancelled,
+				).next();
 				if (candidate.done) continue;
 				const from = candidate.value + segment.shift;
 				const end = (segment.single ?? segment.to) + segment.shift;
+				// Even an open-ended rule has a last candidate in this finite query.
+				const grace = segment.policy.grace ?? 0;
+				const business =
+					segment.policy.graceUnit === "businessDays" && grace > 0;
 				const to =
-					segment.policy.graceUnit === "businessDays" && Number.isFinite(end)
+					business || window.last + grace > hi
 						? lastOrdinary(
-								segment,
+								probe,
 								from,
 								Math.min(end, window.last),
 								includeCancelled,
 							)
 						: end;
-				const narrowed = dueWindow(lo, hi, segment.policy, calendar, from, to);
-				originals = ordinary(
-					segment,
-					narrowed.first,
-					narrowed.last,
-					byDue,
-					includeCancelled,
-				);
+				window = dueWindow(lo, hi, segment.policy, calendar, from, to);
 			}
+			const originals = ordinary(
+				segment,
+				window.first,
+				window.last,
+				byDue,
+				includeCancelled,
+			);
 			// Within one segment the policy preserves order. Later ordinary payments cannot
 			// enter the first `limit`, even if a move or another segment comes before them.
 			let remaining = limit;
@@ -327,7 +328,6 @@ export function indexRanges<P>({
 		// in the inverse window before sorting and limiting the merged rows.
 		if (placing.length) {
 			const index = placedIndex(byDue);
-			const windows = new Map<Segment<P>, ReturnType<typeof dueWindow>>();
 			const low = byDue ? lo + earliestMove : lo;
 			const high = byDue ? hi + latestMove : hi;
 			let k = boundary(index, (p) => p.day < low);
@@ -336,7 +336,7 @@ export function indexRanges<P>({
 				const p = index[k] as Placement<P>;
 				if (p.day > high) break;
 				if (p.cancelled && !includeCancelled) continue;
-				const hit = resolvePlacement(p, byDue, lo, hi, windows);
+				const hit = resolvePlacement(p, byDue, lo, hi);
 				if (!hit || hit.day < lo || hit.day > hi) continue;
 				found.push(hit);
 				if (!byDue && --remaining === 0) break;

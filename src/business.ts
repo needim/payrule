@@ -60,6 +60,8 @@ export interface ReminderOptions {
 }
 
 export interface BusinessCalendar {
+	/** Explicit dates captured from the input, apart from rules and substitutes. */
+	readonly listedHolidays: () => IterableIterator<EpochDay>;
 	isWeekend(day: EpochDay): boolean;
 	isHoliday(day: EpochDay): boolean;
 	isBusinessDay(day: EpochDay): boolean;
@@ -222,6 +224,7 @@ export function createBusinessCalendar(
 	};
 
 	return {
+		listedHolidays: () => holidaySet.values(),
 		isWeekend,
 		isHoliday,
 		isBusinessDay: (day) => !isWeekend(day) && !isHoliday(day),
@@ -421,8 +424,10 @@ export function dueWindow(
 	to: EpochDay = Infinity,
 ): { first: EpochDay; last: EpochDay } {
 	const grace = policy.grace ?? 0;
-	const roll = policy.roll ?? "none";
 	const business = policy.graceUnit === "businessDays" && grace > 0;
+	// Positive business-day grace always ends on an open day, so even
+	// the conservative window needs no extra reach for a roll.
+	const roll = business ? "none" : (policy.roll ?? "none");
 	const left = lo - (roll === "none" || roll === "preceding" ? 0 : MAX_RUN - 1);
 	const right =
 		hi + (roll === "none" || roll === "following" ? 0 : MAX_RUN - 1);
@@ -431,7 +436,6 @@ export function dueWindow(
 			first: left - grace * (business ? MAX_RUN : 1),
 			last: right - grace,
 		};
-	// A positive business-day grace already ends on an open day.
 	if (business)
 		return businessWindow(lo, hi, from, to, grace, (day) =>
 			calendar.isBusinessDay(day),

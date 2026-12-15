@@ -466,6 +466,157 @@ describe("materializing only the payments selected", () => {
 		}
 	});
 
+	// A single civil year can draw holidays from either adjacent source year.
+	const only2026 = (holidays: string[] = []) =>
+		createEngine({
+			calendars: {
+				default: {
+					holidays(year) {
+						if (year < 2025 || year > 2027)
+							throw new Error("Unneeded year " + year);
+						return year === 2026 ? holidays : [];
+					},
+				},
+			},
+		});
+
+	it("skips the calendar when even the longest reminder offset cannot reach the first payment", () => {
+		const plan = only2026().compile({ start: "2028-01-01" });
+		const reminders = plan.reminders({ before: [1], unit: "businessDays" });
+		// The first payment is 367 days away, one day beyond the maximum search.
+		expect(reminders.between("2026-12-30", "2026-12-30")).toEqual([]);
+	});
+
+	it.each(["due date", "reminder"])(
+		"avoids looking up the calendar in a gap of an open-ended %s search",
+		(kind) => {
+			const plan = only2026().compile({
+				start,
+				rule: { freq: "yearly", interval: 8 },
+				payment: { grace: 5, graceUnit: "businessDays" },
+			});
+			const reminders = plan.reminders({ before: [1], unit: "businessDays" });
+			const read = (date: string) =>
+				kind === "due date"
+					? plan.between(date, date, { by: "dueDate" }).map((o) => o.dueDate)
+					: reminders.between(date, date).map((o) => o.reminderDate);
+			// The 2026 payment is due on Thursday 8 January. The next one is in 2034.
+			const hit = kind === "due date" ? "2026-01-08" : "2026-01-07";
+			for (let i = 0; i < 2; i++) {
+				expect(read("2030-05-01")).toEqual([]);
+				expect(read(hit)).toEqual([hit]);
+			}
+		},
+	);
+
+	it("skips years between sparse business-day periods when looking for reminders", () => {
+		const plan = only2026().compile({
+			start,
+			rule: {
+				freq: "yearly",
+				interval: 8,
+				byDayType: "businessDay",
+				byMonth: [1],
+				byMonthDay: [1],
+			},
+			payment: { grace: 5, graceUnit: "businessDays" },
+		});
+		const reminders = plan.reminders({ before: [1], unit: "businessDays" });
+		const gap = "2030-05-01";
+		expect(reminders.between(gap, gap)).toEqual([]);
+		expect(reminders.between("2026-01-07", "2026-01-07")).toMatchObject([
+			{ originalDate: start, dueDate: "2026-01-08" },
+		]);
+		expect(reminders.between(gap, gap)).toEqual([]);
+	});
+
+	it("does not reverse a preceding roll past the last original in the window", () => {
+		const date = "2026-12-31";
+		const plan = only2026().compile({
+			start: date,
+			rule: { freq: "yearly", interval: 3 },
+			payment: { roll: "preceding" },
+		});
+		expect(plan.occurrence(date)?.dueDate).toBe(date);
+		expect(plan.between(date, date, { by: "dueDate" })).toEqual([
+			plan.occurrence(date),
+		]);
+	});
+
+	it.each([
+		"none",
+		"following",
+		"preceding",
+		"modifiedFollowing",
+		"modifiedPreceding",
+	] as const)(
+		"keeps a business-day rule with %s roll inside the relevant calendar years",
+		(roll) => {
+			const date = "2026-06-01";
+			for (const grace of [0, 1]) {
+				const plan = only2026().compile({
+					start: "2000-01-01",
+					rule: { freq: "daily", byDayType: "businessDay" },
+					payment: { grace, graceUnit: "businessDays", roll },
+				});
+				const friday = "2026-05-29";
+				const expected = [grace ? friday : date];
+				const reminders = plan.reminders({ before: [1], unit: "businessDays" });
+				for (let i = 0; i < 2; i++) {
+					expect(
+						plan
+							.between(date, date, { by: "dueDate" })
+							.map((o) => o.originalDate),
+					).toEqual(expected);
+					expect(
+						reminders.between(friday, friday).map((o) => o.originalDate),
+					).toEqual(expected);
+				}
+			}
+
+			const future = only2026().compile({
+				start: "2027-01-01",
+				rule: { freq: "daily", byDayType: "businessDay" },
+				payment: { grace: 1, graceUnit: "businessDays", roll },
+			});
+			expect(future.between(date, date, { by: "dueDate" })).toEqual([]);
+		},
+	);
+
+	it("can move the first business day past the first weekday when bounding grace", () => {
+		const plan = only2026(["2026-05-01"]).compile({
+			start: "2026-01-01",
+			rule: { freq: "monthly", byDayType: "businessDay", bySetPos: [1] },
+			payment: { grace: 1, graceUnit: "businessDays" },
+		});
+		const date = "2026-05-05";
+		expect(plan.between(date, date, { by: "dueDate" })).toMatchObject([
+			{ originalDate: "2026-05-04", dueDate: date },
+		]);
+	});
+
+	it("keeps a last business day displaced by a holiday when narrowing a due window", () => {
+		const plan = only2026(["2026-05-29"]).compile({
+			start: "2000-01-01",
+			rule: { freq: "monthly", byDayType: "businessDay", bySetPos: [-1] },
+			payment: { grace: 1, graceUnit: "businessDays" },
+			exceptions: [
+				{ date: "2026-04-30", moveTo: "2026-05-28", cancelled: true },
+			],
+		});
+		const date = "2026-06-01";
+		for (const includeCancelled of [false, true, false]) {
+			const rows = plan.between(date, date, {
+				by: "dueDate",
+				includeCancelled,
+			});
+			expect(rows.map((o) => o.originalDate)).toEqual(
+				includeCancelled ? ["2026-04-30", "2026-05-28"] : ["2026-05-28"],
+			);
+			for (const row of rows) expect(row.dueDate).toBe(date);
+		}
+	});
+
 	it("rolls both weekend moves to the same Monday without any business-day grace", () => {
 		const plan = createEngine().compile({
 			start,
@@ -483,6 +634,29 @@ describe("materializing only the payments selected", () => {
 				.map((r) => r.originalDate),
 		).toEqual([start, "2026-02-01"]);
 	});
+
+	it.each([
+		["following", "2025-12-31", "2026-01-01", "2026-01-02"],
+		["preceding", "2026-12-30", "2026-12-31", "2026-12-30"],
+	] as const)(
+		"stops the inverse %s roll at the moved date plus grace",
+		(roll, moveTo, afterGrace, rolled) => {
+			for (const closed of [false, true]) {
+				const engine = only2026(closed ? [afterGrace] : []);
+				const date = "2026-01-05";
+				const plan = engine.compile({
+					start: date,
+					payment: { grace: 1, roll },
+					exceptions: [{ date, moveTo }],
+				});
+				const due = closed ? rolled : afterGrace;
+				expect(plan.occurrence(date)?.dueDate).toBe(due);
+				expect(plan.between(due, due, { by: "dueDate" })).toEqual([
+					plan.occurrence(date),
+				]);
+			}
+		},
+	);
 
 	it("stops consulting distant calendars once the final due date is known", () => {
 		const years: number[] = [];

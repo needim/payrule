@@ -41,7 +41,9 @@ export function bindCalendars<D>(
 		};
 		const given = spec.holidays ?? [];
 		const byYear =
-			typeof given === "function" ? (year: number) => dates(given(year)) : null;
+			typeof given === "function"
+				? (year: number) => dates(given.call(spec, year))
+				: null;
 		const holidays = typeof given === "function" ? [] : dates(given);
 		// Copy every row, including empty slots, before keeping it in the calendar.
 		const rules = Array.from(spec.holidayRules ?? [], (rule, k) =>

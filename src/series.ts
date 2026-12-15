@@ -206,6 +206,7 @@ export interface InternalSeries<D, P> extends CompiledSeries<D, P> {
 			write: (day: EpochDay) => D,
 		): InternalSeries<D, P>;
 		collect: RangeIndex<P>["collect"];
+		listedHolidays: BusinessCalendar["listedHolidays"];
 		build: (hit: Found<P>) => Occurrence<D, P>;
 		at(original: EpochDay): Found<P> | null;
 		continues: Timeline<P>["continues"];
@@ -361,6 +362,7 @@ function seriesView<D, P>(
 					: seriesView(timeline, index, target, writer);
 			},
 			collect,
+			listedHolidays: calendar.listedHolidays,
 			build,
 			originals: originalDays,
 			phaseCounts: timeline.phaseCounts,

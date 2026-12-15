@@ -7,6 +7,7 @@ import {
 } from "../src";
 import { easterSunday } from "../src/holidays";
 import { fromEpochDay } from "../src/calendar";
+import { DAYS, type InternalSeries } from "../src/series";
 
 const iso = (day: number) => {
 	const { year, month, day: d } = fromEpochDay(day);
@@ -37,6 +38,41 @@ const rules = (holidayRules: HolidayRule[]): CalendarSpec<string> => ({
 });
 
 describe("holiday rules", () => {
+	it("retains just the explicit holiday dates from a one-shot iterator", () => {
+		const calendar = {
+			holidays: ["2026-01-05", "2026-01-05"].values(),
+			holidayRules: [{ month: 1, day: 3, observed: "next" as const }],
+		};
+		const engine = createEngine({ calendars: { default: calendar } });
+		const series = engine.compile({ start: "2026-01-03" }) as InternalSeries<
+			string,
+			unknown
+		>;
+		expect(engine.calendar().isHoliday("2026-01-06")).toBe(true);
+		for (let i = 0; i < 2; i++)
+			expect(Array.from(series[DAYS].listedHolidays(), iso)).toEqual([
+				"2026-01-05",
+			]);
+	});
+
+	it("keeps a calendar method bound to its own holiday table", () => {
+		class Office {
+			#dates = new Map([[2026, ["2026-01-02"]]]);
+			holidays(year: number) {
+				return this.#dates.get(year) ?? [];
+			}
+		}
+		const engine = createEngine({ calendars: { office: new Office() } });
+		const plan = engine.compile({
+			start: "2026-01-02",
+			calendar: "office",
+			payment: { roll: "following" },
+		});
+		expect(plan.occurrence("2026-01-02")?.dueDate).toBe("2026-01-05");
+		expect(engine.calendar("office").isHoliday("2026-01-02")).toBe(true);
+		expect(engine.calendar().isHoliday("2026-01-02")).toBe(false);
+	});
+
 	it("find Easter Sunday", () => {
 		const known = {
 			1818: "1818-03-22", // the earliest it can be
