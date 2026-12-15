@@ -632,6 +632,35 @@ describe("diff", () => {
 		},
 	);
 
+	it("checks the first counted restart date without reading the rest of the plan", () => {
+		const local = createEngine({
+			calendars: {
+				default: {
+					holidays(year) {
+						if (year > 2028) throw new Error("Unexpected year " + year);
+						return [];
+					},
+				},
+			},
+		});
+		const plan = (start: string): Series => ({
+			start,
+			changes: [
+				{
+					from: "2027-12-31",
+					rule: { freq: "daily", count: 2, byDayType: "businessDay" },
+				},
+			],
+		});
+		const before = plan("2026-01-15"),
+			after = plan("2026-06-15");
+		const preview = local.diff(before, after, before.start, after.start);
+		expect(moves(preview.changed)).toEqual(["2026-01-15>2026-06-15"]);
+		expect(() => local.diff(before, after, "2028-01-03", "2028-01-03")).toThrow(
+			"Unexpected year 2029",
+		);
+	});
+
 	it("does not infer a long gap from a restart that ends before giving a date", () => {
 		const plan = (start: string): Series => ({
 			start,

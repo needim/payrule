@@ -26,6 +26,10 @@ import { DAYS, type InternalSeries } from "./series";
 
 interface EditContext<D> extends ScheduleContext<D> {
 	iso: (date: D) => string;
+	select: <P>(
+		series: Series<D, P>,
+		retained?: ReadonlyMap<EpochDay, number>,
+	) => InternalSeries<D, P>;
 }
 
 type Edits<D> = Pick<
@@ -40,7 +44,7 @@ type Edits<D> = Pick<
 >;
 
 export function planEdits<D>(context: EditContext<D>): Edits<D> {
-	const { compile, toDay, dateOf, copy, iso } = context;
+	const { compile, select, toDay, dateOf, copy, iso } = context;
 	const edits: Edits<D> = {
 		deferOccurrence<P>(
 			series: Series<D, P>,
@@ -174,7 +178,7 @@ export function planEdits<D>(context: EditContext<D>): Edits<D> {
 			series: Series<D, P>,
 			compactOptions?: { dropOrphansBefore?: D | null },
 		) {
-			const compiled = compile(series);
+			const compiled = select(series);
 			const before =
 				compactOptions?.dropOrphansBefore != null
 					? toDay(compactOptions.dropOrphansBefore, "dropOrphansBefore")
@@ -203,7 +207,7 @@ export function planEdits<D>(context: EditContext<D>): Edits<D> {
 		editOccurrence(series, originalDate, edit, editOptions) {
 			const day = toDay(originalDate, "originalDate");
 			if (!editOptions?.allowOrphan)
-				requireOriginal(compile(series), originalDate);
+				requireOriginal(select(series), originalDate);
 			const { same, others } = split(series.exceptions, (e) => e.date, day);
 			// Every record stored for that date, in order, then the edit: as compile reads them.
 			const next = mergeException(copy(originalDate), same, edit);
@@ -217,7 +221,7 @@ export function planEdits<D>(context: EditContext<D>): Edits<D> {
 		editFollowing(series, from, change) {
 			// A change can start on any day, but not on the day an occurrence was moved or
 			// shifted to: that is an occurrence's `date` passed for its `originalDate`.
-			requireOriginal(compile(series), from, true);
+			requireOriginal(select(series), from, true);
 			return writeChange(series, from, change);
 		},
 
@@ -227,7 +231,7 @@ export function planEdits<D>(context: EditContext<D>): Edits<D> {
 			// bound only to the selected day, even if the rule has count left.
 			const current = series.until;
 			const end = current == null ? Infinity : toDay(current, "until");
-			const plan = compile(
+			const plan = select(
 				end < day ? { ...copySeries(series), until: originalDate } : series,
 			);
 			requireOriginal(plan, originalDate);
@@ -241,7 +245,7 @@ export function planEdits<D>(context: EditContext<D>): Edits<D> {
 		},
 
 		moveException(series, date, toOriginalDate, moveOptions) {
-			requireOriginal(compile(series), toOriginalDate);
+			requireOriginal(select(series), toOriginalDate);
 			const day = toDay(date, "date");
 			const to = toDay(toOriginalDate, "toOriginalDate");
 			const { same, others } = split(series.exceptions, (e) => e.date, day);
@@ -267,7 +271,7 @@ export function planEdits<D>(context: EditContext<D>): Edits<D> {
 
 		rescheduleFrom(series, originalDate, rule, edit) {
 			const day = toDay(originalDate, "originalDate");
-			const compiled = compile(series);
+			const compiled = select(series);
 			requireOriginal(compiled, originalDate);
 			// Checked before it is used: a count of a trillion would be walked.
 			const problems = validateRule(rule);
@@ -315,10 +319,13 @@ export function planEdits<D>(context: EditContext<D>): Edits<D> {
 				{
 					...copyFields(edit ?? {}, [...CHANGE_FIELDS, "unset"]),
 					rule: next,
-					...(from === originalDate ? {} : { start: copy(originalDate) }),
+					// Terms can come from a wider stored record. Only the selected
+					// occurrence anchors the rule, as it did in the placement probe.
+					start: from === originalDate ? null : copy(originalDate),
 				},
 			);
-			if (retained.size) compile(saved)[DAYS].verifyInstallments(retained);
+			if (retained.size)
+				select(saved, retained)[DAYS].verifyInstallments(retained);
 			return saved;
 		},
 	};

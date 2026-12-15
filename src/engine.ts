@@ -59,9 +59,21 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 		toDay,
 		writeDate ?? dateOf,
 	);
-	const prepare = <P>(series: Series<D, P>, upcoming = false) =>
-		compileSeries(series, adapter, calendars, writeDate ?? dateOf, upcoming);
-	const compile = <P>(series: Series<D, P>) => prepare(series);
+	const compile = <P>(series: Series<D, P>) =>
+		compileSeries(series, adapter, calendars, writeDate ?? dateOf);
+	// A range or an edit can select originals without knowing the plan's
+	// total size. Never expose this partial count to callers of compile().
+	const select = <P>(
+		series: Series<D, P>,
+		retained?: ReadonlyMap<EpochDay, number>,
+	) =>
+		compileSeries(
+			series,
+			adapter,
+			calendars,
+			writeDate ?? dateOf,
+			(from) => !retained?.has(from),
+		);
 	const inspect = <P>(series: Series<D, P>) =>
 		inspectSeries(series, adapter, calendars, () => compile(series));
 	return {
@@ -70,10 +82,11 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 		compile,
 		issues: (series) => inspect(series).issues,
 		validate: (series) => inspect(series).messages,
-		...queries(prepare, toDay, dateOf, adapter),
-		diff: compareSeries(compile, toDay),
+		...queries(select, toDay, dateOf, adapter),
+		diff: compareSeries(select, toDay),
 		...planEdits({
 			compile,
+			select,
 			toDay,
 			dateOf,
 			skipped: (day) => skippedLocalDay(adapter, day),

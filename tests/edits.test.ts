@@ -10,6 +10,89 @@ const rent: Series<string, Bill> = {
 	payment: { roll: "following" },
 };
 
+describe("edits before a later counted business-day schedule", () => {
+	const start = "2026-01-06";
+	const second = "2026-02-06";
+	const remote = "2031-01-06";
+	const series: Series<string, Bill> = {
+		start,
+		rule: { freq: "monthly", count: 2 },
+		changes: [
+			{
+				from: remote,
+				rule: { freq: "daily", byDayType: "businessDay", count: 2 },
+			},
+		],
+		exceptions: [{ date: start, patch: { paid: true } }],
+	};
+	const e = createEngine({
+		calendars: {
+			default: {
+				holidays(year) {
+					if (year > 2027) throw new Error("Unavailable year " + year);
+					return [];
+				},
+			},
+		},
+	});
+
+	it("preserves both phases when editing or reassigning a receipt", () => {
+		const edited = e.editOccurrence(series, second, { patch: { amount: 90 } });
+		const moved = e.moveException(edited, start, second, {
+			onCollision: "merge",
+		});
+		const saved = e.compact(
+			e.editFollowing(moved, start, { patch: { amount: 100 } }),
+		);
+		expect(saved.exceptions).toEqual([
+			{ date: second, patch: { amount: 90, paid: true } },
+		]);
+		const all = engine.compile(saved);
+		expect([...all.originals()]).toEqual([start, second, remote, "2031-01-07"]);
+		expect(all.occurrence(remote)?.patch).toEqual({ amount: 100 });
+		expect(() => e.editOccurrence(series, remote, { cancelled: true })).toThrow(
+			"Unavailable year 2030",
+		);
+	});
+
+	it("does not load a phase that endBefore excludes", () => {
+		const ended = e.endBefore(series, second);
+		expect(ended.until).toBe(start);
+		expect([...e.compile(ended).originals()]).toEqual([start]);
+		expect(() => e.endBefore(series, remote)).toThrow("Unavailable year 2030");
+	});
+
+	it("verifies only the inherited installments when the later schedule stays put", () => {
+		const changed = e.rescheduleFrom(series, start, {
+			freq: "daily",
+			byDayType: "businessDay",
+		});
+		expect([...engine.compile(changed).originals()]).toEqual([
+			start,
+			"2026-01-07",
+			remote,
+			"2031-01-07",
+		]);
+		expect(changed.changes?.at(-1)).toEqual(series.changes?.[0]);
+		// The new weekly rule would displace the later schedule. Its
+		// original count must be resolved before the edit can be saved.
+		expect(() =>
+			e.rescheduleFrom(series, start, { freq: "weekly", interval: 300 }),
+		).toThrow("Unavailable year 2030");
+	});
+
+	it("can preview the receipt without inspecting later installments", () => {
+		const without = { ...series, exceptions: [] };
+		const preview = e.diff(without, series, start, second);
+		expect(preview.changed).toMatchObject([
+			{ after: { date: start, patch: { paid: true } } },
+		]);
+		expect(() => e.diff(without, series, remote, remote)).toThrow(
+			"Unavailable year 2030",
+		);
+	});
+});
+
 describe("cancelled occurrences", () => {
 	const series = engine.compile<Bill>({
 		...rent,

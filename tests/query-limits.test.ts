@@ -808,6 +808,76 @@ describe("materializing only the payments selected", () => {
 		},
 	);
 
+	it("reads only the requested part of a counted business-day calendar in keyed ranges", () => {
+		const first = "2026-12-31";
+		const items = [
+			{
+				key: 1,
+				series: {
+					start: first,
+					rule: { freq: "daily", byDayType: "businessDay", count: 2 },
+				},
+			},
+		] as const;
+		const local = only2026();
+		expect(local.between(items, first, first)).toMatchObject([
+			{ key: 1, date: first },
+		]);
+		expect(local.remindersBetween(items, first, first)).toMatchObject([
+			{ reminderDate: first, dueDate: first },
+		]);
+		expect(() => local.between(items, first, "2027-01-01")).toThrow(
+			"Unneeded year 2028",
+		);
+		expect(() =>
+			local.remindersBetween(items, first, first, { before: [1] }),
+		).toThrow("Unneeded year 2028");
+	});
+
+	it("does not count installments twice when a move brings a later original to the first day", () => {
+		const start = "2026-01-05";
+		const series: Series = {
+			start,
+			rule: { freq: "daily", byDayType: "businessDay", count: 9 },
+			exceptions: [{ date: "2026-01-14", moveTo: start }],
+		};
+		const plan = [{ key: 1, series }];
+		expect(
+			only2026()
+				.upcoming(plan, start, 9)
+				.map((o) => o.originalDate),
+		).toEqual([
+			start,
+			"2026-01-14",
+			"2026-01-06",
+			"2026-01-07",
+			"2026-01-08",
+			"2026-01-09",
+			"2026-01-12",
+			"2026-01-13",
+			"2026-01-15",
+		]);
+	});
+
+	it("includes the spill into March in a deferred business-day count", () => {
+		const e = createEngine({ calendars: { default: { holidays: () => [] } } });
+		const series: Series = {
+			start: "2027-02-01",
+			rule: {
+				freq: "monthly",
+				byMonthDay: [31],
+				skip: "forward",
+				byDayType: "businessDay",
+				count: 2,
+			},
+		};
+		expect(
+			e
+				.between([{ key: 1, series }], series.start, "2027-06-30")
+				.map((o) => o.date),
+		).toEqual(["2027-03-01", "2027-03-31"]);
+	});
+
 	it("counts only as far as an upcoming search needs, including across re-anchoring", () => {
 		const e = only2026(["2026-12-28"]);
 		const series: Series = {

@@ -13,6 +13,30 @@ describe("replacing a schedule and its terms", () => {
 			.map((o) => `${o.date}${o.patch?.amount ? `=${o.patch.amount}` : ""}`);
 	const on = (day: number): Rule => ({ freq: "monthly", byMonthDay: [day] });
 
+	it("ignores a previous anchor when reusing a change as the new terms", () => {
+		const start = "2026-01-15";
+		const loan: Series<string, Bill> = {
+			start,
+			rule: { freq: "daily", count: 3 },
+		};
+		const terms = { start: "2026-01-07", patch: { amount: 120 } };
+		const saved = engine.rescheduleFrom(
+			loan,
+			start,
+			{ freq: "monthly" },
+			terms,
+		);
+		expect(saved.changes).toEqual([
+			{ from: start, rule: { freq: "monthly", count: 3 }, patch: terms.patch },
+		]);
+		expect(dates(saved, start, "2026-04-30")).toEqual([
+			"2026-01-15=120",
+			"2026-02-15=120",
+			"2026-03-15=120",
+		]);
+		expect(terms.start).toBe("2026-01-07");
+	});
+
 	it("replaces the selected anchor when preserving the remaining installments", () => {
 		const start = "2026-01-13";
 		const loan: Series<string, Bill> = {

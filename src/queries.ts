@@ -31,20 +31,14 @@ const isCompiled = <D, P>(
 type Range = { by?: "date" | "dueDate"; includeCancelled?: boolean };
 
 export function queries<D>(
-	compile: <P>(
-		series: Series<D, P>,
-		upcoming?: boolean,
-	) => CompiledSeries<D, P>,
+	compile: Engine<D>["compile"],
 	toDay: ReadDay<D>,
 	dateOf: (day: EpochDay) => D,
 	adapter: DateAdapter<D>,
 ): Pick<Engine<D>, "between" | "remindersBetween" | "upcoming"> {
-	const prepare = <K, P>(
-		items: Iterable<KeyedSeries<K, D, P>>,
-		upcoming = false,
-	) =>
+	const prepare = <K, P>(items: Iterable<KeyedSeries<K, D, P>>) =>
 		Array.from(items, ({ key, series }) => {
-			const plan = isCompiled(series) ? series : compile(series, upcoming);
+			const plan = isCompiled(series) ? series : compile(series);
 			const internal = (plan as Partial<InternalSeries<D, P>>)[DAYS];
 			// Spreading a compiled series copies its symbol even when the caller
 			// replaces between to filter the payments that should be visible.
@@ -71,7 +65,7 @@ export function queries<D>(
 			const found: { day: EpochDay; key: K; reminder: Reminder<D, P> }[] = [];
 			for (const { key, series, reminders } of items) {
 				const settings = reminders ?? options;
-				// Even compilation can load holidays for a counted rule.
+				// An explicitly disabled reminder still needs valid settings.
 				if (settings?.before?.length === 0) {
 					checkReminderOptions(settings);
 					continue;
@@ -98,7 +92,7 @@ export function queries<D>(
 			const first = toDay(from, "from");
 			checkCount(count);
 			if (!count) return [];
-			const list = prepare(items, true);
+			const list = prepare(items);
 			let end = -Infinity;
 			for (const { days } of list)
 				end = Math.max(end, days?.searchTo ?? Infinity);

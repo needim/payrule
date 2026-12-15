@@ -42,6 +42,7 @@ export function indexRanges<P>({
 	segments,
 	exceptions,
 	firstSegment,
+	resolveCountThrough,
 	originalSegment,
 	segmentOriginals,
 }: Timeline<P>): RangeIndex<P> {
@@ -239,11 +240,13 @@ export function indexRanges<P>({
 
 	// A distant end, cancelled installment or exact due date can leave a gap
 	// with no payments to roll. Look only as far as this reminder could reach.
-	// Don't read holidays just to decide which side to search from.
+	// Resolve the count up to the cutoff before looking for later weekdays.
+	// Otherwise an exhausted schedule can send the search into another year.
 	function mayHaveLaterPayment(after: EpochDay, through: EpochDay) {
 		for (let i = firstSegment(after + 1 + earliestOffset); ; i++) {
 			const segment = segments[i];
 			if (!segment || segment.from > through + latestOffset) break;
+			resolveCountThrough(segment, after - segment.shift);
 			const first = Math.max(after + 1, segment.from + segment.shift);
 			// Only a policy that can roll back extends the search past
 			// the last possible due date.

@@ -50,7 +50,7 @@ it("stops unbounded counts while allowing lazy walks and finite phases", () => {
 	const first = (
 		segments: { rule: object | null; to: number }[],
 		...bounds: number[]
-	) => runInNewContext(guarded, { segments, bounds });
+	) => runInNewContext(guarded, { segments, bounds, pending: undefined });
 	const open = { rule: {}, to: Infinity };
 	expect(first([open])).toBe(10);
 	expect(first([open], 12)).toBe(10);
@@ -64,6 +64,15 @@ it("stops unbounded counts while allowing lazy walks and finite phases", () => {
 		),
 	).toBe(10);
 	expect(() => first([open], Infinity)).toThrow("Cannot count an open series");
+	const counted = { rule: {}, to: Infinity };
+	const count = (segments: (typeof counted)[]) =>
+		runInNewContext(guarded, {
+			segments,
+			bounds: [Infinity],
+			pending: new Map([[counted, { left: 2 }]]),
+		});
+	expect(count([counted])).toBe(10);
+	expect(() => count([counted, open])).toThrow("Cannot count an open series");
 });
 
 const runVitest = () => vi.fn<(mode: RunMode) => Promise<VitestRun | null>>();

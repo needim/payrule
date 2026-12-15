@@ -76,6 +76,32 @@ describe("reminders counted back from the final due date", () => {
 		]);
 	});
 
+	it("respects an exhausted count before seeking later business-day reminders", () => {
+		const e = createEngine({
+			calendars: {
+				default: {
+					holidays(year) {
+						if (year > 2027) throw new Error("Unexpected year " + year);
+						return [];
+					},
+				},
+			},
+		});
+		const day = "2026-12-31";
+		const series = {
+			start: "2026-01-05",
+			rule: { freq: "daily", byDayType: "businessDay", count: 1 },
+		} as const;
+		for (const plan of [series, e.compile(series)]) {
+			expect(
+				e.remindersBetween([{ key: 1, series: plan }], day, day, {
+					before: [1, 2],
+					unit: "businessDays",
+				}),
+			).toEqual([]);
+		}
+	});
+
 	it("skips the calendar when even the shortest business-day offset falls before the window", () => {
 		const plan = createEngine({
 			calendars: {

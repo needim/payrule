@@ -214,7 +214,7 @@ try {
 	assert.equal(
 		clean.outcome,
 		"survived",
-		"The unmodified test suite must pass",
+		`The unmodified test suite must pass (received ${clean.failed ?? clean.outcome})`,
 	);
 	console.log(clean.passed, "tests passed on clean sources");
 	mkdirSync(join(root, "coverage"), { recursive: true });

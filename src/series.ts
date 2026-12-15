@@ -249,10 +249,10 @@ export function compileSeries<D, P>(
 	adapter: DateAdapter<D>,
 	calendars: ReadonlyMap<string, BusinessCalendar>,
 	writeDate?: (day: EpochDay) => D,
-	upcoming = false,
+	deferCount?: (ruleFrom: EpochDay) => boolean,
 ): InternalSeries<D, P> {
 	const read = seriesReader(adapter);
-	const timeline = compileTimeline(series, calendars, read, upcoming);
+	const timeline = compileTimeline(series, calendars, read, deferCount);
 	return seriesView(
 		timeline,
 		indexRanges(timeline),

@@ -70,6 +70,7 @@ export interface Timeline<P> {
 	segments: readonly Segment<P>[];
 	exceptions: ReadonlyMap<EpochDay, CompiledException<P>>;
 	firstSegment: (from: EpochDay) => number;
+	resolveCountThrough: (segment: Segment<P>, day: EpochDay) => void;
 	segmentOriginals: (
 		segment: Segment<P>,
 		lo: EpochDay,
@@ -98,7 +99,7 @@ export function compileTimeline<D, P>(
 	series: Series<D, P>,
 	calendars: ReadonlyMap<string, BusinessCalendar>,
 	read: ReadDay<D>,
-	upcoming: boolean,
+	deferCount?: (ruleFrom: EpochDay) => boolean,
 ): Timeline<P> {
 	const fail = (message: string): never => {
 		throw new PayruleError(message);
@@ -222,15 +223,15 @@ export function compileTimeline<D, P>(
 		const next = segments[k + 1];
 		if (next) segment.to = Math.min(segment.to, next.from - 1);
 	}
-	// Raw entries prepared for upcoming() never escape the query. Their
-	// business-day counts must not load years beyond the requested results.
+	// Queries that select individual dates need only a prefix of each
+	// business-day count. Public compiled plans still resolve every count.
 	type PendingCount = { left: number; through: EpochDay; parts: Segment<P>[] };
-	const pending =
-		upcoming && calendar.hasHolidayProvider
-			? new Map<Segment<P>, PendingCount>()
-			: undefined;
+	let pending: Map<Segment<P>, PendingCount> | undefined;
 
 	function countThrough(state: PendingCount, end: EpochDay) {
+		// A move can make us visit a later original first. Replaying an
+		// earlier period must never rewind the shared installment count.
+		if (end <= state.through) return;
 		for (const part of state.parts) {
 			if (part.from > end) break;
 			if (part.to <= state.through) continue;
@@ -314,7 +315,11 @@ export function compileTimeline<D, P>(
 				if (!days.some(eligible)) continue;
 			}
 			if (state && end > state.through) {
-				countThrough(state, end);
+				// A search for an orphan's next neighbour may have no upper
+				// limit. Count no further than the period about to be read.
+				const periodEnd =
+					compiled.periodStart(i + 1) - (segment.spills ? 0 : 1);
+				countThrough(state, Math.min(end, periodEnd));
 				end = Math.min(end, segment.to);
 				if (periodStart > end || first > end) return;
 			}
@@ -351,7 +356,12 @@ export function compileTimeline<D, P>(
 				if (segment.to >= segment.from) knownSize = null;
 				return;
 			}
-			if (pending && segment.businessDays) {
+			if (
+				segment.businessDays &&
+				calendar.hasHolidayProvider &&
+				deferCount?.(segment.ruleFrom)
+			) {
+				pending ??= new Map<Segment<P>, PendingCount>();
 				state ??= { left: count, through: segment.from - 1, parts: [] };
 				state.parts.push(segment);
 				pending.set(segment, state);
@@ -498,6 +508,10 @@ export function compileTimeline<D, P>(
 		exceptions,
 		segmentOriginals,
 		firstSegment,
+		resolveCountThrough(segment, day) {
+			const state = pending?.get(segment);
+			if (state) countThrough(state, day);
+		},
 		originalSegment,
 		originalDays,
 		nextOriginalDay,
@@ -522,6 +536,7 @@ export function compileTimeline<D, P>(
 		continues(segment, past) {
 			return segments.some((s) => {
 				if (!s.rule || s.to <= past || s.to < s.from) return false;
+				if (pending?.has(s)) return !segmentOriginals(s, past + 1).next().done;
 				// A data-only change can split a long interval. In a counted
 				// segment, the count pass already set its end to a real payment.
 				if (s.ruleFrom === segment.ruleFrom || s.consumed !== undefined)

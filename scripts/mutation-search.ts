@@ -49,7 +49,8 @@ export function guardSearches(source: string): string {
 	function visit(node: ts.Node) {
 		if (ts.isForStatement(node)) guard(node);
 		// countBefore passes an explicit upper bound. Lazy callers omit it.
-		// Checking size() here would also visit dates before the requested range.
+		// An unresolved business-day count still bounds its own segment,
+		// even before the last original has set the segment's end date.
 		if (
 			ts.isFunctionDeclaration(node) &&
 			node.asteriskToken &&
@@ -58,7 +59,7 @@ export function guardSearches(source: string): string {
 		) {
 			inserts.push({
 				at: node.body.getStart(tree) + 1,
-				code: `if (arguments[1] === Infinity && segments.some(s => s.rule && s.to === Infinity)) {
+				code: `if (arguments[1] === Infinity && segments.some(s => s.rule && s.to === Infinity && !pending?.has(s))) {
 					throw new Error("Cannot count an open series without a cutoff");
 				}`,
 			});
