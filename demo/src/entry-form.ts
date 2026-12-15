@@ -156,9 +156,10 @@ export function updateEntry(
 		}
 		if (repeatChanged || plan.roll !== entry.plan.roll)
 			series.payment = withRoll(entry.series, start, plan);
+		// Moving the anchor can also make every selected month unreachable,
+		// even for a rule with a count or no end at all.
 		if (
 			start !== entry.series.start &&
-			series.rule?.until != null &&
 			compiledOf(engine, series).originals().next().done
 		)
 			throw new PayruleError("The new schedule would remove every payment");

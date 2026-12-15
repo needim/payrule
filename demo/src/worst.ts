@@ -2,7 +2,7 @@
 // layout does with them. `?data=worst` (or `empty`, `one`, `many`) picks a set; nothing is read from or written to storage
 // while one is on. `main.tsx` only reaches this file under `import.meta.env.DEV`.
 import type { Engine } from "payrule";
-import { addDays, addMonths, monthOf } from "./dates.ts";
+import { addDays, addMonths, inMonth, monthOf } from "./dates.ts";
 import { createEntry, type Draft, type Entry, type Plan } from "./model.ts";
 import { cancelOccurrence, moveOccurrence } from "./occurrences.ts";
 import { changeAmount, markPaid } from "./prices.ts";
@@ -25,6 +25,7 @@ function worst(engine: Engine<string>, today: string): Entry[] {
 	const month = monthOf(today);
 	const back = (months: number, day: string) =>
 		`${addMonths(month, -months)}-${day}`;
+	const previous = inMonth(today, addMonths(month, -1));
 	const drafts: Draft[] = [
 		// Long, hyphenated, diacritics; a loan nobody has paid; an amount with a fraction.
 		{
@@ -59,7 +60,11 @@ function worst(engine: Engine<string>, today: string): Entry[] {
 			kind: "expense",
 			amount: 0,
 			person: "Can",
-			start: addMonths(today.slice(0, 7), -1) + today.slice(7),
+			// If last month lacked this day, anchor one month earlier.
+			start:
+				previous.slice(8) === today.slice(8)
+					? previous
+					: back(2, today.slice(8)),
 			plan: plan("monthly"),
 		},
 		// Stacked diacritics; a float that isn't what it looks like.

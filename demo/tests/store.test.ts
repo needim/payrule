@@ -37,6 +37,60 @@ it("loads the stored ledger, including an intentionally empty one", () => {
 	}
 });
 
+it("does not turn a damaged amount into income or overwrite the ledger", () => {
+	const setItem = vi.fn();
+	let stored = "";
+	vi.stubGlobal("navigator", { language: "en" });
+	vi.stubGlobal("localStorage", { getItem: () => stored, setItem });
+	try {
+		for (const amount of [-100, 0, 0.45, 1e308]) {
+			for (const entry of [
+				{ ...bill, amount },
+				{
+					...bill,
+					series: {
+						...bill.series,
+						changes: [{ from: today, patch: { amount } }],
+					},
+				},
+				...["amount", "carriedAmount", "deferredAmount", "paidAmount"].map(
+					(key) => ({
+						...bill,
+						series: {
+							...bill.series,
+							exceptions: [{ date: today, patch: { [key]: amount } }],
+						},
+					}),
+				),
+			]) {
+				stored = JSON.stringify({ entries: [entry] });
+				const state = load(today);
+				expect(state.unreadable).toBe(true);
+				expect(save(reduce(state, { type: "replace", entries: [] }))).toEqual({
+					status: "temporary",
+				});
+			}
+		}
+		expect(setItem).not.toHaveBeenCalled();
+	} finally {
+		vi.unstubAllGlobals();
+	}
+});
+
+it("retains large whole-lira amounts and a null deferral price in older ledgers", () => {
+	const entry = {
+		...bill,
+		amount: 999_999_999_999,
+		series: {
+			...bill.series,
+			exceptions: [{ date: today, patch: { deferredAmount: null } }],
+		},
+	};
+	expect(
+		initialState(JSON.stringify({ entries: [entry] }), today, "en").entries,
+	).toEqual([entry]);
+});
+
 it("shows the dated anchor even when a same-day schedule was saved after it", () => {
 	const engine = makeEngine(false);
 	const start = "2026-01-01";

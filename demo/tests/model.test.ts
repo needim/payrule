@@ -25,6 +25,7 @@ import type { Series } from "payrule";
 import { inMonth } from "../src/dates.ts";
 import { holidayOn } from "../src/holidays.ts";
 import { seedEntries } from "../src/seed.ts";
+import { dataset } from "../src/worst.ts";
 
 const engine = makeEngine(true);
 const today = "2026-12-11";
@@ -404,6 +405,49 @@ describe("saving the form", () => {
 		}
 	});
 
+	test.each([3, null])(
+		"a new start must still reach the selected months for a plan with count %s",
+		(count) => {
+			const bill = createEntry("bill", {
+				...rent,
+				start: "2027-02-15",
+				plan: { repeat: "monthly", roll: "none", count },
+			});
+			const entry = {
+				...bill,
+				series: {
+					...bill.series,
+					rule: {
+						freq: "monthly" as const,
+						interval: 2,
+						byMonth: [2, 4, 6, 8, 10, 12],
+						count,
+					},
+				},
+			};
+			const draft = draftOf(engine, entry, today);
+			const missed = { ...draft, start: "2027-03-15" };
+			expect(() => previewDates(engine, entry, missed, today, 3)).toThrow(
+				/every payment/,
+			);
+			expect(() => updateEntry(engine, entry, missed, today)).toThrow(
+				/every payment/,
+			);
+			const saved = updateEntry(
+				engine,
+				entry,
+				{ ...draft, start: "2027-04-15" },
+				today,
+			);
+			const originals = engine.compile(saved.series).originals();
+			expect([
+				originals.next().value,
+				originals.next().value,
+				originals.next().value,
+			]).toEqual(["2027-04-15", "2027-06-15", "2027-08-15"]);
+		},
+	);
+
 	test.each(["monthly", "once"] as const)(
 		"a %s roll edit retains the grace period in effect for the next payment",
 		(repeat) => {
@@ -635,6 +679,16 @@ test("the sample household is valid and has every status", () => {
 	expect(amountOn(engine, entries[2]!, "2026-12-01")).toBe(32_000);
 	expect(amountOn(engine, entries[2]!, "2026-11-01")).toBe(28_000);
 });
+
+test.each(["2026-03-29", "2024-03-30", "2026-05-31", "2026-12-31"])(
+	"the worst-case household still has a payment today after a shorter month on %s",
+	(day) => {
+		const entries = dataset("worst", engine, day);
+		const fox = entries?.find((entry) => entry.name === "🦊");
+		if (!fox) throw new Error("Missing payment");
+		expect(engine.compile(fox.series).occurrence(day)?.dueDate).toBe(day);
+	},
+);
 
 describe("entry form and ledger agree", () => {
 	test("a moved one-off opens on its displayed day and a rename keeps the original key", () => {

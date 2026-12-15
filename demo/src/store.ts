@@ -7,6 +7,7 @@ import { changeCalendar } from "./installments.ts";
 import { type ReminderSetting, REMIND_BEFORE } from "./ledger.ts";
 import {
 	type Entry,
+	validAmount,
 	validPatch,
 	REPEATS,
 	makeEngine,
@@ -144,7 +145,7 @@ function validEntry(e: Entry, engine: ReturnType<typeof makeEngine>) {
 		typeof e.name === "string" &&
 		typeof e.person === "string" &&
 		(e.kind === "income" || e.kind === "expense") &&
-		Number.isFinite(e.amount) &&
+		validAmount(e.amount) &&
 		REPEATS.includes(e.plan?.repeat) &&
 		["none", "following", "preceding"].includes(e.plan.roll) &&
 		(e.plan.count === null ||

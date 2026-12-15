@@ -38,18 +38,21 @@ export interface Patch {
 	deferredTo?: string;
 }
 
+// The ledger stores positive whole liras. The entry kind supplies the sign.
+export const validAmount = (amount: number): boolean =>
+	Number.isSafeInteger(amount) && amount > 0;
+
 // PayRule validates the schedule. The app owns its patches. A deferral may outlive its
 // added payment, but the date itself must still be safe to pass to occurrence().
 export const validPatch = ({ patch }: { patch?: Patch | null }) =>
-	(patch?.amount === undefined || Number.isFinite(patch.amount)) &&
-	(patch?.carriedAmount === undefined ||
-		Number.isFinite(patch.carriedAmount)) &&
+	(patch?.amount === undefined || validAmount(patch.amount)) &&
+	(patch?.carriedAmount === undefined || validAmount(patch.carriedAmount)) &&
 	(patch?.carriedWithOverride === undefined ||
 		typeof patch.carriedWithOverride === "boolean") &&
 	(patch?.carriedWhilePaid === undefined ||
 		typeof patch.carriedWhilePaid === "boolean") &&
-	(patch?.paidAmount === undefined || Number.isFinite(patch.paidAmount)) &&
-	(patch?.deferredAmount == null || Number.isFinite(patch.deferredAmount)) &&
+	(patch?.paidAmount === undefined || validAmount(patch.paidAmount)) &&
+	(patch?.deferredAmount == null || validAmount(patch.deferredAmount)) &&
 	(patch?.paid === undefined || typeof patch.paid === "boolean") &&
 	(patch?.deferredTo === undefined ||
 		isoDateAdapter.fromParts(isoDateAdapter.toParts(patch.deferredTo)) ===
