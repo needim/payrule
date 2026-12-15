@@ -58,6 +58,44 @@ describe("replacing a schedule and its terms", () => {
 		]);
 	});
 
+	it("drops empty columns when moving across dated records but keeps a cleared policy", () => {
+		const from = "2026-06-15";
+		const plan: Series = {
+			start: "2026-01-15",
+			rule: { freq: "monthly", count: 7 },
+			payment: { grace: 3 },
+			changes: [
+				{ from: "2026-06-07", start: from, patch: null },
+				{ from: "2026-06-08", start: from, shift: null },
+				{ from: "2026-06-09", start: from, shift: null, payment: null },
+				{ from, patch: { amount: 90, note: undefined } },
+			],
+		};
+		for (const input of [plan, engine.compact(plan)]) {
+			const saved = engine.rescheduleFrom(input, from, on(5), {
+				patch: { amount: 120 },
+			});
+			expect(saved.changes).toStrictEqual([
+				{
+					from: "2026-06-05",
+					start: from,
+					rule: { ...on(5), count: 2 },
+					patch: { amount: 120 },
+				},
+				{ from: "2026-06-09", payment: null },
+			]);
+			expect(
+				engine
+					.compile(saved)
+					.between("2026-06-01", "2026-07-31")
+					.map((o) => [o.dueDate, o.patch]),
+			).toEqual([
+				["2026-06-08", { amount: 120 }],
+				["2026-07-05", { amount: 120 }],
+			]);
+		}
+	});
+
 	it.each([5, 15, 25])(
 		"applies an explicit replacement on the %ith without losing unrelated dated fields",
 		(day) => {

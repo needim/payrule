@@ -198,7 +198,11 @@ export function remainingDatedChange<D, P>(
 	row: Change<D, P>,
 	edit?: Omit<ChangeEdit<D, P>, "rule" | "start">,
 ): Change<D, P> | null {
-	const remaining = copyChange(row);
+	// A crossed row may still have its original database columns. Read it
+	// like a stored change before deciding whether any terms remain.
+	const remaining = fold<Change<D, P>>({ from: row.from }, copyChange(row), [
+		"payment",
+	]);
 	delete remaining.start;
 	if (edit?.shift !== undefined) delete remaining.shift;
 	if (edit?.payment !== undefined) delete remaining.payment;
