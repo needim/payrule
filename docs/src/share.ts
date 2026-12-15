@@ -181,26 +181,37 @@ function validOp(op: Op, engine: Engine<string>): boolean {
 					.length === 0
 			);
 		case "scheduleFrom":
-		case "setSchedule":
+		case "setSchedule": {
+			// The form starts on the selected payment. Its default last day
+			// is that same key, even when the series has crossed year 9999.
+			const selected =
+				op.type === "scheduleFrom" &&
+				op.change !== undefined &&
+				isPaymentDate(op.date) &&
+				storyDay(op.start) === storyDay(op.date);
 			return (
 				(op.change === undefined ||
 					op.change === "both" ||
 					((op.change === "repeat" || op.change === "end") &&
 						op.rule != null)) &&
 				(op.type === "setSchedule" ||
-					(isDate(op.date) &&
+					((selected || isDate(op.date)) &&
 						(op.end === undefined ||
 							(op.end === "once" && op.rule === null) ||
 							(op.end === "never" &&
 								op.rule != null &&
 								op.rule.count == null &&
 								op.rule.until == null)))) &&
-				isDate(op.start) &&
+				(selected || isDate(op.start)) &&
 				op.rule !== undefined &&
-				optionalDate(op.rule?.until) &&
+				(optionalDate(op.rule?.until) ||
+					(selected &&
+						op.rule?.until != null &&
+						storyDay(op.rule.until) === storyDay(op.start))) &&
 				engine.issues({ start: op.start, rule: op.rule, payment: op.payment })
 					.length === 0
 			);
+		}
 		case "removeOrphans":
 			return (
 				op.dates === undefined ||

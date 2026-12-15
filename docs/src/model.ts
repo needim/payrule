@@ -497,9 +497,9 @@ export function scheduleDateIssue(
 	rule: Rule | null,
 	minStart?: string,
 ) {
-	if (minStart && start < minStart)
+	if (minStart && compareDates(start, minStart) < 0)
 		return "Choose the selected payment’s date or a later start.";
-	if (rule?.until && rule.until < start)
+	if (rule?.until && compareDates(rule.until, start) < 0)
 		return "Choose a last date on or after the start date.";
 }
 
@@ -769,7 +769,7 @@ export function scheduleFrom(
 	};
 	// A later "Starts" date is a lower bound in the editor. A change's start
 	// alone would only set the phase and could generate payments before then.
-	if (rule && start > original) {
+	if (rule && compareDates(start, original) > 0) {
 		const paused = addChange(real, state, { from: original, rule: null });
 		const changes = paused.series.changes ?? [];
 		const conflict = changes.find(

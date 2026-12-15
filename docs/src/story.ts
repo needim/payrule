@@ -258,7 +258,7 @@ export function followingSchedule(
 	return {
 		type: "scheduleFrom",
 		date,
-		start: start < date ? date : start,
+		start: compareDates(start, date) < 0 ? date : start,
 		rule,
 		...(choice && { end: choice }),
 		...(payment && { payment }),
@@ -544,7 +544,7 @@ function applyResolved(
 				setSchedule(engine, state, op.start, op.rule, op.payment, op.change),
 			);
 		case "scheduleFrom":
-			if (op.date < state.series.start)
+			if (compareDates(op.date, state.series.start) < 0)
 				throw new Error("it starts before the series");
 			return keepPostponements(
 				engine,

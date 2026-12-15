@@ -949,6 +949,36 @@ describe("keeping receipts attached to the original debt", () => {
 		expect(paid(await reopen(steps))).toEqual(expected);
 	});
 
+	it.each([
+		{
+			update: { count: 3 },
+			dates: ["+010000-01-30", "+010000-02-29", "+010000-03-30"],
+		},
+		{ update: { end: "until" as const }, dates: ["+010000-01-30"] },
+	])(
+		"edits the remaining schedule at a generated payment beyond year 9999 ($update)",
+		async ({ update, dates }) => {
+			const entry = {
+				...seed(),
+				series: {
+					start: "9999-12-30",
+					rule: { freq: "monthly" as const, count: 3 },
+				},
+			};
+			const change = edit(entry, update, "+010000-01-30");
+			const preview = previewSchedule(entry, change, engine);
+			expect(preview.error).toBeUndefined();
+			expect(preview.dates.map((row) => row.original)).toEqual(dates);
+			const steps = [step({ type: "create", entry }), step(change)];
+			for (const result of [replay(steps, engine), await reopen(steps)]) {
+				expect(result[1].skipped).toBeUndefined();
+				expect([...engine.compile(result[1].state.series).originals()]).toEqual(
+					["9999-12-30", ...dates],
+				);
+			}
+		},
+	);
+
 	it.each(["move", "count"] as const)(
 		"keeps later payments unchanged when removing Restore leaves the %s target cancelled",
 		async (kind) => {
