@@ -516,6 +516,50 @@ describe("each installment has at most one live payment", () => {
 			]);
 		},
 	);
+	it.each([
+		[700, 700],
+		[1000, 1500],
+	])(
+		"resets a legacy receipt of %i independently of the order of its cancelled sources",
+		(amount, expected) => {
+			const entry = loan("monthly", jan, 5);
+			// An older save shortened January -> April -> May to two links to May.
+			// April supplied the agreed price. January's price is a personal edit on May.
+			const links = [
+				{ date: jan, cancelled: true, patch: { deferredTo: may } },
+				{ date: apr, cancelled: true, patch: { amount: 700, deferredTo: may } },
+			];
+			for (const order of [links, [...links].reverse()]) {
+				const state = load({
+					...entry,
+					series: {
+						...entry.series,
+						changes: [{ from: feb, patch: { amount: 1500 } }],
+						exceptions: [
+							...order,
+							{ date: may, patch: { amount, paid: true } },
+						],
+					},
+				});
+				const paid = only(state);
+				const reset = reduce(state, {
+					type: "put",
+					entry: resetOccurrence(engine, paid, may),
+				});
+				const balance = (value: State) =>
+					totals(monthRows(engine, value.entries, "2026-05", today));
+				expect(balance(load(only(reset)))).toMatchObject({
+					expense: expected,
+					spent: 0,
+				});
+				expect(balance(reduce(reset, { type: "undo" }))).toMatchObject({
+					expense: amount,
+					spent: amount,
+				});
+				expect(rowOf(engine, paid, may, today)?.ownAmount).toBe(amount !== 700);
+			}
+		},
+	);
 	it("does not create a hidden rate when the only later payment is protected", () => {
 		const postponed = deferPayment(engine, loan("monthly", jan, 2), jan);
 		const edited = changeAmount(engine, postponed, feb, 1300, "one");

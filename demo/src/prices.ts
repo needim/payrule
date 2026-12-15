@@ -32,11 +32,12 @@ function deferredSource(
 		index = new Map<string, string>();
 		for (const e of exceptionsOf(series)) {
 			const to = e.patch?.deferredTo;
+			if (!e.cancelled || !to || compareDates(e.date, to) >= 0) continue;
+			// A shortened chain can point several cancellations at one payment.
+			// The latest preceding source supplied its price, regardless of storage order.
+			const prior = index.get(to);
 			if (
-				e.cancelled &&
-				to &&
-				compareDates(e.date, to) < 0 &&
-				!index.has(to) &&
+				(!prior || compareDates(prior, e.date) < 0) &&
 				plan.isOriginal(e.date)
 			)
 				index.set(to, e.date);
