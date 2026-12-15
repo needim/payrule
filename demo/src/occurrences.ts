@@ -7,6 +7,7 @@ import {
 import {
 	hasPersonalAmount,
 	type Entry,
+	type EntryOccurrence,
 	type EntrySeries,
 	type Scope,
 	type Patch,
@@ -20,18 +21,24 @@ import {
 import { protectedPrice } from "./prices.ts";
 import { type Row, rowOf } from "./ledger.ts";
 
-export const moveOccurrence = (
+export function moveOccurrence(
 	engine: Engine<string>,
 	entry: Entry,
 	date: string,
 	to: string,
-): Entry =>
-	withSeries(
+): Entry {
+	// Clearing a move restores the shifted day, which can differ from the
+	// original date used as the exception key on an imported schedule.
+	const scheduled = entry.series.changes?.some((c) => c.shift)
+		? engine.compile({ ...entry.series, exceptions: [] }).occurrence(date)?.date
+		: date;
+	return withSeries(
 		entry,
 		engine.editOccurrence(entry.series, date, {
-			moveTo: to === date ? null : to,
+			moveTo: to === scheduled ? null : to,
 		}),
 	);
+}
 
 function lastPayment(plan: CompiledSeries<string, Patch>, date: string) {
 	let payment = plan.occurrence(date);
@@ -44,6 +51,14 @@ function lastPayment(plan: CompiledSeries<string, Patch>, date: string) {
 		payment = next;
 	}
 	return payment;
+}
+
+// An older ledger may end before a shared replacement. Its missing date
+// still identifies the debt shared by the cancelled payments that remain.
+function chainEnd(last: EntryOccurrence | null) {
+	return last?.cancelled
+		? (last.patch?.deferredTo ?? last.originalDate)
+		: last?.originalDate;
 }
 
 // The original date of the live replacement. Resolve its due date separately for display.
@@ -73,7 +88,7 @@ export function detachEnded(
 		.map((e) => {
 			const to = e.patch?.deferredTo;
 			if (!to || after.isOriginal(to)) return e;
-			const last = lastPayment(old, e.date)?.originalDate;
+			const last = chainEnd(lastPayment(old, e.date));
 			const other = last && kept.get(last);
 			if (last && !other && after.isOriginal(e.date)) kept.set(last, e.date);
 			return mergeException<string, Patch>(
@@ -159,11 +174,12 @@ function reinstate(
 	const last = lastPayment(plan, date);
 	if (last && !last.cancelled && last.originalDate !== date) return entry;
 	let series = entry.series;
-	if (last?.cancelled && last.originalDate !== date) {
+	const end = chainEnd(last);
+	if (last?.cancelled && end !== date) {
 		const exceptions = exceptionsOf(series).map((e) =>
 			e.date !== date &&
 			e.cancelled &&
-			lastPayment(plan, e.date)?.originalDate === last.originalDate
+			chainEnd(lastPayment(plan, e.date)) === end
 				? { ...e, patch: { ...e.patch, deferredTo: date } }
 				: e,
 		);

@@ -116,6 +116,48 @@ describe("each installment has at most one live payment", () => {
 			[apr, 1000, false],
 		]);
 	});
+	it("keeps a single debt when a legacy end removed the common replacement", () => {
+		// Restore May in a longer chain, leaving January and April pointing at
+		// it. Older saves ended the series without first detaching those links.
+		const june = "2026-06-05";
+		const extended = deferPayment(engine, twice, may);
+		const restored = restoreOccurrence(
+			engine,
+			cancelOccurrence(engine, extended, june, "one"),
+			may,
+		);
+		const partial = load({
+			...restored,
+			series: engine.endBefore(restored.series, may),
+		});
+		const raised = changeAmount(engine, only(partial), feb, 1200, "following");
+		expect(active(restoreOccurrence(engine, raised, apr))).toEqual([
+			[feb, 1200, false],
+			["2026-03-05", 1200, false],
+			[apr, 1000, false],
+		]);
+		for (const [date, other] of [
+			[jan, apr],
+			[apr, jan],
+		] as const) {
+			const saved = reduce(partial, {
+				type: "put",
+				entry: restoreOccurrence(engine, only(partial), date),
+			});
+			const reopened = only(load(only(saved)));
+			expect(deferredTo(engine, reopened, other)).toBe(date);
+			expect(resetOccurrence(engine, reopened, other)).toEqual(reopened);
+			expect(active(reopened)).toHaveLength(3);
+
+			const undone = only(reduce(saved, { type: "undo" }));
+			const reused = deferPayment(engine, undone, feb);
+			expect(deferredTo(engine, reused, feb)).toBe(may);
+			const reset = resetOccurrence(engine, reused, other);
+			expect(deferredTo(engine, reset, date)).toBe(other);
+			expect(restoreOccurrence(engine, reset, date)).toEqual(reset);
+			expect(active(reset)).toHaveLength(3);
+		}
+	});
 	it("does not defer a paid payment through the model", () => {
 		expect(() =>
 			deferPayment(engine, markPaid(engine, loan(), jan, true), jan),
@@ -304,6 +346,28 @@ describe("each installment has at most one live payment", () => {
 		expect(rowOf(engine, moved, to, today)?.occurrence.dueDate).toBe(
 			"2026-04-10",
 		);
+	});
+	it("moves a shifted replacement to its original day and clears the move on its scheduled day", () => {
+		const entry = loan();
+		const shifted = {
+			...entry,
+			series: engine.editFollowing(entry.series, jan, { shift: 2 }),
+		};
+		const deferred = deferPayment(engine, shifted, jan);
+		const moved = only(load(moveOccurrence(engine, deferred, apr, apr)));
+		expect(rowOf(engine, moved, apr, today)?.occurrence).toMatchObject({
+			date: apr,
+			dueDate: apr,
+			moved: true,
+		});
+		const restored = moveOccurrence(engine, moved, apr, "2026-04-07");
+		expect(rowOf(engine, restored, apr, today)?.occurrence).toMatchObject({
+			date: "2026-04-07",
+			dueDate: "2026-04-07",
+			moved: false,
+		});
+		expect(canResetOccurrence(engine, restored, apr)).toBe(false);
+		expect(deferredTo(engine, restored, jan)).toBe(apr);
 	});
 });
 describe("the form prices the first live payment and protects past due dates", () => {

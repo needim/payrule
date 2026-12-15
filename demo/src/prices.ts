@@ -89,12 +89,9 @@ function pricesForRaise(
 	};
 	for (const row of engine.compact(series).exceptions ?? []) {
 		const to = row.patch?.deferredTo;
-		if (
-			row.cancelled &&
-			to &&
-			plan.isOriginal(row.date) &&
-			plan.isOriginal(to)
-		) {
+		// An early end can remove the shared target of two cancelled dates.
+		// They still belong to one debt. Only scheduled dates get a price below.
+		if (row.cancelled && to && plan.isOriginal(row.date)) {
 			const a = original(row.date);
 			const b = original(to);
 			if (a < b) replacements.set(b, a);
