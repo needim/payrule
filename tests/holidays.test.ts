@@ -107,6 +107,32 @@ describe("holiday rules", () => {
 		).toEqual(["2020-07-15"]);
 	});
 
+	it("copies rule getters before assigning a substitute across New Year", () => {
+		let date = 31;
+		class YearEnd {
+			get month() {
+				return 12;
+			}
+			get day() {
+				return date;
+			}
+			get observed() {
+				return "next" as const;
+			}
+			get toYear() {
+				return 2023;
+			}
+		}
+		const engine = createEngine({
+			calendars: { default: rules([new YearEnd()]) },
+		});
+		date = 29;
+		const calendar = engine.calendar();
+		expect(calendar.isHoliday("2023-12-31")).toBe(true);
+		expect(calendar.addBusinessDays("2023-12-29", 1)).toBe("2024-01-02");
+		expect(calendar.isHoliday("2024-12-31")).toBe(false);
+	});
+
 	it("move a weekend holiday to the nearest weekday, across a year too", () => {
 		const spec = rules([
 			{ month: 1, day: 1, observed: "nearest" },
@@ -234,6 +260,10 @@ describe("holiday rules", () => {
 			/fromYear must be a year, got "2020"/,
 		);
 		fails({ month: 1, day: 1, toYear: 1.5 }, /toYear must be a year/);
+		fails(
+			{ month: 1, day: 1, fromYear: 2026, toYear: 2025 },
+			/fromYear must not be later than toYear/,
+		);
 		expect(() =>
 			createEngine({
 				calendars: {

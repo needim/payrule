@@ -10,7 +10,7 @@ import {
 	MAX_CIVIL_YEAR,
 	toEpochDay,
 } from "./calendar";
-import { quotedValue } from "./errors";
+import { PayruleError, quotedValue } from "./errors";
 import {
 	parseWeekday,
 	nthWeekday,
@@ -79,12 +79,23 @@ export type HolidayRule = {
 const OBSERVED = ["none", "nearest", "next"];
 const isInt = (value: unknown): value is number => Number.isInteger(value);
 
-/** Problems with a holiday rule; an empty list when there are none. */
-export function validateHolidayRule(rule: HolidayRule): string[] {
+/** Read each rule field once, including getters on a class prototype. */
+export function readHolidayRule(rule: HolidayRule, field: string): HolidayRule {
 	if (rule === null || typeof rule !== "object" || Array.isArray(rule))
-		return ["must be an object"];
+		throw new PayruleError(`Invalid ${field}: must be an object`);
 	const issues: string[] = [];
-	const value = rule as unknown as Partial<Record<string, unknown>>;
+	const source = rule as Record<string, unknown>;
+	const value: Record<string, unknown> = {};
+	for (const key of [
+		"month",
+		"day",
+		"weekday",
+		"easter",
+		"observed",
+		"fromYear",
+		"toYear",
+	])
+		if (key in source) value[key] = source[key];
 	const kinds = ["day", "weekday", "easter"].filter((k) => value[k] != null);
 	if (kinds.length !== 1)
 		issues.push("needs exactly one of day, weekday or easter");
@@ -119,7 +130,15 @@ export function validateHolidayRule(rule: HolidayRule): string[] {
 		if (year != null && (!isInt(year) || Math.abs(year) > MAX_CIVIL_YEAR))
 			issues.push(`${key} must be a year, got ${quotedValue(year)}`);
 	}
-	return issues;
+	if (
+		isInt(value.fromYear) &&
+		isInt(value.toYear) &&
+		value.fromYear > value.toYear
+	)
+		issues.push("fromYear must not be later than toYear");
+	if (issues.length)
+		throw new PayruleError(`Invalid ${field}: ${issues.join("; ")}`);
+	return value as HolidayRule;
 }
 
 /** Easter Sunday of a Gregorian year (the anonymous algorithm, Meeus/Jones/Butcher). */
@@ -147,7 +166,7 @@ export function easterSunday(year: number): EpochDay {
 function actualDay(rule: HolidayRule, year: number): EpochDay | null {
 	if (rule.fromYear != null && year < rule.fromYear) return null;
 	if (rule.toYear != null && year > rule.toYear) return null;
-	// The kind is the one field that is set, as `validateHolidayRule` reads it: a `null` in
+	// The kind is the one field that is set, as `readHolidayRule` reads it: a `null` in
 	// another (from JSON) doesn't count.
 	const { easter, day, weekday, month } = rule as {
 		easter?: number | null;

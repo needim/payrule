@@ -9,7 +9,7 @@ import {
 } from "./business";
 import type { EpochDay } from "./calendar";
 import { PayruleError, quotedValue } from "./errors";
-import { validateHolidayRule } from "./holidays";
+import { readHolidayRule } from "./holidays";
 import { isRecord } from "./records";
 import { MAX_SEARCH_DAYS } from "./search";
 
@@ -44,14 +44,9 @@ export function bindCalendars<D>(
 			typeof given === "function" ? (year: number) => dates(given(year)) : null;
 		const holidays = typeof given === "function" ? [] : dates(given);
 		// Copy every row, including empty slots, before keeping it in the calendar.
-		const rules = Array.from(spec.holidayRules ?? [], (rule, k) => {
-			const issues = validateHolidayRule(rule);
-			if (issues.length)
-				throw new PayruleError(
-					`Invalid holidayRules[${k}] in ${name}: ${issues.join("; ")}`,
-				);
-			return { ...rule };
-		});
+		const rules = Array.from(spec.holidayRules ?? [], (rule, k) =>
+			readHolidayRule(rule, `holidayRules[${k}] in ${name}`),
+		);
 		let covers: { from: EpochDay; to: EpochDay } | null = null;
 		if (spec.covers != null) {
 			covers = {
