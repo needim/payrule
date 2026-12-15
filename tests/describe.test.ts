@@ -789,6 +789,9 @@ describe("describeRule", () => {
 		for (const rule of [
 			{ freq: "daily", interval: 7, byWeekday: ["MO", "TU"] },
 			{ freq: "monthly", interval: 48, byMonthDay: [29], skip: "omit" },
+			// A fifth Monday is possible without an anchor, but never in
+			// this sequence of 28-day Februaries.
+			{ freq: "monthly", interval: 48, byWeekday: ["MO"], bySetPos: [5] },
 			{
 				freq: "yearly",
 				interval: 4,
@@ -826,19 +829,30 @@ describe("describeRule", () => {
 		).not.toBe("No occurrences");
 	});
 
-	it("leaves at least one weekday open when counting weekly weekend positions", () => {
-		const rule: Rule = { freq: "weekly", byDayType: "weekend", bySetPos: [7] };
+	it("leaves one weekday open when counting the most possible weekend days", () => {
 		const custom = createEngine({
 			calendars: { default: { weekendDays: [1, 2, 3, 4, 5, 6] } },
 		});
-		const series = { start: "2026-01-05", until: "2026-01-11" };
-		expect([...custom.compile({ ...series, rule }).originals()]).toEqual([]);
-		expect(describeRule(rule)).toBe("No occurrences");
-		const valid = { ...rule, bySetPos: [6] };
-		expect([...custom.compile({ ...series, rule: valid }).originals()]).toEqual(
-			["2026-01-10"],
-		);
-		expect(describeRule(valid)).not.toBe("No occurrences");
+		const cases: [Rule, number, string][] = [
+			[{ freq: "weekly" }, 6, "2000-01-01"],
+			[{ freq: "monthly" }, 27, "2000-03-31"],
+			[{ freq: "yearly", setPosScope: "month" }, 27, "2000-03-31"],
+			[{ freq: "yearly", byMonth: [1, 2] }, 52, "2008-02-29"],
+			[{ freq: "yearly" }, 314, "2004-12-31"],
+		];
+		for (const [base, max, first] of cases) {
+			const rule: Rule = { ...base, byDayType: "weekend", bySetPos: [max] };
+			const plan = custom.compile({ start: "2000-01-01", rule });
+			expect(plan.originals().next().value).toBe(first);
+			expect(describeRule(rule)).not.toBe("No occurrences");
+			for (const n of [max + 1, -max - 1]) {
+				const impossible = { ...rule, bySetPos: [n] };
+				expect(describeRule(impossible)).toBe("No occurrences");
+				expect(describeRule(impossible, { locale: trLocale })).toBe(
+					"Ödeme oluşmaz",
+				);
+			}
+		}
 	});
 
 	it("keeps reachable positions at the month and year limits", () => {

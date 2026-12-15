@@ -139,21 +139,27 @@ export type RuleLocale = (parts: RuleParts) => string;
 // In 2000–2027 every combination of Jan 1 weekday and leap status occurs.
 // A known interval may reach only some layouts, so follow its phase around
 // one Gregorian cycle (400 years) until it repeats.
-// Ignore calendar-specific closures: filtering can only reduce the candidates.
 function hasPeriodMatch(rule: Rule, start: CivilDate | null) {
 	const anchored = start && (rule.interval ?? 1) > 1;
-	const probe = compileRule(
-		anchored ? rule : { ...copyRule(rule), interval: 1 },
-		anchored ? start : { year: 2000, month: 1, day: 1 },
-		-Infinity,
-		null,
-	);
+	const schedule = anchored ? rule : { ...copyRule(rule), interval: 1 };
+	const anchor = anchored ? start : { year: 2000, month: 1, day: 1 };
 	const periods = (anchored ? 400 : 28) * (rule.freq === "monthly" ? 12 : 1);
 	const days: number[] = [];
-	for (let i = 0; ; i += probe.step) {
-		if (probe.days(i, days, -Infinity, Infinity)) return true;
-		if ((i + probe.step) % periods === 0) return false;
-	}
+	// Only the largest possible candidate sets matter. All seven days may
+	// be business days, but a weekend must leave at least one weekday open.
+	const matches = (open: number | null) => {
+		const probe = compileRule(schedule, anchor, -Infinity, {
+			isWeekend: (day) => open !== null && dayOfWeek(day) !== open,
+			isHoliday: () => false,
+		});
+		for (let i = 0; ; i += probe.step) {
+			if (probe.days(i, days, -Infinity, Infinity)) return true;
+			if ((i + probe.step) % periods === 0) return false;
+		}
+	};
+	return rule.byDayType === "weekend"
+		? WEEKDAYS.some((_, i) => matches(i + 1))
+		: matches(null);
 }
 
 /**
@@ -291,6 +297,7 @@ export function describeRule(
 		((yearly || freq === "monthly") &&
 			((weekdays.length > 0 &&
 				(positions.length > 0 || monthDays.length > 0)) ||
+				(dayType === "weekend" && positions.length > 0) ||
 				(start !== null && interval > 1)) &&
 			!hasPeriodMatch(rule, start));
 	// What "the last" counts within, when one phrase can say it: a month ("the last Friday"),

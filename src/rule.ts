@@ -231,13 +231,12 @@ export interface CompiledRule {
 	readonly step: number;
 }
 
-/** Turns a validated rule into an expander. `anchor` fixes the phase and the default day.
- * A description can omit the calendar to count candidates before day-type filtering. */
+/** Turns a validated rule into an expander. `anchor` fixes the phase and the default day. */
 export function compileRule(
 	rule: Rule<unknown>,
 	anchor: CivilDate,
 	ruleFrom: EpochDay,
-	calendar: BusinessCalendar | null,
+	calendar: Pick<BusinessCalendar, "isWeekend" | "isHoliday">,
 ): CompiledRule {
 	const step = rule.interval ?? 1;
 	const anchorDay = toEpochDay(anchor.year, anchor.month, anchor.day);
@@ -263,7 +262,7 @@ export function compileRule(
 		weekdays !== null || monthDays !== null || dayType !== null;
 
 	const keepDayType = (day: EpochDay): boolean => {
-		if (!dayType || !calendar) return true;
+		if (!dayType) return true;
 		const weekend = calendar.isWeekend(day);
 		if (dayType === "weekend") return weekend;
 		if (weekend) return false;
