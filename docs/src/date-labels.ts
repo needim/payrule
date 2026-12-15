@@ -38,7 +38,13 @@ export function epochDay(iso: string) {
 export const isoWeekday = (iso: string) => dayOfWeek(epochDay(iso));
 export const weekdayLabel = (iso: string) => WEEKDAYS[isoWeekday(iso) - 1];
 
-export function formatDate(iso: string, withWeekday = false): string {
+export function formatDate(raw: string, withWeekday = false): string {
+	// Stored changes may still have a timestamp or a signed spelling of
+	// a four-digit year. Display the same civil day as the payment row.
+	const iso =
+		raw.length === 10
+			? raw
+			: isoDateAdapter.fromParts(isoDateAdapter.toParts(raw));
 	const year = iso.slice(0, -6),
 		month = iso.slice(-5, -3),
 		day = iso.slice(-2);

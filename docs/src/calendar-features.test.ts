@@ -35,6 +35,57 @@ const entry = (series: PlaygroundState["series"]): PlaygroundState => ({
 });
 
 describe("the playground's holidays", () => {
+	it("uses the civil leap day for the rule and shift labels of a timestamped change", () => {
+		const start = "2024-02-29T23:30:00-05:00";
+		const state = entry({
+			start,
+			changes: [{ from: start, rule: { freq: "monthly", count: 2 }, shift: 1 }],
+		});
+		const [row] = buildRows(state, without.compile(state.series), 1).rows;
+		const [rule, shift] = derive(row, state, without);
+		expect(rule.date).toBe("2024-02-29");
+		expect(rule.why).toContain("from 29 Feb 2024 on");
+		expect(shift).toEqual({
+			label: "Shifted",
+			date: "2024-03-01",
+			why: "+1 day, by the change from 29 Feb 2024 on",
+		});
+	});
+
+	it("explains a weekend roll back into December without loading another holiday year", () => {
+		const engine = createEngine({
+			calendars: {
+				default: {
+					holidays(year) {
+						if (year > 2022) throw new Error("Missing holidays");
+						return [];
+					},
+				},
+			},
+		});
+		const state = entry({
+			start: "2021-12-31",
+			payment: { grace: 1, roll: "preceding" },
+		});
+		const [row] = buildRows(state, engine.compile(state.series), 1).rows;
+		expect(row.occurrence.dueDate).toBe("2021-12-31");
+		const steps = derive(row, state, engine);
+		expect(steps[1]).toMatchObject({ label: "Grace", date: "2022-01-01" });
+		expect(steps[2]).toMatchObject({ label: "Rolled", date: "2021-12-31" });
+		expect(steps[2].why).toContain("weekend day (Saturday)");
+	});
+
+	it("explains a valid roll when grace crosses the last ISO date", () => {
+		const start = "+999999-12-31";
+		const state = entry({ start, payment: { grace: 1, roll: "preceding" } });
+		const [row] = buildRows(state, without.compile(state.series), 1).rows;
+		expect(row.occurrence.dueDate).toBe(start);
+		const due = derive(row, state, without).at(-1);
+		expect(due).toMatchObject({ label: "Due", date: start });
+		expect(due?.why).toContain("1 day");
+		expect(due?.why).toContain("business day before");
+	});
+
 	it("keeps holiday names in chronological order across the four-digit years", () => {
 		expect(holidayName("+010000-01-01")).toBe("New Year's Day");
 		expect(holidaysBetween("9999-10-29", "+010000-01-01")).toEqual([

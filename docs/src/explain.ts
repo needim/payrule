@@ -1,9 +1,10 @@
 import { termsAt } from "./timeline";
 import { compareDates } from "../../shared/series-days";
-import type { Calendar, Engine } from "../../src";
+import { isoDateAdapter, type Calendar, type Engine } from "../../src";
+import { adapterRange } from "../../src/adapters";
 import type { PlaygroundState } from "./model";
 import { dayUnit, describe } from "./schedule";
-import { formatDate, weekdayLabel } from "./date-labels";
+import { epochDay, formatDate, weekdayLabel } from "./date-labels";
 import { holidayName, type Row } from "./support";
 
 /** One step from the rule's date to the due date. */
@@ -27,13 +28,15 @@ const closedBecause = (
 	iso: string,
 	calendar: Calendar<string>,
 ): string | undefined => {
+	// A weekend alone can explain the roll. The holiday provider may not
+	// cover the year on the other side of a December payment.
+	if (calendar.isWeekend(iso))
+		return `a weekend day (${weekdayLabel(iso)?.long})`;
 	if (calendar.isHoliday(iso)) {
 		const name = holidayName(iso);
 		return name ? `a holiday (${name})` : "a holiday";
 	}
-	return calendar.isWeekend(iso)
-		? `a weekend day (${weekdayLabel(iso)?.long})`
-		: undefined;
+	return undefined;
 };
 
 /**
@@ -97,6 +100,21 @@ export function derive(
 	const roll = payment?.roll ?? "none";
 	let beforeRoll = occurrence.date;
 	if (grace > 0) {
+		// A preceding roll can bring the final due date back into range
+		// even when the intermediate calendar day cannot be printed.
+		if (
+			payment?.graceUnit !== "businessDays" &&
+			epochDay(occurrence.date) + grace > adapterRange(isoDateAdapter).max
+		) {
+			steps.push({
+				label: "Due",
+				date: occurrence.dueDate,
+				why:
+					`After ${grace} ${dayUnit(grace)} of grace, rolled to ${ROLL_WORDS[roll]}` +
+					provisional,
+			});
+			return steps;
+		}
 		// The same grace with no roll, on a one-day series: the date before rolling.
 		beforeRoll =
 			engine
