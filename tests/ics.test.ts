@@ -116,6 +116,16 @@ describe("formatICS", () => {
 		expect(lines(ics)).toContain("UID:1-20270131@payrule");
 	});
 
+	it("refuses an unknown date option instead of writing a multi-day span", () => {
+		expect(() =>
+			formatICS(occurrences, {
+				summary: () => "Rent",
+				stamp: "2026-12-11",
+				on: "due" as never,
+			}),
+		).toThrow(new PayruleError("on must be dueDate, date or span"));
+	});
+
 	it("keys events by original date, so a moved payment keeps its UID", () => {
 		const moved = engine.editOccurrence(rent, "2027-01-31", {
 			moveTo: "2027-01-25",
@@ -137,6 +147,7 @@ describe("formatICS", () => {
 		// Cutting a key in the middle of an emoji leaves a surrogate that
 		// the UTF-8 writer encodes as a replacement character.
 		["item-🏠".slice(0, -1), "item-\uFFFD"],
+		["rent\u0000paid", "rent\uFFFDpaid"],
 		["rent", "rent"],
 	] as const)(
 		"rejects keys %j and %j that write the same event UID",
@@ -226,6 +237,20 @@ describe("formatICS", () => {
 			stamp: "2026-12-11",
 		});
 		expect(ics).not.toContain("DESCRIPTION");
+	});
+
+	it("replaces disallowed ASCII controls in text while preserving tabs and escaped line breaks", () => {
+		const ics = formatICS(occurrences.slice(0, 1), {
+			name: "Bills\u0000",
+			domain: "a\u007Fb",
+			summary: () => "Rent\tpaid\b\f",
+			description: () => "A\u000BB\r\nC\u001FD",
+			stamp: "2026-12-11",
+		});
+		expect(lines(ics)).toContain("X-WR-CALNAME:Bills\uFFFD");
+		expect(lines(ics)).toContain("UID:rent-20261231@a\uFFFDb");
+		expect(lines(ics)).toContain("SUMMARY:Rent\tpaid\uFFFD\uFFFD");
+		expect(lines(ics)).toContain("DESCRIPTION:A\uFFFDB\\nC\uFFFDD");
 	});
 
 	it("keeps a summary of exactly 75 UTF-8 octets on one line", () => {

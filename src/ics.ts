@@ -38,8 +38,8 @@ export interface IcsOptions<K, D = string, P = Record<string, unknown>> {
 /** Text as an iCalendar TEXT value: backslash, `;` and `,` escaped, line breaks as `\n`. */
 const text = (value: string): string =>
 	value
-		// A UTF-8 writer replaces unpaired surrogates. Do it before comparing UIDs.
-		.replace(/\p{Surrogate}/gu, "\uFFFD")
+		// Keep printable ASCII, tabs, line breaks and non-ASCII Unicode scalars.
+		.replace(/[^\t\r\n\x20-\x7E\u0080-\uD7FF\uE000-\u{10FFFF}]/gu, "\uFFFD")
 		.replace(/[\\;,]/g, (c) => `\\${c}`)
 		.replace(/\r\n?|\n/g, "\\n");
 
@@ -89,6 +89,7 @@ function icsDate({ year, month, day }: CivilDate): string {
  * `STATUS:CANCELLED`, so a subscribed calendar removes the event it showed before.
  *
  * A moved or rolled payment keeps its `UID` because the key and original date stay the same.
+ * Unpaired surrogates and disallowed ASCII controls become U+FFFD in all text, including keys.
  * Give each series a unique text key across all feeds a calendar app can receive. For example,
  * `1` and `"1"` both become `"1"`. If two events in one file would have the same `UID`,
  * `formatICS` throws a `PayruleError`.
@@ -118,6 +119,8 @@ export function formatICS<
 	const adapter = (options.adapter ??
 		isoDateAdapter) as unknown as DateAdapter<D>;
 	const on = options.on ?? "dueDate";
+	if (on !== "dueDate" && on !== "date" && on !== "span")
+		throw new PayruleError("on must be dueDate, date or span");
 	const domain = options.domain ?? "payrule";
 	const day = dayReader(adapter);
 	const dateOf = (epochDay: number) => icsDate(fromEpochDay(epochDay));
