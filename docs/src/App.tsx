@@ -1,6 +1,5 @@
 import { formatDate, WEEKDAYS, WEEKDAY_OPTIONS } from "./date-labels";
 import {
-	CalendarDays,
 	ChevronDown,
 	Code,
 	Database,
@@ -34,7 +33,7 @@ import {
 import { DataDiff, ScheduleEditor } from "./components";
 import { derive } from "./explain";
 import { Mark } from "./site/Chrome";
-import { exportCode, exportICS, exportInput, exportTest } from "./export";
+import { exportCode, exportInput, exportTest } from "./export";
 import {
 	SCENARIO_GROUPS,
 	DEFAULT_SCENARIO,
@@ -251,7 +250,7 @@ function Playground() {
 			future: [],
 		};
 	});
-	const { steps, selected, limit = INITIAL_ROWS } = history.now;
+	const { steps, selected, limit = INITIAL_ROWS, editorKey } = history.now;
 	/** Changes the story and records it, so undo can step back; a new change clears redo. */
 	const commit = useCallback(
 		(label: string, next: (now: Story) => Story) =>
@@ -592,19 +591,6 @@ function Playground() {
 			});
 		}
 	};
-	const download = (ics: string) => {
-		const url = URL.createObjectURL(
-			new Blob([ics], { type: "text/calendar;charset=utf-8" }),
-		);
-		const link = document.createElement("a");
-		link.href = url;
-		link.download = `${state.data.name.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "payrule"}.ics`;
-		link.click();
-		URL.revokeObjectURL(url);
-		toast("Calendar file downloaded", {
-			description: "The next twelve months, on their due dates.",
-		});
-	};
 	const share = (action: string) => {
 		const input = () =>
 			exportInput(
@@ -621,8 +607,6 @@ function Playground() {
 			);
 		if (action === "code") return copy(exportCode(input()), "Code");
 		if (action === "test") return copy(exportTest(input()), "Test");
-		if (action === "ics")
-			return download(exportICS(engine, state, today, steps[0]?.op));
 		return copy(snapshot(state), "Stored data");
 	};
 
@@ -675,10 +659,6 @@ function Playground() {
 							<MenuItem value="test">
 								<FlaskConical size={15} aria-hidden="true" />
 								Copy as test
-							</MenuItem>
-							<MenuItem value="ics">
-								<CalendarDays size={15} aria-hidden="true" />
-								Download .ics
 							</MenuItem>
 							<MenuItem value="data">
 								<Database size={15} aria-hidden="true" />
@@ -736,11 +716,7 @@ function Playground() {
 								deletedHint
 							) : (
 								<EntryCard
-									key={JSON.stringify([
-										creation.type === "create" && creation.id,
-										selected,
-										state.data,
-									])}
+									key={JSON.stringify([editorKey, selected, state.data])}
 									data={state.data}
 									onSave={(patch) => applyEdit(null, patch, undefined, "all")}
 								/>
@@ -751,7 +727,7 @@ function Playground() {
 								deletedHint
 							) : (
 								<ScheduleEditor
-									key={creation.type === "create" ? creation.id : undefined}
+									key={editorKey}
 									start={state.series.start}
 									rule={state.series.rule}
 									payment={state.series.payment}

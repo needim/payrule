@@ -7,7 +7,6 @@ import {
 } from "../src/entry-form.ts";
 import {
 	around,
-	calendarFile,
 	forecast,
 	installment,
 	monthRows,
@@ -255,22 +254,6 @@ describe("reading", () => {
 		expect(forecast(engine, entries, "2026-12", 3, today).at(-1)?.running).toBe(
 			2,
 		);
-	});
-
-	test("stored IDs that iCalendar would normalize keep distinct, stable events", () => {
-		const ids = ["rent", "a\rb", "a\nb", "a~d~b", "a\u0000b", "a\uFFFDb"];
-		const stored = ids.map((id, i) => once(id, today, i + 1, "expense"));
-		const { entries } = initialState(
-			JSON.stringify({ entries: stored }),
-			today,
-			"en",
-		);
-		const uids = (order: typeof entries) =>
-			calendarFile(engine, order, today, String).match(/^UID:.+$/gm);
-		const keys = uids(entries);
-		expect(new Set(keys).size).toBe(ids.length);
-		expect(keys).toContain("UID:rent-20261211@payrule.ned.im");
-		expect(uids([...entries].reverse())).toEqual(keys?.reverse());
 	});
 });
 

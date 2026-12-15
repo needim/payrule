@@ -1,7 +1,7 @@
 export const meta = {
 	title: "Rules",
 	description:
-		"Recurrence rules: iCalendar's RRULE subset, month ends with skip, positioned weekdays and business-day filters.",
+		"Schedule recurring payments by weekday, month or business day and choose how to handle missing dates in shorter months.",
 	section: "Guide",
 	order: 1,
 };
@@ -9,9 +9,8 @@ export const meta = {
 # Rules
 
 <div className="lede">
-	A rule says which days a series falls on. It is a subset of iCalendar's{" "}
-	<code>RRULE</code>, with two additions for money: what a missing month end
-	becomes, and business days.
+	A rule selects the original payment dates. Start with a frequency, then
+	choose which days to include and when the schedule ends.
 </div>
 
 | Schedule                               | Rule                                                                                              |
@@ -41,7 +40,7 @@ The series' `start` is the earliest possible original date. It becomes an occurr
 
 - `"backward"`, the default: the last day of the month (Jan 31 → Feb 28 → Mar 31). This is what people mean by rent due "at the end of the month".
 - `"forward"`: the first day of the next month (Jan 31 → Mar 1).
-- `"omit"`: no occurrence that month, as in RRULE.
+- `"omit"` skips the payment that month.
 
 Suppose a monthly rule for the 31st starts in January with `skip: "forward"`. Changing just the anchor in February to 10 March keeps February's payment on 1 March. A new monthly rule starting on 1 March carries over February's payment only if you set its anchor to February or earlier. This lets you restart the count on 1 March and keep that payment. The same boundary applies to daily rules that filter by day of the month.
 
@@ -276,45 +275,9 @@ the language before we ship it.
 
 In a clone of PayRule itself the prompt can be one line, "add a `<language>` locale to `describeRule`": the repository's `AGENTS.md` says where a language goes and what comes with it.
 
-## RRULE text
+## Rule limits and defaults
 
-A rule can be read from and written as iCalendar text, for imports from a calendar or a bank and for export:
-
-```ts twoslash
-import { formatRRule, parseRRule } from "payrule";
-// ---cut---
-parseRRule("FREQ=MONTHLY;INTERVAL=3;BYDAY=-1FR;UNTIL=20261231");
-// => { freq: "monthly", interval: 3, byWeekday: ["-1FR"], until: "2026-12-31", skip: "omit" }
-
-formatRRule({ freq: "monthly", byMonthDay: [31] });
-// => "RSCALE=GREGORIAN;FREQ=MONTHLY;BYMONTHDAY=31;SKIP=BACKWARD"
-```
-
-Both keep the **meaning**, not just the fields, so a rule gives the same dates on both sides:
-
-- **Reading: no `SKIP` means omit.** An RRULE leaves out a day a month doesn't have (no 31 April), so `parseRRule` sets `skip: "omit"`, and the dates match what the calendar shows.
-- **Writing: PayRule's default is spelled out.** `skip: "backward"` is written as `SKIP=BACKWARD` (RFC 7529), but only when the rule names a day some months don't have, like the 31st. Everywhere else it is left out, so most rules come out as plain RFC 5545 that any calendar reads.
-- Each part can appear only once, even with different casing. `parseRRule` rejects duplicate parts, invalid times in `UNTIL` and malformed weekday ordinals such as `+MO`. Use `MO` for Monday or `+1MO` for the first Monday.
-- An `until` value must pass the ISO adapter's date check and fit the four-digit year in an iCalendar date. A value such as `"2026-01-01oops"` raises a `PayruleError`.
-- **What the other side can't say throws.** It is an error, never a silently dropped part:
-
-| Direction | Not supported |
-| --- | --- |
-| Reading | `BYYEARDAY`, `BYWEEKNO`, times (`BYHOUR` and smaller), a frequency under a day (`HOURLY`…), an `RSCALE` other than Gregorian |
-| Writing | `byDayType`, `setPosScope` |
-
-<Callout tone="warning">
-**`UNTIL` with a time is read as its date.** PayRule's rules are in days. For an event at 18:00, `UNTIL=20261231T090000Z` ends on 30 December in a calendar (18:00 on the 31st is after 09:00), but PayRule still includes 31 December. When an imported `UNTIL` has a time and you know the date of the last occurrence, set `until` to that date.
-</Callout>
-
-Dates on both sides are ISO strings (`"2026-12-31"`).
-
-## Differences from RRULE
-
-- The default `skip` is `"backward"`, not RRULE's omission.
-- `start` is not an occurrence unless the rule produces it.
-- `byDayType` and `setPosScope` are extensions.
-- Weeks start on Monday unless `weekStart` (RRULE's `WKST`) says otherwise. There is no `BYYEARDAY`, `BYWEEKNO` or anything smaller than a day.
+- Weeks start on Monday by default. Set `weekStart` to choose which weekdays share a week when using `interval` or `bySetPos`.
 - `byMonthDay` isn't allowed in weekly rules, `bySetPos` isn't allowed in daily ones, and `count` and `until` can't both be set.
 - A negative month day past the start of a month (`-31` in February) becomes the 1st, unless `skip` is `"omit"`.
 - A day filter doesn't roll: `byMonthDay: [15]` with `byDayType: "businessDay"` leaves out the months where the 15th is a day off. To pay on the nearest business day instead, keep the rule on the 15th and use [`payment.roll`](/business-days).

@@ -3,8 +3,6 @@ import {
 	createEngine,
 	describeRule,
 	enLocale,
-	formatRRule,
-	parseRRule,
 	type Rule,
 	trLocale,
 } from "../src";
@@ -68,30 +66,32 @@ describe("schedule descriptions and the dates they name", () => {
 	});
 });
 
-it("writes a weekly first-position rule as a valid equivalent RRULE", () => {
-	const rule: Rule = { freq: "weekly", bySetPos: [1] };
-	const text = formatRRule(rule);
-	const decoded = parseRRule(text);
-	for (const start of ["2026-01-01", "2026-01-05"]) {
-		expect(dates(decoded, start)).toEqual(dates(rule, start));
+it("picks the start's weekday as both the first and last weekly candidate", () => {
+	for (const bySetPos of [[1], [-1]]) {
+		const rule: Rule = { freq: "weekly", bySetPos, count: 2 };
+		expect(dates(rule)).toEqual(["2026-01-01", "2026-01-08"]);
+		expect(dates(rule, "2026-01-05")).toEqual(["2026-01-05", "2026-01-12"]);
 	}
-	// RFC 5545 section 3.3.10 requires another BY part whenever BYSETPOS is present.
-	const byParts = text
-		.toUpperCase()
-		.split(";")
-		.filter((part) => part.startsWith("BY"))
-		.map((part) => part.split("=")[0]);
-	expect(byParts).not.toEqual(["BYSETPOS"]);
 });
 
-it("refuses a lone position that picks nothing, and keeps one that picks the day", () => {
-	expect(formatRRule({ freq: "weekly", bySetPos: [-1] })).toBe("FREQ=WEEKLY");
-	expect(() => formatRRule({ freq: "monthly", bySetPos: [2] })).toThrow(
-		"RRULE has no form for that",
-	);
-	expect(
-		formatRRule({ freq: "yearly", byMonth: [3, 9], bySetPos: [2] }),
-	).toContain("BYMONTH=3,9;BYSETPOS=2");
+it("applies positions to the 31st only in months that have one", () => {
+	const start = "2026-01-31";
+	const rule: Rule = { freq: "monthly", skip: "omit" };
+	for (const bySetPos of [[1], [-1], [2, -1]]) {
+		expect(dates({ ...rule, bySetPos, count: 2 }, start)).toEqual([
+			"2026-01-31",
+			"2026-03-31",
+		]);
+	}
+	expect(dates({ ...rule, bySetPos: [2] }, start)).toEqual([]);
+});
+
+it("can pick a second candidate from two months in the year", () => {
+	const series = engine.compile({
+		start: "2026-01-15",
+		rule: { freq: "yearly", byMonth: [3, 9], bySetPos: [2], count: 2 },
+	});
+	expect([...series.originals()]).toEqual(["2026-09-15", "2027-09-15"]);
 });
 
 it("says a positioned weekday's condition over the year and in named months", () => {

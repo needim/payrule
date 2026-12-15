@@ -51,7 +51,6 @@ export type Op =
 	/** Starts the story with an entry; without one, the default salary. */
 	| {
 			type: "create";
-			id?: string;
 			scenarioId?: string;
 			entry?: PlaygroundState;
 	  }
@@ -134,7 +133,6 @@ export function bindPayments(state: PlaygroundState, step: Step): Step {
 	};
 }
 
-/** Give a newly created entry an identity that follows its story through edits and sharing. */
 export function newStory(steps: Step[], scenarioId?: string) {
 	const [first, ...rest] = steps;
 	if (first?.op.type !== "create")
@@ -145,7 +143,6 @@ export function newStory(steps: Step[], scenarioId?: string) {
 				...first,
 				op: {
 					...first.op,
-					id: crypto.randomUUID(),
 					...(scenarioId && { scenarioId }),
 				},
 			},

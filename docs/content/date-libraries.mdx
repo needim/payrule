@@ -62,6 +62,4 @@ today("Europe/Istanbul", new Date("2026-12-11T22:30:00Z")); // => "2026-12-12"
 today("America/New_York", new Date("2026-12-11T22:30:00Z")); // => "2026-12-11"
 ```
 
-`new Date().toISOString().slice(0, 10)` is UTC's today: a day behind for the first hours after midnight east of Greenwich, a day ahead in the evening to the west.
-
-When an RRULE's `UNTIL` has a time, it is in UTC, and its date there can be a day before the last occurrence's local one ([RRULE text](/rules#rrule-text)).
+`new Date().toISOString().slice(0, 10)` gives today's date in UTC. That can be a day behind just after midnight east of Greenwich or a day ahead in the evening to the west.

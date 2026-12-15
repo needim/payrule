@@ -37,10 +37,8 @@ export { PayruleError } from "./errors";
 export type { HolidayObserved, HolidayRule } from "./holidays";
 export { type Frequency, type Rule, validateRule } from "./rule";
 export type { WeekdayCode, WeekdaySpec } from "./weekdays";
-export { formatICS, type IcsOccurrence, type IcsOptions } from "./ics";
 export { enLocale } from "./locales/en";
 export { trLocale } from "./locales/tr";
-export { formatRRule, parseRRule } from "./rrule";
 export type { IssueCode, SeriesIssue } from "./validate";
 export {
 	type Change,

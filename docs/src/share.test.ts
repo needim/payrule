@@ -1,7 +1,7 @@
 import { expect, it } from "vite-plus/test";
 import { createEngine } from "../../src";
 import { initialState, scheduleAt } from "./model";
-import { replay, type Step } from "./story";
+import { newStory, replay, type Step } from "./story";
 import { SCENARIOS } from "./scenarios";
 import { decodeShared, encodeShared, type Shared } from "./share";
 
@@ -12,17 +12,44 @@ const sample: Shared = {
 	useHolidays: true,
 };
 
-// Early links were base64-encoded JSON without compression or an entry ID.
+// Early links were base64-encoded JSON without compression.
 const plain = (input: unknown) =>
 	`#s=${Buffer.from(JSON.stringify(input)).toString("base64url")}`;
 
-it("keeps plain links without an ID and compressed stories with their original steps", async () => {
+it("keeps plain links and compressed stories with their original steps", async () => {
 	const legacy = { ...sample, steps: [{ ...sample.steps[0], tone: "create" }] };
 	expect(await decodeShared(plain(legacy))).toEqual(legacy);
 	for (const scenario of SCENARIOS) {
 		const steps = scenario.build(createEngine());
 		const story = { ...sample, steps, selected: steps.length - 1 };
 		expect(await decodeShared(await encodeShared(story))).toEqual(story);
+	}
+});
+
+it("reads older links with a creation ID and keeps the scenario when sharing again", async () => {
+	const entry = { data: initialState.data, series: { start: "2026-01-01" } };
+	const op = {
+		type: "create" as const,
+		entry,
+		scenarioId: "rent",
+		id: "old-entry",
+	};
+	const legacy = { ...sample, steps: [{ text: "Created", op }] };
+	const current = newStory(
+		[{ text: "Created", op: { type: "create", entry } }],
+		"rent",
+	);
+	expect(current.steps[0].op).toEqual({
+		type: "create",
+		entry,
+		scenarioId: "rent",
+	});
+	for (const hash of [plain(legacy), await encodeShared(legacy)]) {
+		const reopened = await decodeShared(hash);
+		expect.assert(reopened);
+		expect(reopened.steps).toEqual(current.steps);
+		expect(replay(reopened.steps, createEngine())[0].state).toEqual(entry);
+		expect(await decodeShared(await encodeShared(reopened))).toEqual(reopened);
 	}
 });
 

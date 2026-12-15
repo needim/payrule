@@ -23,25 +23,16 @@ The obvious way to store a recurring entry is to write its payments as rows, say
 
 ## Like a calendar event
 
-Calendars solved this long ago. Your weekly meeting isn't stored as a row per Monday until the end of time: Google Calendar, Apple Calendar and Outlook keep one event with an iCalendar recurrence rule, and an edit to "this event" or "this and following events" is stored next to it. PayRule applies the same model to payments and adds what money needs: business days, due dates and month ends.
+If you meet every Monday, you can move one meeting to Tuesday and leave the others on Monday. The same idea works for a bill you pay early one month.
 
-| iCalendar (RFC 5545)                       | PayRule                                        |
-| ------------------------------------------ | ---------------------------------------------- |
-| `DTSTART`                                  | `start`                                        |
-| `RRULE`                                    | `rule`                                         |
-| `UNTIL`, `COUNT`                           | `rule.until`, `rule.count` (and `until` for the whole series) |
-| An overridden instance, by `RECURRENCE-ID` | An exception, by the original `date`           |
-| `EXDATE`                                   | An exception with `cancelled: true`            |
-| "This and following events"                | A change, `from` that date on                  |
+PayRule stores the schedule and the edits you make to it.
 
-So PayRule stores what the person said, and nothing else:
+- The <Term mark="schedule">**rule**</Term> picks payment dates, such as the last business day of each month.
+- A <Term mark="schedule">**change**</Term> starts a new segment of the timeline, such as a raise to 220,000 from 30 April.
+- An <Term mark="edited">**exception**</Term> applies to a single payment. If the payment due on 30 June is <Term mark="moved">moved to 3 July</Term>, the exception stays keyed to 30 June.
+- An optional **`until`** sets the last possible original date for the whole series.
 
-- the <Term mark="schedule">**rule**</Term> ("the last business day of each month", from a start date),
-- the <Term mark="schedule">**changes**</Term> ("from 30 April on, 220,000"), each one a segment of the timeline,
-- the <Term mark="edited">**exceptions**</Term> ("the payment due 27 February: 300,000", "the one due 30 June: <Term mark="moved">moved to 3 July</Term>"), keyed by the date the rule gave that payment,
-- and an optional **`until`**.
-
-Occurrences are computed from that when they are asked for, for any range. An entry with no end is just a series without `until`.
+PayRule calculates the occurrences when you ask for a date range, even if the series has no end.
 
 ## What it buys
 
@@ -58,7 +49,7 @@ Storage grows with the number of edits, not with time: a series started in 1990 
 </Feature>
 <Feature label="Keys" title="Edits stay on their payment">
 
-An exception names the date the rule gave its payment, like `RECURRENCE-ID`, so a later schedule change can't shift it onto a neighbour.
+Each exception identifies its payment by the original date. If a schedule change removes that date, the exception becomes an orphan instead of moving to another payment.
 
 </Feature>
 <Feature label="Queries" title="Any range, any time">

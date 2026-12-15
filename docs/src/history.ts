@@ -5,6 +5,7 @@ export interface Story {
 	steps: Step[];
 	selected: number;
 	limit?: number;
+	editorKey?: number;
 }
 
 /** Undo/redo over the story. Each entry keeps the story before (or after) a change and its name. */
@@ -33,6 +34,9 @@ function restore(current: Story, target: Story): Story {
 }
 
 export function recordStory(h: History, label: string, story: Story): History {
+	// Starting over discards unsaved form values even if the steps are identical.
+	if (story.steps[0] !== h.now.steps[0])
+		story = { ...story, editorKey: (h.now.editorKey ?? 0) + 1 };
 	if (JSON.stringify(story) === JSON.stringify(h.now)) return h;
 	return {
 		now: story,

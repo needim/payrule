@@ -310,6 +310,7 @@ describe("due dates", () => {
 		// 2024-06-29 is a Saturday; 2024-07-01 is a holiday.
 		["following", "2024-06-29", "2024-07-02"],
 		["preceding", "2024-06-29", "2024-06-28"],
+		["preceding", "2027-01-31", "2027-01-29"],
 		["modifiedFollowing", "2024-06-29", "2024-06-28"],
 		["modifiedFollowing", "2024-06-15", "2024-06-17"],
 		["modifiedPreceding", "2024-06-01", "2024-06-03"],
@@ -323,6 +324,7 @@ describe("due dates", () => {
 		expect(due("2024-06-19", { grace: 10, roll: "following" })).toBe(
 			"2024-07-02",
 		);
+		expect(due("9999-12-29", { grace: 2 })).toBe("9999-12-31");
 	});
 
 	it("can count grace in business days", () => {
@@ -371,6 +373,58 @@ describe("calendars", () => {
 });
 
 describe("engine.between", () => {
+	it("keeps original dates and keys when a moved cancellation precedes a rolled payment", () => {
+		const start = "2027-01-31";
+		const rows = engine.between<string | number>(
+			[
+				{ key: 1, series: { start, payment: { roll: "following" } } },
+				{
+					key: "1",
+					series: {
+						start,
+						exceptions: [
+							{ date: start, moveTo: "2027-01-25", cancelled: true },
+						],
+					},
+				},
+			],
+			"2027-01-01",
+			"2027-02-01",
+			{ by: "dueDate", includeCancelled: true },
+		);
+		expect(rows).toMatchObject([
+			{ key: "1", originalDate: start, dueDate: "2027-01-25", cancelled: true },
+			{ key: 1, originalDate: start, dueDate: "2027-02-01", cancelled: false },
+		]);
+	});
+
+	it("orders tied month-end payments consistently across overlapping due-date ranges", () => {
+		const series: Series = {
+			start: "2026-12-31",
+			rule: { freq: "monthly" },
+			until: "2027-02-28",
+			payment: { roll: "following" },
+			exceptions: [{ date: "2027-02-28", cancelled: true }],
+		};
+		const entries = ["z", "a"].map((key) => ({ key, series }));
+		const rows = (from: string, to: string) =>
+			engine
+				.between(entries, from, to, { by: "dueDate", includeCancelled: true })
+				.map((o) => [o.key, o.originalDate, o.dueDate, o.cancelled]);
+		const january = [
+			["z", "2027-01-31", "2027-02-01", false],
+			["a", "2027-01-31", "2027-02-01", false],
+		];
+		expect(rows("2027-02-01", "2027-02-01")).toEqual(january);
+		expect(rows("2026-12-01", "2027-03-01")).toEqual([
+			["z", "2026-12-31", "2026-12-31", false],
+			["a", "2026-12-31", "2026-12-31", false],
+			...january,
+			["z", "2027-02-28", "2027-03-01", true],
+			["a", "2027-02-28", "2027-03-01", true],
+		]);
+	});
+
 	it("merges many series by date and tags them with their key", () => {
 		const result = engine.between(
 			[

@@ -126,8 +126,6 @@ const en = {
 	holidays: "Turkish public holidays",
 	holidaysHint:
 		"Business days exclude fixed holidays every year and religious holidays for 2025–2027.",
-	exportIcs: "Export calendar (.ics)",
-	exportHint: "The next 12 months of due dates, for any calendar app.",
 	resetSample: "Load the sample household",
 	samplePrompt: "Replace your entries?",
 	sampleReplace:
@@ -334,9 +332,6 @@ const tr: Strings = {
 	holidays: "Türkiye resmî tatilleri",
 	holidaysHint:
 		"Sabit tatiller her yıl, dini bayramlar ise 2025–2027 arasında iş günü sayılmaz.",
-	exportIcs: "Takvimi dışa aktar (.ics)",
-	exportHint:
-		"Önümüzdeki 12 ayın vadeleri, herhangi bir takvim uygulaması için.",
 	resetSample: "Örnek haneyi yükle",
 	samplePrompt: "Kayıtların değiştirilsin mi?",
 	sampleReplace:

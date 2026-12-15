@@ -104,7 +104,6 @@ function validOp(op: Op, engine: Engine<string>): boolean {
 		return false;
 	switch (op.type) {
 		case "create": {
-			if (op.id !== undefined && typeof op.id !== "string") return false;
 			if (op.scenarioId !== undefined && typeof op.scenarioId !== "string")
 				return false;
 			if (op.entry === undefined) return true;
@@ -246,6 +245,7 @@ export async function decodeShared(hash: string): Promise<Shared | null> {
 		if (value.today) value.today = day(value.today);
 		for (const step of value.steps) {
 			const { op } = step;
+			if (op.type === "create" && "id" in op) delete op.id;
 			if ("date" in op && op.date) op.date = day(op.date);
 			if ("start" in op) op.start = day(op.start);
 			if ("moveTo" in op && op.moveTo) op.moveTo = day(op.moveTo);

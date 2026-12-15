@@ -240,7 +240,7 @@ writeFileSync(
 	join(dist, "llms.txt"),
 	`# PayRule
 
-> Recurring payment schedules as dated occurrences: iCalendar-style rules, business-day due dates, and edits keyed by date. TypeScript, no dependencies, any date type.
+> PayRule turns recurring payment schedules into dated occurrences with business-day due dates and edits keyed by date. TypeScript, no dependencies, any date type.
 
 ## Docs
 

@@ -2,12 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { yearAheadEnd } from "../src/dates.ts";
 import { formatters } from "../src/i18n.ts";
 import { draftOf, previewEdit, updateEntry } from "../src/entry-form.ts";
-import {
-	calendarFile,
-	monthRows,
-	overdueBefore,
-	rowOf,
-} from "../src/ledger.ts";
+import { monthRows, overdueBefore, rowOf } from "../src/ledger.ts";
 import {
 	createEntry,
 	type Draft,
@@ -505,7 +500,7 @@ describe("a twelve-month window", () => {
 		expect(yearAheadEnd(today)).toBe(end);
 	});
 
-	it("counts twelve monthly payments in the preview and calendar", () => {
+	it("counts twelve monthly payments in the preview", () => {
 		const today = "2026-02-02";
 		const draft: Draft = {
 			...expense,
@@ -522,10 +517,5 @@ describe("a twelve-month window", () => {
 			previewEdit(engine, entry, { ...draft, amount: 400 }, today).change
 				.changed,
 		).toBe(12);
-		const calendar = calendarFile(engine, [entry], today, String);
-		expect(calendar.match(/BEGIN:VEVENT/g)).toHaveLength(12);
-		expect(calendar).toContain("DTSTART;VALUE=DATE:20260202");
-		expect(calendar).toContain("DTSTART;VALUE=DATE:20270102");
-		expect(calendar).not.toContain("DTSTART;VALUE=DATE:20270202");
 	});
 });

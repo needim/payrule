@@ -3,21 +3,9 @@ import { runInNewContext } from "node:vm";
 import { assert, describe, expect, it } from "vite-plus/test";
 import { addDays, yearAheadEnd } from "../../shared/dates";
 import { createEngine } from "../../src";
-import { exportCode, exportICS, exportTest, exportInput } from "./export";
-import {
-	deleteFollowing,
-	type PlaygroundState,
-	removeEntry,
-	resumeSeries,
-} from "./model";
-import {
-	applyOp,
-	followingEdit,
-	newStory,
-	replay,
-	type Op,
-	type Step,
-} from "./story";
+import { exportCode, exportTest, exportInput } from "./export";
+import { type PlaygroundState, removeEntry } from "./model";
+import { applyOp, followingEdit, replay, type Op } from "./story";
 import { encodeShared, decodeShared } from "./share";
 import { buildRows } from "./support";
 import { termsAt } from "./timeline";
@@ -302,101 +290,6 @@ describe("playground exports", () => {
 		},
 	);
 
-	it("keeps event IDs when cancelling later payments and resuming them", () => {
-		const created = { type: "create", entry, id: "rent" } as const;
-		const events = (state: PlaygroundState) =>
-			[
-				...exportICS(engine, state, start, created).matchAll(
-					/^BEGIN:VEVENT\r\n([\s\S]*?)^END:VEVENT\r?$/gm,
-				),
-			].map(([event]) => [
-				event.match(/^UID:(.*)$/m)?.[1],
-				event.includes("STATUS:CANCELLED"),
-			]);
-		const expected = Array.from(
-			{ length: 12 },
-			(_, i) =>
-				`entry-rent-2026${String(i + 1).padStart(2, "0")}01@payrule.ned.im`,
-		);
-		const cut = deleteFollowing(entry, "2026-02-01");
-		expect(events(entry)).toEqual(expected.map((uid) => [uid, false]));
-		expect(events(cut)).toEqual(expected.map((uid, i) => [uid, i > 0]));
-		expect(events(removeEntry(cut))).toEqual(
-			expected.map((uid) => [uid, true]),
-		);
-		expect(events(resumeSeries(cut))).toEqual(events(entry));
-	});
-
-	it("compares a signed cutoff with original dates by civil day in calendar exports", () => {
-		const file = exportICS(
-			engine,
-			{
-				...entry,
-				series: {
-					start,
-					rule: { freq: "monthly", count: 3 },
-					until: "+002026-02-01",
-				},
-			},
-			start,
-			undefined,
-		);
-		expect(
-			file
-				.split("BEGIN:VEVENT")
-				.slice(1)
-				.map((event) => event.includes("STATUS:CANCELLED")),
-		).toEqual([false, false, true]);
-	});
-
-	it("cancels by original even if due dates cross the cutoff or export window", () => {
-		const finite: PlaygroundState = {
-			...entry,
-			series: {
-				start,
-				rule: { freq: "monthly", until: "2026-04-01" },
-				exceptions: [
-					{ date: start, moveTo: "2026-03-10" },
-					{ date: "2026-02-01", cancelled: true },
-					{ date: "2026-03-01", moveTo: "2026-01-10" },
-					{ date: "2026-04-01", moveTo: "2027-01-01" },
-				],
-			},
-		};
-		const file = exportICS(
-			engine,
-			deleteFollowing(finite, "2026-03-01"),
-			start,
-			{ type: "create", entry: finite, id: "rent" },
-		);
-		expect(
-			file
-				.split("BEGIN:VEVENT")
-				.slice(1)
-				.map((event) => [
-					event.match(/^UID:entry-rent-(\d+)@/m)?.[1],
-					event.match(/^DTSTART;VALUE=DATE:(\d+)/m)?.[1],
-					event.includes("STATUS:CANCELLED"),
-				]),
-		).toEqual([
-			["20260301", "20260110", true],
-			["20260201", "20260201", true],
-			["20260101", "20260310", false],
-		]);
-	});
-
-	it("exports no active calendar events after deleting an entry", () => {
-		const created = { type: "create", entry } as const;
-		const activeEvents = (state: PlaygroundState) => {
-			const ics = exportICS(engine, state, start, created);
-			return [
-				...ics.matchAll(/^BEGIN:VEVENT\r\n([\s\S]*?)^END:VEVENT\r?$/gm),
-			].filter(([event]) => !/^STATUS:CANCELLED\r?$/m.test(event)).length;
-		};
-		expect(activeEvents(entry)).toBe(12);
-		expect(activeEvents(removeEntry(entry))).toBe(0);
-	});
-
 	it.each(["Rent", "Create Engine", "Arguments"])(
 		"exports %s as a valid ES module",
 		(name) => {
@@ -610,27 +503,4 @@ it("exports a regression test covering the selected payment's moved date", () =>
 	expect(exportTest(input)).toContain(
 		'["2026-01-01", "2026-01-07", "2026-01-07"]',
 	);
-});
-
-it("gives separate creations different event UIDs and keeps the UID through a shared-link round trip", async () => {
-	const seed: Step = {
-		op: { type: "create" },
-		text: "Created",
-	};
-	const rent = newStory([seed]);
-	const salary = newStory([seed]);
-	const uid = (name: string, op: Op) =>
-		exportICS(
-			engine,
-			{ ...entry, data: { ...entry.data, name } },
-			start,
-			op,
-		).match(/^UID:(.*)$/m)?.[1];
-	const first = uid("Rent", rent.steps[0].op);
-	expect(first).toBeTruthy();
-	expect(uid("Salary", salary.steps[0].op)).not.toBe(first);
-	const restored = await decodeShared(
-		await encodeShared({ ...rent, weekendDays: [6, 7], useHolidays: false }),
-	);
-	expect(uid("Rent renamed", restored!.steps[0].op)).toBe(first);
 });

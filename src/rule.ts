@@ -1,7 +1,4 @@
-/**
- * Recurrence rules: a subset of iCalendar RRULE (RFC 5545) plus `skip` from
- * RFC 7529 and a day-type filter that follows a business calendar.
- */
+/** Recurring payment rules with month-end handling and business-day filters. */
 
 import type { BusinessCalendar } from "./business";
 import { invalidValue, quotedValue } from "./errors";
@@ -39,25 +36,24 @@ export interface Rule<D = string> {
 	byMonth?: readonly number[] | null;
 	/**
 	 * Keep only weekdays, weekend days or business days (weekdays that are not
-	 * holidays) of the series' calendar. Extension to RRULE.
+	 * holidays) of the series' calendar.
 	 */
 	byDayType?: "weekday" | "weekend" | "businessDay" | null;
 	/** Pick from the period's matching days by position: 1 is the first, -1 the last. */
 	bySetPos?: readonly number[] | null;
 	/**
-	 * What `bySetPos` counts within: the whole period (RRULE), or each month of
-	 * a yearly rule (extension). Defaults to `"period"`.
+	 * Apply `bySetPos` to the whole period or to each month of a yearly rule.
+	 * Defaults to `"period"`.
 	 */
 	setPosScope?: "period" | "month" | null;
 	/**
-	 * What happens to a day of the month that doesn't exist (the 31st in April):
-	 * `"backward"` uses the month's last day, `"forward"` the next month's first,
-	 * `"omit"` skips it (RRULE's behavior). Defaults to `"backward"`.
+	 * For a missing date like April 31, `"backward"` (the default) uses
+	 * April 30, `"forward"` uses May 1 and `"omit"` skips the payment.
 	 */
 	skip?: "omit" | "backward" | "forward" | null;
 	/**
-	 * The day weeks start on, for weekly rules: which days share a week, so with `interval`
-	 * or `bySetPos` it decides the dates. Defaults to `"MO"` (ISO 8601). RRULE's `WKST`.
+	 * The first day of the week for weekly rules. It determines which dates
+	 * share a week for `interval` and `bySetPos`. Defaults to `"MO"` (ISO 8601).
 	 */
 	weekStart?: WeekdayCode | null;
 	/** Stop after this many occurrences. */
@@ -84,8 +80,8 @@ export const RULE_FIELDS: ReadonlySet<string> = new Set([
 	"until",
 ]);
 
-/** iCalendar's own spellings, for the hint on an unknown field. */
-const RRULE_NAMES: Record<string, string> = {
+/** Suggestions for commonly mistaken field names. */
+const FIELD_HINTS: Record<string, string> = {
 	byday: "byWeekday",
 	bysetposition: "bySetPos",
 	frequency: "freq",
@@ -106,8 +102,8 @@ export function validateRule(rule: Rule<unknown>): string[] {
 	for (const key of Object.keys(rule)) {
 		if (RULE_FIELDS.has(key)) continue;
 		const lower = key.toLowerCase();
-		const meant = Object.hasOwn(RRULE_NAMES, lower)
-			? RRULE_NAMES[lower]
+		const meant = Object.hasOwn(FIELD_HINTS, lower)
+			? FIELD_HINTS[lower]
 			: undefined;
 		issues.push(
 			`unknown field ${JSON.stringify(key)}${meant ? ` (did you mean ${meant}?)` : ""}`,

@@ -1,15 +1,13 @@
 {
 	"name": "payrule",
 	"version": "0.0.0",
-	"description": "Recurring payment schedules with iCalendar-style rules, business-day due dates and date-keyed edits. Works with any date library; no dependencies.",
+	"description": "Recurring payment schedules with business-day due dates and edits keyed by date. Works with any date library and has no dependencies.",
 	"keywords": [
 		"business-days",
 		"calendar",
 		"date",
-		"icalendar",
 		"payments",
 		"recurring",
-		"rrule",
 		"schedule",
 		"temporal"
 	],

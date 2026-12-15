@@ -1,14 +1,8 @@
-// Property tests (tear): RRULE text round-trips, `diff` and `bounds`.
+// Property tests (tear) for `diff` and `bounds`.
 import { expect, it } from "vite-plus/test";
 import { gen, property } from "@anomaly/tear/pbt";
 import { createVitestPropTest } from "@anomaly/tear/pbt/vitest";
-import {
-	createEngine,
-	formatRRule,
-	parseRRule,
-	type Rule,
-	type Series,
-} from "../src";
+import { createEngine, type Rule, type Series } from "../src";
 
 const propTest = createVitestPropTest(it);
 const engine = createEngine({
@@ -62,36 +56,6 @@ const ruleGen = gen
 		return rule;
 	});
 const startGen = gen.int({ min: 0, max: 400 }).map(iso);
-
-const dates = (s: Series) =>
-	engine
-		.compile(s)
-		.between("2026-01-01", "2028-12-31")
-		.map((o) => o.date);
-
-propTest(
-	"formatRRule then parseRRule gives a rule with the same dates",
-	// Match the other calendar properties under V8 coverage. Keep all 1,000 round trips.
-	{ maxRuns: 1000, timeout: 30_000 },
-	property(ruleGen, startGen, (rule, start) => {
-		// Only one generated shape has no RRULE spelling: the second
-		// position in a period with just the anchor day.
-		if (
-			rule.bySetPos?.[0] === 2 &&
-			!rule.byMonth &&
-			!rule.byMonthDay &&
-			!rule.byWeekday
-		) {
-			expect(() => formatRRule(rule)).toThrow(/bySetPos picks from one day/);
-			return;
-		}
-		const text = formatRRule(rule);
-		const back = parseRRule(text);
-		expect(dates({ start, rule: back }), text).toEqual(dates({ start, rule }));
-		// And the text of the parsed rule is the same text.
-		expect(formatRRule(back)).toBe(text);
-	}),
-);
 
 const seriesGen = gen
 	.record({

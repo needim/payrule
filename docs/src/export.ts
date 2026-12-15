@@ -1,9 +1,7 @@
-import { yearAheadEnd } from "../../shared/dates";
 import {
 	type CalendarSpec,
 	createEngine,
 	type Engine,
-	formatICS,
 	isoDateAdapter,
 	type PaymentPolicy,
 	type Rule,
@@ -21,13 +19,7 @@ import {
 	EXCEPTION_KEYS,
 	POLICY_FIELDS,
 } from "../../src/records";
-import {
-	type PlaygroundSeries,
-	type PlaygroundState,
-	resumeSeries,
-} from "./model";
-import type { Op } from "./story";
-import { formatMoney } from "./support";
+import type { PlaygroundSeries, PlaygroundState } from "./model";
 
 /**
  * What the export needs: the series, the calendar, and a range with what `between` returned for it,
@@ -272,63 +264,4 @@ export function exportInput(
 			dueDate: o.dueDate,
 		})),
 	};
-}
-
-/** FNV-1a, as eight hex digits: a short, stable name for a string. */
-const hash = (text: string): string => {
-	let h = 0x811c9dc5;
-	for (let i = 0; i < text.length; i++) {
-		h ^= text.charCodeAt(i);
-		h = Math.imul(h, 0x01000193);
-	}
-	return (h >>> 0).toString(16).padStart(8, "0");
-};
-
-/**
- * The entry's next twelve months from `today` as an iCalendar file: one event per occurrence on
- * its due date. Include cancellations under the same UIDs as their active events.
- *
- * `created` is the story's first step (the entry as it was created): its ID supplies the key (older links keep their original hash), so
- * two entries get different UIDs while one entry keeps its UIDs through every later edit.
- */
-export function exportICS(
-	engine: Engine<string>,
-	state: PlaygroundState,
-	today: string,
-	created: Op | undefined,
-): string {
-	// “Cancel it and all following” hides originals. Resume only that cutoff to recover
-	// their event IDs, keeping the rule's own end, exceptions and due-date window.
-	const { until } = state.series;
-	const cutoff = until == null ? null : dateOrder(until);
-	const occurrences = engine.between(
-		[
-			{
-				key: `entry-${created?.type === "create" && created.id ? created.id : hash(JSON.stringify(created) ?? "")}`,
-				series: until
-					? resumeSeries({ ...state, series: copySeries(state.series) }).series
-					: state.series,
-			},
-		],
-		today,
-		yearAheadEnd(today),
-		{ by: "dueDate", includeCancelled: true },
-	);
-	return formatICS(
-		occurrences.map((o) =>
-			state.removed || (cutoff !== null && dateOrder(o.originalDate) > cutoff)
-				? { ...o, cancelled: true }
-				: o,
-		),
-		{
-			summary: (o) => {
-				const data = { ...state.data, ...o.patch };
-				return `${data.name} · ${formatMoney(data.amount)}${data.paid ? " (paid)" : ""}`;
-			},
-			description: (o) => ({ ...state.data, ...o.patch }).note,
-			stamp: today,
-			domain: "payrule.ned.im",
-			name: `PayRule: ${state.data.name}`,
-		},
-	);
 }

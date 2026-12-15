@@ -1,21 +1,11 @@
 import { AlertDialog, AlertDialogTrigger } from "@ui-sdk/react/alert-dialog";
 import { Switch, SwitchThumb } from "@ui-sdk/react/switch";
-import { Download, RotateCcw, Trash2 } from "lucide-react";
+import { RotateCcw, Trash2 } from "lucide-react";
 import { useApp } from "./context.ts";
 import { type Lang } from "./i18n.ts";
-import { calendarFile, REMIND_BEFORE, type ReminderSetting } from "./ledger.ts";
-import { ActionRow, Choice, Group, Line, Segmented } from "./ui.tsx";
+import { REMIND_BEFORE, type ReminderSetting } from "./ledger.ts";
+import { Choice, Group, Line, Segmented } from "./ui.tsx";
 import { Sheet, Confirmation } from "./sheet.tsx";
-
-function download(name: string, text: string) {
-	const url = URL.createObjectURL(new Blob([text], { type: "text/calendar" }));
-	const link = Object.assign(document.createElement("a"), {
-		href: url,
-		download: name,
-	});
-	link.click();
-	URL.revokeObjectURL(url);
-}
 
 export function SettingsSheet({
 	open,
@@ -26,7 +16,7 @@ export function SettingsSheet({
 	onClose: () => void;
 	request?: number;
 }) {
-	const { engine, today, f, state, dispatch } = useApp();
+	const { today, f, state, dispatch } = useApp();
 	const { t } = f;
 	const reminder = state.reminder;
 	const unit = reminder?.unit ?? "businessDays";
@@ -42,12 +32,6 @@ export function SettingsSheet({
 							? t.dayBefore
 							: t.daysBefore
 				}`;
-
-	const exportIcs = () =>
-		download(
-			"mini-wageso.ics",
-			calendarFile(engine, state.entries, today, f.money),
-		);
 
 	return (
 		<Sheet
@@ -130,12 +114,6 @@ export function SettingsSheet({
 						/>
 					</Line>
 				)}
-			</Group>
-
-			<Group note={t.exportHint}>
-				<ActionRow icon={Download} onPress={exportIcs}>
-					{t.exportIcs}
-				</ActionRow>
 			</Group>
 
 			<Group note={t.storedHere}>

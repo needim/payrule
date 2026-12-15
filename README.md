@@ -28,14 +28,14 @@
 
 PayRule turns **"rent on the 1st"**, **"salary on the last business day, paid the next business day"** or **"gym every other Monday and Thursday"** into dated occurrences, with due dates and every edit a person makes along the way: one occurrence ("this month it was 1,250"), this and following ("from now on it's 1,100", "from now on on the 5th"), cancelled and moved payments, ending a series.
 
-It works like a repeating event in your calendar: one iCalendar-style rule and its edits are stored, **never the occurrences**. That's what makes entries with no end, and the edits people make to them, easy.
+Store one payment rule and its edits. PayRule calculates the dates for any range you ask for, even when the schedule has no end.
 
-| Generate twelve months of rows           | Store it like a calendar event (PayRule)    |
-| ---------------------------------------- | ------------------------------------------- |
-| ✕ A raise rewrites every later row       | ✓ One rule and its edits, as iCalendar does |
-| ✕ Month thirteen doesn't exist yet       | ✓ Any range, computed when asked            |
-| ✕ Two devices extend the same window     | ✓ One small record per edit, keyed by date  |
-| ✕ An offline edit hits a regenerated row | ✓ Same records, same dates on every device  |
+| Generate twelve months of rows           | Store it like a calendar event (PayRule)   |
+| ---------------------------------------- | ------------------------------------------ |
+| ✕ A raise rewrites every later row       | ✓ One change sets the new amount           |
+| ✕ Month thirteen doesn't exist yet       | ✓ Any range, computed when asked           |
+| ✕ Two devices extend the same window     | ✓ One small record per edit, keyed by date |
+| ✕ An offline edit hits a regenerated row | ✓ Same records, same dates on every device |
 
 ## See it
 
@@ -96,11 +96,12 @@ const payments = engine.between(
 
 ## Features
 
-- **Rules from iCalendar.** A subset of RFC 5545 `RRULE` (`freq`, `interval`, `byWeekday`, `byMonthDay`, `byMonth`, `bySetPos`, `weekStart`, `count`, `until`), plus `skip` from RFC 7529 for month ends and a business-day filter.
-- **Edits keyed by date.** Exceptions name the date the rule gave an occurrence, like iCalendar's `RECURRENCE-ID`, so they stay attached to the right occurrence whatever the range, and "this and following" is a new segment of the series.
+- **Payment schedules.** Repeat daily, weekly, monthly or yearly. Choose weekdays, month ends or business days, and set an installment count or an end date.
+- **Edits keyed by date.** An exception stays attached to the original date even when the payment moves. A "this and following" edit starts a new segment of the series.
 - **Business days.** Named calendars with weekend days and holidays (as dates, or by rule: fixed dates, weekdays of a month, days from Easter, observed off weekends), and the standard conventions: following, preceding, modified following, modified preceding, with grace periods in calendar or business days. `covers` says how far the holidays are known, and `provisional` which due dates may still move.
 - **Edits as functions.** `engine.editOccurrence`, `editFollowing`, `rescheduleFrom`, `endBefore`, `deferOccurrence` and `moveException` each return a new series. `orphans()` lists the edits a schedule change left without a date. `compact` stores the same series in fewer records.
-- **For rows and for text.** `mergeException` and `mergeChange` edit one stored record for apps that keep a row per edit; `parseRRule` and `formatRRule` read and write iCalendar `RRULE` text, `formatICS` writes calendar files; `engine.validate` lists every problem of a series without throwing; `engine.diff` previews what an edit changes; `describeRule` puts a rule in words, in English, Turkish or a language of your own.
+- **Stored records.** Use `mergeException` and `mergeChange` to update one row at a time. Check a series with `engine.validate` and preview an edit with `engine.diff`.
+- **Rule descriptions.** `describeRule` puts a schedule in words in English, Turkish or a language of your own.
 - **Fast range queries.** Jump to a range by date, due date or reminder date. Use `next`, `previous` and `upcoming` to find payments, `isOriginal` to check dates and `ordinal`/`size` to number installments.
 - **Any date type, no dependencies.** ISO strings by default; adapters for Temporal, `Date`, or your own. The same input always gives the same output.
 
@@ -188,10 +189,10 @@ engine.between(
 | Until the end of 2025                  | `{ freq: "monthly", until: "2025-12-31" }`                                                        |
 
 - `start` anchors the rule: it gives the phase of `interval` and the default day, weekday and month. The rule gives no date before it (a negative `shift` or a `moveTo` can still put an occurrence earlier).
-- **Month ends:** `skip` decides what a missing day becomes: `"backward"` (the default: Jan 31 → Feb 29 → Mar 31), `"forward"` (→ Mar 1) or `"omit"` (RRULE's behavior).
+- **Month ends.** For a payment on the 31st, `skip: "backward"` (the default) uses the last day of February. `"forward"` uses March 1 and `"omit"` skips February.
 - Positioned weekdays (`"-1FR"`) count within the month in monthly rules and yearly rules with `byMonth`, otherwise within the year.
 - `byDayType` (`weekday`, `weekend`, `businessDay`) follows the series' calendar. `bySetPos` picks from the period's matching days; `setPosScope: "month"` applies it per month in yearly rules.
-- Differences from RRULE: the default `skip` is `"backward"`, `start` is not an occurrence unless the rule produces it, and `byDayType`/`setPosScope` are extensions.
+- The series includes `start` only if it matches the rule.
 
 ## Series
 

@@ -1,4 +1,4 @@
-import { type Engine, formatICS } from "payrule";
+import type { Engine } from "payrule";
 import {
 	addDays,
 	addMonths,
@@ -7,7 +7,6 @@ import {
 	monthEnd,
 	monthOf,
 	monthStart,
-	yearAheadEnd,
 } from "./dates.ts";
 import {
 	hasPersonalAmount,
@@ -65,16 +64,11 @@ function toRow(
 	};
 }
 
-function queryEntries(
-	engine: Engine<string>,
-	entries: readonly Entry[],
-	keyOf = (entry: Entry) => entry.id,
-) {
+function queryEntries(engine: Engine<string>, entries: readonly Entry[]) {
 	const byId = new Map<string, Entry>();
 	const plans = entries.map((entry) => {
-		const key = keyOf(entry);
-		byId.set(key, entry);
-		return { key, series: compiledOf(engine, entry.series) };
+		byId.set(entry.id, entry);
+		return { key: entry.id, series: compiledOf(engine, entry.series) };
 	});
 	function entryOf({ key }: { key: string }) {
 		const entry = byId.get(key);
@@ -320,34 +314,5 @@ export function forecast(
 		const sum = sumRows(byMonth.get(month) ?? []);
 		running += sum.net;
 		return { month, ...asTotals(sum), running: Number(running) };
-	});
-}
-
-// Stored IDs need only be unique strings. Escape the characters iCalendar
-// rewrites, plus the escape marker itself, so the UID stays unique on export.
-const calendarKey = ({ id }: Entry) =>
-	id.replace(
-		/~|[^\t\n\x20-\x7E\u0080-\uD7FF\uE000-\u{10FFFF}]/gu,
-		(char) => `~${char.charCodeAt(0).toString(16)}~`,
-	);
-
-export function calendarFile(
-	engine: Engine<string>,
-	entries: readonly Entry[],
-	today: string,
-	money: (amount: number) => string,
-): string {
-	const { plans, entryOf } = queryEntries(engine, entries, calendarKey);
-	const occurrences = engine.between(plans, today, yearAheadEnd(today), {
-		by: "dueDate",
-	});
-	return formatICS(occurrences, {
-		summary: (o) => {
-			const entry = entryOf(o);
-			return `${entry.name} ${money(o.patch?.amount ?? entry.amount)}`;
-		},
-		stamp: today,
-		name: "Mini Wageso",
-		domain: "payrule.ned.im",
 	});
 }

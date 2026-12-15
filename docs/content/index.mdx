@@ -1,7 +1,7 @@
 export const meta = {
 	title: "Introduction",
 	description:
-		"PayRule turns recurring payment schedules into dated occurrences: iCalendar-style rules, business-day due dates and edits keyed by date.",
+		"PayRule calculates recurring payment dates, handles business-day due dates and keeps edits tied to the original payment date.",
 	section: "Start",
 	order: 0,
 	layout: "home",
@@ -14,8 +14,7 @@ export const meta = {
 	<strong>“Rent on the 1st”</strong>,{" "}
 	<strong>“salary on the last business day”</strong> or{" "}
 	<strong>“gym every other Monday and Thursday”</strong> become dated
-	occurrences, with due dates and every edit a
-	person makes along the way, on the iCalendar model your calendar app uses.
+	payments, with due dates and every edit a person makes along the way.
 
 <Callout tone="warning">
 **Pre-release notice** <ReleaseVersion />
@@ -36,7 +35,7 @@ I recommend waiting for **v1** before using PayRule in your app.
 </Feature>
 <Feature label="PayRule" title="Store it like a calendar event" side="for">
 
-- One rule and its edits, as iCalendar does
+- One change sets the new amount
 - Any range, computed when asked
 - One small record per edit, keyed by date
 - Same records, same dates on every device
@@ -128,14 +127,14 @@ for (const payment of payments) {
 
 <HomeSection title="The calendar part of a budget app" intro={<>I'm developing PayRule for <a href="https://wageso.com">Wageso</a>. The app doesn't use PayRule yet. You can try it in <a href="/demo/" target="_blank" rel="noreferrer">Mini Wageso</a>, a standalone demo.</>} wide>
 <Grid>
-<Feature label="Rules" title="From iCalendar">
+<Feature label="Rules" title="Payment schedules">
 
-A subset of RFC 5545 `RRULE`, plus `skip` from RFC 7529 for month ends and a business-day filter.
+Pick the last Friday, the first business day or the 31st. Decide what happens in shorter months.
 
 </Feature>
 <Feature label="Edits" title="Keyed by date">
 
-Exceptions name the date the rule gave an occurrence, like `RECURRENCE-ID`, so they stay on the right occurrence; "this and following" is a new segment.
+An edit stays with a payment even when it moves. Change one payment or set new terms for this and all following payments.
 
 </Feature>
 <Feature label="Due dates" title="Business days">

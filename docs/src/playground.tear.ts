@@ -27,7 +27,6 @@ const selected = "2026-06-15";
 const create: Step = {
 	op: {
 		type: "create",
-		id: "loan",
 		entry: {
 			...initialState,
 			series: { start, rule: { freq: "monthly", count: 12 } },

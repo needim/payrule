@@ -1,11 +1,5 @@
 import { describe, it, expect } from "vite-plus/test";
-import {
-	createEngine,
-	formatRRule,
-	parseRRule,
-	type Rule,
-	validateRule,
-} from "../src";
+import { createEngine, type Rule, validateRule } from "../src";
 
 const engine = createEngine();
 const dates = (start: string, rule: Rule, to = "2026-12-31", from = start) =>
@@ -46,6 +40,22 @@ describe("weekly", () => {
 		).toEqual(["2024-05-02", "2024-05-06", "2024-05-09"]);
 	});
 
+	it("selects positions in the whole first week before filtering on the start", () => {
+		// Monday already passed. Thursday cannot become the first weekday of that week.
+		expect(
+			dates(
+				"2024-07-30",
+				{
+					freq: "weekly",
+					byWeekday: ["MO", "TH"],
+					bySetPos: [1],
+					weekStart: "MO",
+				},
+				"2024-08-15",
+			),
+		).toEqual(["2024-08-05", "2024-08-12"]);
+	});
+
 	it("keeps the phase with an interval", () => {
 		expect(
 			take(4, "2024-01-03", {
@@ -67,7 +77,7 @@ describe("monthly", () => {
 		]);
 	});
 
-	it("can skip missing days like RRULE", () => {
+	it("can skip missing days", () => {
 		expect(take(3, "2024-01-31", { freq: "monthly", skip: "omit" })).toEqual([
 			"2024-01-31",
 			"2024-03-31",
@@ -100,6 +110,13 @@ describe("monthly", () => {
 		expect(
 			take(2, "2024-01-01", { freq: "monthly", byWeekday: ["2TU", "4TU"] }),
 		).toEqual(["2024-01-09", "2024-01-23"]);
+		expect(
+			dates("2026-01-01", {
+				freq: "monthly",
+				byWeekday: ["+1MO", "-1FR"],
+				count: 2,
+			}),
+		).toEqual(["2026-01-05", "2026-01-30"]);
 	});
 
 	it("skips months without a fifth weekday", () => {
@@ -139,6 +156,24 @@ describe("monthly", () => {
 });
 
 describe("yearly", () => {
+	it("selects the last weekday across all twelve months", () => {
+		const series = engine.compile({
+			start: "2026-01-01",
+			rule: {
+				freq: "yearly",
+				byWeekday: ["MO", "TU", "WE", "TH", "FR"],
+				byMonth: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+				bySetPos: [-1],
+				count: 3,
+			},
+		});
+		expect([...series.originals()]).toEqual([
+			"2026-12-31",
+			"2027-12-31",
+			"2028-12-29",
+		]);
+	});
+
 	it("defaults to the start's month and day", () => {
 		expect(take(2, "2024-02-29", { freq: "yearly" })).toEqual([
 			"2024-02-29",
@@ -520,27 +555,6 @@ describe("weekStart", () => {
 		expect(
 			lastOfWeek.between("2026-01-04", "2026-01-17").map((o) => o.date),
 		).toEqual(["2026-01-07", "2026-01-14"]);
-	});
-
-	it("is read from and written to RRULE", () => {
-		const rule = parseRRule("FREQ=WEEKLY;INTERVAL=2;BYDAY=TU,SU;WKST=SU");
-		expect(rule).toEqual({
-			freq: "weekly",
-			interval: 2,
-			byWeekday: ["TU", "SU"],
-			weekStart: "SU",
-			skip: "omit",
-		});
-		expect(formatRRule(rule)).toBe(
-			"FREQ=WEEKLY;INTERVAL=2;BYDAY=TU,SU;WKST=SU",
-		);
-		expect(parseRRule("FREQ=WEEKLY;WKST=MO")).toEqual({
-			freq: "weekly",
-			skip: "omit",
-		});
-		expect(formatRRule({ freq: "weekly", weekStart: "MO" })).toBe(
-			"FREQ=WEEKLY",
-		);
 	});
 
 	it("is checked", () => {

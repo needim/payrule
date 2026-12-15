@@ -101,6 +101,16 @@ describe("isoDateAdapter", () => {
 		);
 	});
 
+	it.each(["0000-01-15", "9999-01-15"])(
+		"keeps the four-digit year in occurrence dates on %s",
+		(start) => {
+			const series = createEngine().compile({ start });
+			expect(series.between(start, start)).toMatchObject([
+				{ originalDate: start, date: start, dueDate: start },
+			]);
+		},
+	);
+
 	it.each(["2023-02-29", "2024-13-01", "20240101", "", "2024-1-1"])(
 		"rejects %j",
 		(value) => {
@@ -269,6 +279,17 @@ describe("Date adapters", () => {
 		expect(
 			utcDateAdapter.fromParts({ year: 50, month: 1, day: 1 }).getUTCFullYear(),
 		).toBe(50);
+	});
+
+	it("rolls a Saturday to Monday at UTC midnight", () => {
+		const start = new Date("2027-05-01T00:00:00Z");
+		const series = createEngine({ adapter: utcDateAdapter }).compile({
+			start,
+			payment: { roll: "following" },
+		});
+		expect(series.occurrence(start)?.dueDate).toEqual(
+			new Date("2027-05-03T00:00:00Z"),
+		);
 	});
 
 	it("rejects UTC dates outside the range of Date at the point of writing", () => {
