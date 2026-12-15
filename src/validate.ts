@@ -5,7 +5,7 @@ import {
 	validatePolicy,
 } from "./business";
 import type { EpochDay } from "./calendar";
-import { quotedValue } from "./errors";
+import { invalidValue, quotedValue } from "./errors";
 import { type Rule, validateRule } from "./rule";
 import {
 	type Series,
@@ -214,8 +214,14 @@ export function inspectSeries<D, P>(
 		try {
 			compile();
 		} catch (error) {
-			// compile throws PayruleErrors only: it wraps what a date type throws.
-			add("", "compile", (error as Error).message);
+			// Counting business days can call a user-supplied holiday provider.
+			// Like a date adapter, it may throw a value other than an Error.
+			const message = (error as { message?: unknown } | null)?.message;
+			add(
+				"",
+				"compile",
+				typeof message === "string" ? message : invalidValue(error),
+			);
 		}
 	}
 	return { issues, messages };

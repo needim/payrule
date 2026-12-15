@@ -251,6 +251,26 @@ describe("validateRule", () => {
 		]);
 	});
 
+	it("reports a misspelled frequency alongside the other invalid rule fields", () => {
+		const start = "2026-01-01";
+		const rule = bad({ frequency: "weekly", interval: 0, byMonth: [13] });
+		const issues = [
+			"freq must be daily, weekly, monthly or yearly, got undefined",
+			'unknown field "frequency" (did you mean freq?)',
+			"interval must be a positive integer, got 0",
+			"byMonth has invalid values: 13",
+		];
+		expect(validateRule(rule)).toEqual(issues);
+		const entry = { start, changes: [{ from: start, rule }] };
+		const path = "changes[0].rule";
+		expect(engine.issues(entry)).toEqual(
+			issues.map((message) => ({ path, code: "rule", message })),
+		);
+		const summary = `Invalid ${path}: ${issues.join("; ")}`;
+		expect(engine.validate(entry)).toEqual([summary]);
+		expect(() => engine.compile(entry)).toThrow(summary);
+	});
+
 	it("reports malformed rule, calendar and version values even if JSON cannot encode them", () => {
 		const cycle: Record<string, unknown> = {};
 		cycle.self = cycle;
@@ -331,6 +351,33 @@ describe("validateRule, more", () => {
 });
 
 describe("compiling", () => {
+	it.each([
+		{ failure: null, message: "null" },
+		{ failure: "unavailable", message: "unavailable" },
+		{ failure: { message: "offline" }, message: "offline" },
+	])(
+		"keeps a calendar failure inside validation diagnostics ($message)",
+		({ failure, message }) => {
+			const source = createEngine({
+				calendars: {
+					default: {
+						holidays() {
+							throw failure;
+						},
+					},
+				},
+			});
+			const entry: Series = {
+				start: "2026-01-01",
+				rule: { freq: "daily", byDayType: "businessDay", count: 1 },
+			};
+			expect(source.validate(entry)).toEqual([message]);
+			expect(source.issues(entry)).toEqual([
+				{ path: "", code: "compile", message },
+			]);
+		},
+	);
+
 	it("rejects an invalid rule with its problems", () => {
 		expect(() =>
 			engine.compile({

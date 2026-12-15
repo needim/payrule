@@ -97,6 +97,12 @@ export function validateRule(rule: Rule<unknown>): string[] {
 	if (rule === null || typeof rule !== "object" || Array.isArray(rule))
 		return ["rule must be an object"];
 	const issues: string[] = [];
+	const { freq } = rule;
+	if (!["daily", "weekly", "monthly", "yearly"].includes(freq)) {
+		issues.push(
+			`freq must be daily, weekly, monthly or yearly, got ${quotedValue(freq)}`,
+		);
+	}
 	for (const key of Object.keys(rule)) {
 		if (RULE_FIELDS.has(key)) continue;
 		const lower = key.toLowerCase();
@@ -106,12 +112,6 @@ export function validateRule(rule: Rule<unknown>): string[] {
 		issues.push(
 			`unknown field ${JSON.stringify(key)}${meant ? ` (did you mean ${meant}?)` : ""}`,
 		);
-	}
-	const { freq } = rule;
-	if (!["daily", "weekly", "monthly", "yearly"].includes(freq)) {
-		return [
-			`freq must be daily, weekly, monthly or yearly, got ${quotedValue(freq)}`,
-		];
 	}
 	const list = (name: string, value: unknown, ok: (v: unknown) => boolean) => {
 		if (value == null) return;
