@@ -156,7 +156,7 @@ function moveHistory(
 	beforeEngine: Engine<string>,
 	entry: Entry,
 	mode: Change,
-	{ pairs, exceptions, replacements, flexible, before, from }: Pairing,
+	{ pairs, exceptions, replacements, flexible, before, from, agreed }: Pairing,
 ) {
 	const records = new Map<string, Exception<string, Patch>>();
 	for (const e of exceptions) {
@@ -190,11 +190,9 @@ function moveHistory(
 			e.patch.paidAmount === undefined
 				? deferredPriceToStore(beforeEngine, entry, e.date)
 				: undefined;
-		// A paid subscription moved across a raise has a receipt over a dated
-		// rate. Keep the receipt separate so the calendar carries the rate
-		// that unpaying on the old date would have revealed.
-		const receipt =
-			mode.kind === "calendar" && date !== e.date && e.patch?.carriedWhilePaid;
+		// A calendar change or an outstanding deferral carries the rate
+		// beneath a subscription receipt. Keep both when crossing a raise.
+		const receipt = agreed && date !== e.date && e.patch?.carriedWhilePaid;
 		const moved = mergeException<string, Patch>(date, prior ? [prior, e] : e, {
 			...(receipt && {
 				unset: CARRIED_FIELDS,

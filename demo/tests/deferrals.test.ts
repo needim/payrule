@@ -1246,6 +1246,51 @@ describe("a schedule change preserves a loan with or without deferrals", () => {
 			]);
 		}
 	});
+	it("separates a receipt from the rate carried after a subscription deferral", () => {
+		const first = "2026-03-02";
+		const last = "2026-03-31";
+		const ended = cancelOccurrence(
+			engine,
+			loan("lastBusinessDay", "2026-02-01", null),
+			"2026-05-26",
+			"following",
+		);
+		const raised = changeAmount(engine, ended, last, 1600, "following");
+		const paid = markPaid(
+			engine,
+			change(raised, "firstBusinessDay"),
+			first,
+			true,
+		);
+		// March was paid at 1000 before the raise. Deferring April locks in
+		// the March 31 rate of 1600 beneath that receipt.
+		const late = change(paid, "lastBusinessDay");
+		const deferred = only(load(deferPayment(engine, late, "2026-04-30")));
+		const early = only(load(change(deferred, "firstBusinessDay")));
+		expect(deferredTo(engine, early, "2026-04-01")).toBe("2026-05-04");
+		expect(totals(monthRows(engine, [early], "2026-03", today))).toMatchObject({
+			expense: 1000,
+			spent: 1000,
+		});
+		for (const candidate of [
+			change(markPaid(engine, deferred, last, false), "firstBusinessDay"),
+			markPaid(engine, early, first, false),
+			resetOccurrence(engine, early, first),
+		]) {
+			const saved = only(load(candidate));
+			expect(active(saved)).toEqual([
+				["2026-02-02", 1000, false],
+				[first, 1600, false],
+				["2026-05-04", 1600, false],
+			]);
+			expect(
+				totals(monthRows(engine, [saved], "2026-03", today)),
+			).toMatchObject({
+				expense: 1600,
+				spent: 0,
+			});
+		}
+	});
 	it("keeps a paid subscription slot after ending it early and changing the cadence", () => {
 		const paid = markPaid(
 			engine,
