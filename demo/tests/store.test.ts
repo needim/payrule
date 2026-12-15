@@ -2,7 +2,9 @@ import { SERIES_VERSION } from "payrule";
 import { expect, it, vi } from "vite-plus/test";
 import {
 	DEFAULT_REMINDER,
+	clearPending,
 	initialState,
+	keepPending,
 	ledgerChanged,
 	load,
 	reduce,
@@ -325,6 +327,77 @@ it("does not write a sample over storage when reading it failed", () => {
 		save(state);
 		save(reduce(state, { type: "put", entry: bill }));
 		expect(setItem).not.toHaveBeenCalled();
+	} finally {
+		vi.unstubAllGlobals();
+	}
+});
+
+it("recovers a queued edit only over the exact ledger the tab read", () => {
+	const source = JSON.stringify({ entries: [bill] });
+	let stored = source;
+	let pending: string | null = null;
+	const setItem = vi.fn();
+	vi.stubGlobal("localStorage", { getItem: () => stored, setItem });
+	vi.stubGlobal("sessionStorage", {
+		getItem: () => pending,
+		setItem: (_key: string, value: string) => {
+			pending = value;
+		},
+		removeItem: () => {
+			pending = null;
+		},
+	});
+	vi.stubGlobal("navigator", { language: "en" });
+	try {
+		const draft = reduce(load(today), { type: "lang", lang: "tr" });
+		keepPending(draft, source);
+		// React can call the initializer twice before committing the page.
+		for (let i = 0; i < 2; i++)
+			expect(load(today)).toMatchObject({
+				source,
+				lang: "tr",
+				entries: [bill],
+			});
+		const recovered = load(today);
+		const paid = markPaid(makeEngine(true), bill, today, true);
+		stored = JSON.stringify({ entries: [paid] });
+		expect(load(today)).toMatchObject({ lang: "en", entries: [paid] });
+		expect(save(recovered).status).toBe("stale");
+		expect(setItem).not.toHaveBeenCalled();
+		clearPending();
+		keepPending(draft, source);
+		expect(pending).toBeNull();
+		stored = source;
+		expect(load(today).lang).toBe("en");
+	} finally {
+		vi.unstubAllGlobals();
+	}
+});
+
+it("ignores a damaged tab copy and tolerates unavailable session storage", () => {
+	const stored = JSON.stringify({ entries: [bill] });
+	vi.stubGlobal("localStorage", { getItem: () => stored });
+	vi.stubGlobal("navigator", { language: "en" });
+	try {
+		for (const raw of [
+			"{",
+			JSON.stringify({ source: stored, ledger: "bad" }),
+		]) {
+			vi.stubGlobal("sessionStorage", { getItem: () => raw });
+			expect(load(today).entries).toEqual([bill]);
+		}
+		const blocked = () => {
+			throw new Error("Storage unavailable");
+		};
+		vi.stubGlobal("sessionStorage", {
+			getItem: blocked,
+			setItem: blocked,
+			removeItem: blocked,
+		});
+		const state = load(today);
+		expect(state.entries).toEqual([bill]);
+		keepPending(reduce(state, { type: "lang", lang: "tr" }), stored);
+		clearPending();
 	} finally {
 		vi.unstubAllGlobals();
 	}

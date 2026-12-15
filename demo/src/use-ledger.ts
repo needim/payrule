@@ -5,12 +5,15 @@ import {
 	useMemo,
 	useState,
 	useEffect,
+	useLayoutEffect,
 } from "react";
 import { toast } from "@ui-sdk/react/toast";
 import { formatters } from "./i18n.ts";
 import type { Entry } from "./model.ts";
 import {
 	type Action,
+	clearPending,
+	keepPending,
 	ledgerChanged,
 	ledgerOf,
 	load,
@@ -58,10 +61,12 @@ export function useLedger(today: string, fixed?: State) {
 			document.removeEventListener("visibilitychange", check);
 		};
 	}, [temporary]);
-	useEffect(() => {
+	useLayoutEffect(() => {
 		let active = true;
+		const preserve = () => keepPending(state, source.current);
 		const finish = (problem: SaveIssue | null) => {
 			if (!active) return;
+			window.removeEventListener("pagehide", preserve);
 			setIssue(problem);
 			const text = message.current;
 			message.current = undefined;
@@ -75,7 +80,9 @@ export function useLedger(today: string, fixed?: State) {
 			});
 		};
 		if (temporary) finish(null);
-		else
+		else {
+			clearPending();
+			window.addEventListener("pagehide", preserve);
 			saveInTurn(
 				() => {
 					if (!active) return;
@@ -92,8 +99,10 @@ export function useLedger(today: string, fixed?: State) {
 				},
 				() => finish("failed"),
 			);
+		}
 		return () => {
 			active = false;
+			window.removeEventListener("pagehide", preserve);
 		};
 	}, [state, temporary, attempt, f, dispatch]);
 	const apply = useCallback(

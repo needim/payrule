@@ -713,9 +713,39 @@ void test("renaming a bill previews and saves its imported grace period", async 
 	await form.getByRole("textbox", { name: "Name", exact: true }).fill("Flat");
 	await form.getByText("due 8 Jan", { exact: true }).waitFor();
 	await form.getByText("due 8 Feb", { exact: true }).waitFor();
+	// Another tab can still hold the write lock when the new row is visible.
+	const other = await page.context().newPage();
+	await other.goto("/");
+	await other.evaluate(
+		() =>
+			new Promise<void>((ready) => {
+				void navigator.locks.request(
+					"mini-wageso:v1",
+					() => new Promise<void>(() => ready()),
+				);
+			}),
+	);
 	await page.getByRole("button", { name: "Save", exact: true }).click();
 	const row = page.getByRole("button", { name: /Flat.*8 Jan/ });
 	await row.waitFor();
+	assert.equal(await page.getByText("Saved", { exact: true }).count(), 0);
+	const storedName = () =>
+		page.evaluate(
+			() =>
+				JSON.parse(localStorage.getItem("mini-wageso:v1") ?? "{}").entries[0]
+					.name,
+		);
+	assert.equal(await storedName(), "Rent");
+	await page.reload();
+	await page.locator(".mw-row-open").first().waitFor();
+	assert.equal(await row.count(), 1);
+	assert.equal(await storedName(), "Rent");
+	await other.close();
+	await page.waitForFunction(
+		() =>
+			JSON.parse(localStorage.getItem("mini-wageso:v1") ?? "{}").entries[0]
+				.name === "Flat",
+	);
 	await page.reload();
 	await row.waitFor();
 });

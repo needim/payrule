@@ -121,6 +121,7 @@ export function reduce(state: State, action: Action): State {
 }
 
 const KEY = "mini-wageso:v1";
+const PENDING = KEY + ":pending";
 
 export const DEFAULT_REMINDER: ReminderSetting = {
 	before: 3,
@@ -236,7 +237,44 @@ export function load(today: string): State {
 			source: null,
 		};
 	}
-	return { ...initialState(stored, today, navigator.language), source: stored };
+	const initial = initialState(stored, today, navigator.language);
+	if (!initial.unreadable) {
+		try {
+			const raw = sessionStorage.getItem(PENDING);
+			if (raw) {
+				const pending = JSON.parse(raw);
+				if (pending.source === stored && typeof pending.ledger === "string") {
+					const read = readLedger(pending.ledger, initial.lang);
+					if (typeof read === "object")
+						return { ...read, past: [], source: stored };
+				}
+			}
+		} catch {
+			// The tab's recovery copy is optional. Keep the validated ledger.
+		}
+	}
+	return { ...initial, source: stored };
+}
+
+// A reload can interrupt a pending Web Lock request. Keep a tab-local copy
+// only until the next load takes over, without bypassing the shared lock.
+export function keepPending(state: State, source: string | null) {
+	if (state.unreadable || ledgerChanged(source)) return;
+	try {
+		const ledger = JSON.stringify(ledgerOf(state));
+		if (ledger !== source)
+			sessionStorage.setItem(PENDING, JSON.stringify({ source, ledger }));
+	} catch {
+		// Session storage can be blocked or full.
+	}
+}
+
+export function clearPending() {
+	try {
+		sessionStorage.removeItem(PENDING);
+	} catch {
+		// The shared ledger still works without session storage.
+	}
 }
 
 export type SaveIssue = "stale" | "failed";
