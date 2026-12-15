@@ -1,3 +1,4 @@
+import { createEngine } from "payrule";
 import { describe, expect, it } from "vite-plus/test";
 import {
 	draftOf,
@@ -711,6 +712,92 @@ describe("each installment has at most one live payment", () => {
 	});
 });
 describe("the form prices the first live payment and protects past due dates", () => {
+	it.each(["dated rate", "individual price", "original rate"])(
+		"a raise keeps a distant receipt at its %s without rolling it",
+		(kind) => {
+			const limited = createEngine({
+				calendars: {
+					tr: {
+						holidays(year) {
+							// The one-year preview can need the adjacent holiday year.
+							if (year > 2028) throw new Error("Missing holiday year " + year);
+							return [];
+						},
+					},
+				},
+			});
+			const day = "2026-12-08";
+			const second = "2026-12-15";
+			const distant = "2029-12-11";
+			const initial = loan(
+				"weekly",
+				day,
+				kind === "original rate" ? 160 : null,
+				"following",
+			);
+			const entry = only(
+				load({
+					...initial,
+					series: {
+						...initial.series,
+						...(kind === "dated rate" && {
+							changes: [{ from: "2026-12-22", patch: { amount: 1400 } }],
+						}),
+						exceptions: [
+							{ date: second, moveTo: day, patch: { paid: true } },
+							{
+								date: distant,
+								patch: {
+									paid: true,
+									...(kind === "individual price" && { amount: 1400 }),
+								},
+							},
+						],
+					},
+				}),
+			);
+			const draft = { ...draftOf(limited, entry, day), amount: 1200 };
+			const unrolled = {
+				...entry,
+				series: { ...entry.series, payment: null },
+				plan: { ...entry.plan, roll: "none" as const },
+			};
+			for (const result of [
+				changeAmount(limited, entry, day, 1200, "following", day),
+				updateEntry(limited, entry, draft, day),
+				previewEdit(limited, entry, draft, day).saved,
+				previewEdit(limited, unrolled, draft, day).saved,
+			]) {
+				const saved = only(load(result));
+				const tied = monthRows(limited, [saved], "2026-12", day).filter(
+					(row) => row.occurrence.dueDate === day,
+				);
+				expect(
+					tied.map((row) => [
+						row.occurrence.originalDate,
+						row.amount,
+						row.status,
+					]),
+				).toEqual([
+					[day, 1200, "today"],
+					[second, 1000, "paid"],
+				]);
+				expect(totals(tied)).toMatchObject({ expense: 2200, spent: 1000 });
+				expect(rowOf(engine, saved, distant, day)).toMatchObject({
+					amount: kind === "original rate" ? 1000 : 1400,
+					status: "paid",
+				});
+				const unmarked = markPaid(engine, saved, distant, false);
+				expect(rowOf(engine, unmarked, distant, day)?.amount).toBe(
+					kind === "original rate" ? 1200 : 1400,
+				);
+				expect(
+					rowOf(limited, markPaid(limited, saved, second, false), second, day)
+						?.amount,
+				).toBe(1200);
+			}
+		},
+	);
 	it.each([
 		["holiday", today, "2026-02-01", "2026-01-02", "2026-01-02"],
 		["move", jan, feb, "2026-01-10", "2026-01-20"],

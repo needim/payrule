@@ -22,6 +22,8 @@ export type Kind = "income" | "expense";
 
 export const PEOPLE = ["Zeynep", "Can"] as const;
 
+export const FIRST_ISO_DAY = "-999999-01-01";
+
 export interface Patch {
 	amount?: number;
 	/** Price to restore on a replacement. Null means it follows the schedule. */
@@ -263,15 +265,17 @@ export function protectPast(
 	today?: string,
 ) {
 	if (!today || series === entry.series) return;
-	const before = compiledOf(engine, entry.series);
-	const { from } = before.bounds();
-	if (compareDates(from, today) >= 0) return;
-	const after = compiledOf(engine, series);
-	for (const old of before.between(from, addDays(today, -1), {
-		by: "dueDate",
-	})) {
+	// A move may predate the plan. Query only past dues without rolling
+	// the last installment just to establish the start of this range.
+	const history = engine.between(
+		[{ key: entry.id, series: entry.series }],
+		FIRST_ISO_DAY,
+		addDays(today, -1),
+		{ by: "dueDate" },
+	);
+	for (const old of history) {
 		if (compareDates(old.originalDate, selected) <= 0) continue;
-		const next = after.occurrence(old.originalDate);
+		const next = compiledOf(engine, series).occurrence(old.originalDate);
 		if (
 			!next ||
 			next.cancelled ||

@@ -13,6 +13,7 @@ import {
 	type EntrySeries,
 	type Patch,
 	type Kind,
+	FIRST_ISO_DAY,
 	amountOn,
 	compiledOf,
 	exceptionsOf,
@@ -331,19 +332,16 @@ function previewWindow(
 		entry.plan.roll !== saved.plan.roll
 	) {
 		const before = compiledOf(engine, entry.series);
-		const { from } = after.bounds();
-
-		if (compareDates(from, today) < 0)
-			for (const payment of after.between(from, addDays(today, -1), {
-				by: "dueDate",
-			})) {
-				const prior = before.occurrence(payment.originalDate);
-				if (prior && !prior.cancelled && prior.dueDate === payment.dueDate)
-					continue;
-				earliest ??= payment;
-				if (!payment.patch?.paid)
-					return { first: payment, from: earliest.dueDate };
-			}
+		for (const payment of after.between(FIRST_ISO_DAY, addDays(today, -1), {
+			by: "dueDate",
+		})) {
+			const prior = before.occurrence(payment.originalDate);
+			if (prior && !prior.cancelled && prior.dueDate === payment.dueDate)
+				continue;
+			earliest ??= payment;
+			if (!payment.patch?.paid)
+				return { first: payment, from: earliest.dueDate };
+		}
 	}
 	return {
 		first:

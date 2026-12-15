@@ -1,4 +1,5 @@
 import { type Engine, type Exception, mergeException } from "payrule";
+import { orderedChanges } from "../../shared/ordered-changes.ts";
 import { compareDates } from "./dates.ts";
 import {
 	type Entry,
@@ -214,21 +215,32 @@ function keepPaidPrices(
 	entry: Entry,
 	series: EntrySeries,
 	from: string,
+	newRate: number,
 ): EntrySeries {
 	const exceptions = exceptionsOf(series);
 	if (!exceptions.some((e) => e.patch?.paid && compareDates(e.date, from) > 0))
 		return series;
 	const before = compiledOf(engine, entry.series);
-	const after = compiledOf(engine, series);
+	// A raise changes one span of the tariff. Resolve the rates by original
+	// date so a receipt never needs a holiday lookup just to read its price.
+	let previousRate = entry.amount;
+	const until = nextRate(entry.series, from);
+	for (const change of orderedChanges(entry.series)) {
+		if (compareDates(change.from, from) > 0) break;
+		previousRate = change.patch?.amount ?? previousRate;
+	}
 	return {
 		...series,
 		exceptions: exceptions.map((e) => {
-			if (!e.patch?.paid || compareDates(e.date, from) <= 0) return e;
-			const prior = before.occurrence(e.date);
-			const next = after.occurrence(e.date);
-			if (!prior || !next) return e;
-			const amount = prior.patch?.amount ?? entry.amount;
-			if (amount === (next.patch?.amount ?? entry.amount)) return e;
+			if (
+				!e.patch?.paid ||
+				compareDates(e.date, from) <= 0 ||
+				(until && compareDates(e.date, until) >= 0)
+			)
+				return e;
+			const amount = exceptionOf(entry, e.date)?.patch?.amount ?? previousRate;
+			if (amount === (e.patch.amount ?? newRate) || !before.isOriginal(e.date))
+				return e;
 			return { ...e, patch: { ...e.patch, amount, paidAmount: amount } };
 		}),
 	};
@@ -327,7 +339,7 @@ export function changeAmount(
 	if (unchanged && !reachesFollowing(engine, entry, series, date, rateChanged))
 		return entry;
 	protectPast(engine, entry, series, date, today);
-	return withSeries(entry, keepPaidPrices(engine, entry, series, date));
+	return withSeries(entry, keepPaidPrices(engine, entry, series, date, amount));
 }
 
 export function protectedPrice(

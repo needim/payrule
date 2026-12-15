@@ -9,6 +9,7 @@ import {
 	monthStart,
 } from "./dates.ts";
 import {
+	FIRST_ISO_DAY,
 	hasPersonalAmount,
 	type Entry,
 	type EntryOccurrence,
@@ -181,7 +182,7 @@ export function overdueBefore(
 	// lower limit so bounds() need not resolve any future installments.
 	const end = compareDates(before, today) < 0 ? before : today;
 	return engine
-		.between(entries.map(outstanding), "-999999-01-01", addDays(end, -1), {
+		.between(entries.map(outstanding), FIRST_ISO_DAY, addDays(end, -1), {
 			by: "dueDate",
 		})
 		.map(({ key, ...row }) => toRow(engine, key, row, today))
