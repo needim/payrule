@@ -1014,6 +1014,47 @@ describe("a schedule change preserves a loan with or without deferrals", () => {
 		expect(engine.compile(saved.series).orphans()).toEqual([]);
 	});
 
+	it("lets a subscription change length once the last deferral link is outside the plan", () => {
+		const replacement = "2026-02-02";
+		const weekly = cancelOccurrence(
+			engine,
+			loan("weekly", jan, null),
+			replacement,
+			"following",
+		);
+		const deferred = deferPayment(engine, weekly, jan);
+		expect(() => change(deferred, "biweekly")).toThrow(
+			/number of installments/,
+		);
+		const restored = restoreOccurrence(
+			engine,
+			cancelOccurrence(engine, deferred, replacement, "one"),
+			jan,
+		);
+		const paid = markPaid(engine, restored, "2026-01-12", true);
+		const ended = only(
+			load(cancelOccurrence(engine, paid, "2026-01-26", "following")),
+		);
+		const draft = {
+			...draftOf(engine, ended, today),
+			plan: { ...ended.plan, repeat: "biweekly" as const },
+		};
+		const preview = previewEdit(engine, ended, draft, today);
+		const saved = change(ended, "biweekly");
+		expect(preview.saved).toEqual(saved);
+		const reloaded = only(load(saved));
+		expect(active(reloaded)).toEqual([
+			[jan, 1000, false],
+			["2026-01-19", 1000, true],
+		]);
+		expect(
+			engine
+				.compile(reloaded.series)
+				.orphans()
+				.map((o) => o.date),
+		).toEqual([replacement]);
+	});
+
 	it("cannot shorten a subscription down to a cancellation and silently lose the edited amount", () => {
 		const cancelled = cancelOccurrence(
 			engine,

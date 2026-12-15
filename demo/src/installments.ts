@@ -67,9 +67,15 @@ function pairInstallments(
 	const before = compiledOf(beforeEngine, entry.series);
 	const after = compiledOf(afterEngine, series);
 	const size = before.size();
+	const exceptions = exceptionsOf(
+		detachEnded(beforeEngine, entry.series, entry.series),
+	);
+	// An early end can leave a cancelled replacement outside the plan
+	// pointing back to a restored payment. Its history no longer ties two slots.
 	const replacements = new Set<string>();
-	for (const { patch } of exceptionsOf(entry.series))
-		if (patch?.deferredTo) replacements.add(patch.deferredTo);
+	for (const { date, cancelled, patch } of exceptions)
+		if (cancelled && patch?.deferredTo && before.isOriginal(date))
+			replacements.add(patch.deferredTo);
 	const deferred = replacements.size > 0;
 	const flexible =
 		mode.kind === "schedule" &&
@@ -86,9 +92,6 @@ function pairInstallments(
 		(entry.plan.count !== null && entry.plan.count === size);
 	// Open-ended entries can change calendars too. Only walk through the last edit.
 	let lastEdit = "";
-	const exceptions = exceptionsOf(
-		detachEnded(beforeEngine, entry.series, entry.series),
-	);
 	for (const e of exceptions) {
 		if (e.date > lastEdit) lastEdit = e.date;
 		if (!before.isOriginal(e.date) && after.isOriginal(e.date))
