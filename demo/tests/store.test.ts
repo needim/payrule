@@ -697,6 +697,90 @@ it("refuses a stale tab's settings even if it opened a valid ledger", () => {
 	}
 });
 
+it("treats normalization as a clean load but protects edits and recovered drafts", () => {
+	const original = JSON.stringify({ entries: [bill], lang: "en" });
+	let stored = original;
+	let pending: string | null = null;
+	const setItem = vi.fn((_key: string, value: string) => {
+		stored = value;
+	});
+	vi.stubGlobal("localStorage", { getItem: () => stored, setItem });
+	vi.stubGlobal("sessionStorage", {
+		getItem: () => pending,
+		setItem: (_key: string, value: string) => {
+			pending = value;
+		},
+	});
+	vi.stubGlobal("navigator", { language: "en" });
+	try {
+		const clean = load(today);
+		const removed = reduce(clean, { type: "remove", id: bill.id });
+		const undo = reduce(removed, { type: "undo" });
+		const changed = reduce(clean, { type: "lang", lang: "tr" });
+		keepPending(changed, original);
+		const recovered = load(today);
+		expect(recovered.lang).toBe("tr");
+
+		const paid = markPaid(makeEngine(true), bill, today, true);
+		expect(save(reduce(clean, { type: "put", entry: paid })).status).toBe(
+			"saved",
+		);
+		expect(save(clean).status).toBe("outdated");
+		expect(save(undo).status).toBe("outdated");
+		for (const state of [removed, changed, recovered])
+			expect(save(state).status).toBe("stale");
+		expect(setItem).toHaveBeenCalledTimes(1);
+		expect(load(today).entries).toEqual([paid]);
+	} finally {
+		vi.unstubAllGlobals();
+	}
+});
+
+it("keeps a pending receipt when another tab only writes the same migration", () => {
+	const original = JSON.stringify({ entries: [bill], lang: "en" });
+	let stored = original;
+	let pending: string | null = null;
+	vi.stubGlobal("localStorage", {
+		getItem: () => stored,
+		setItem: (_key: string, value: string) => {
+			stored = value;
+		},
+	});
+	vi.stubGlobal("sessionStorage", {
+		getItem: () => pending,
+		setItem: (_key: string, value: string) => {
+			pending = value;
+		},
+	});
+	vi.stubGlobal("navigator", { language: "en" });
+	try {
+		for (const reload of ["before", "after", "none"]) {
+			stored = original;
+			pending = null;
+			const first = load(today);
+			const second = load(today);
+			const paid = markPaid(makeEngine(true), bill, today, true);
+			const edit = reduce(second, { type: "put", entry: paid });
+			if (reload === "before") keepPending(edit, original);
+			expect(save(first).status).toBe("saved");
+			expect(JSON.parse(stored).reminder).toEqual(DEFAULT_REMINDER);
+			if (reload === "after") keepPending(edit, original);
+			const draft = reload === "none" ? edit : load(today);
+			expect(draft.entries).toEqual([paid]);
+			const result = save(draft);
+			if (result.status !== "saved") throw new Error(result.status);
+			expect(JSON.parse(stored).entries).toEqual([paid]);
+			// A later write must compare against the receipt, even if this tab
+			// returns to the prices and settings it originally loaded.
+			stored = JSON.stringify({ entries: [], lang: "tr" });
+			expect(save(second, result.source).status).toBe("stale");
+			expect(JSON.parse(stored).entries).toEqual([]);
+		}
+	} finally {
+		vi.unstubAllGlobals();
+	}
+});
+
 it("allows a clean tab to reload after undoing its last conflicting edit", () => {
 	let stored = JSON.stringify({
 		entries: [bill],

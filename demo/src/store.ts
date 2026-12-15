@@ -25,6 +25,8 @@ export interface Ledger {
 export interface State extends Ledger {
 	// Exact bytes at startup, before validation or migration. Never included in the ledger.
 	source?: string | null;
+	// The same ledger with defaults and migrations, before any draft recovery.
+	normalized?: string;
 	past: Snapshot[];
 	/** Keep the sample in memory for the entire session if the stored ledger could not be read. */
 	unreadable?: boolean;
@@ -233,11 +235,17 @@ export function initialState(
 	};
 }
 
-export function load(today: string): State {
-	let stored: string | null = null;
+export function storedLedger(): string | null | undefined {
 	try {
-		stored = localStorage.getItem(KEY);
+		return localStorage.getItem(KEY);
 	} catch {
+		return undefined;
+	}
+}
+
+export function load(today: string): State {
+	const stored = storedLedger();
+	if (stored === undefined) {
 		// A failed read says nothing about what a write might replace.
 		return {
 			...initialState(null, today, navigator.language),
@@ -247,31 +255,53 @@ export function load(today: string): State {
 	}
 	const initial = initialState(stored, today, navigator.language);
 	if (!initial.unreadable) {
+		const normalized = JSON.stringify(ledgerOf(initial));
+		const snapshot = normalized === stored ? {} : { normalized };
 		try {
 			const raw = sessionStorage.getItem(PENDING);
 			if (raw) {
 				const pending = JSON.parse(raw);
-				if (pending.source === stored && typeof pending.ledger === "string") {
+				if (
+					(pending.source === stored ||
+						(stored !== null && pending.normalized === stored)) &&
+					typeof pending.ledger === "string"
+				) {
 					const read = readLedger(pending.ledger, initial.lang);
 					if (typeof read === "object")
-						return { ...read, past: [], source: stored };
+						return { ...read, past: [], source: stored, ...snapshot };
 				}
 			}
 		} catch {
 			// The tab's recovery copy is optional. Keep the validated ledger.
 		}
+		return { ...initial, source: stored, ...snapshot };
 	}
 	return { ...initial, source: stored };
+}
+
+// Another tab can save exactly the same migration while this one is waiting
+// for the write lock. Only the startup bytes have a second representation.
+function migration(state: State, source: string | null) {
+	return source === state.source ? state.normalized : undefined;
+}
+
+export function unchangedLedger(state: State, source: string | null): boolean {
+	const ledger = JSON.stringify(ledgerOf(state));
+	return ledger === source || ledger === migration(state, source);
 }
 
 // A reload can interrupt a pending Web Lock request. Keep a tab-local copy
 // only until the next load takes over, without bypassing the shared lock.
 export function keepPending(state: State, source: string | null) {
-	if (state.unreadable || ledgerChanged(source)) return;
+	if (state.unreadable || ledgerChanged(source, state)) return;
 	try {
 		const ledger = JSON.stringify(ledgerOf(state));
-		if (ledger !== source)
-			sessionStorage.setItem(PENDING, JSON.stringify({ source, ledger }));
+		const normalized = migration(state, source);
+		if (ledger !== source && ledger !== normalized)
+			sessionStorage.setItem(
+				PENDING,
+				JSON.stringify({ source, normalized, ledger }),
+			);
 	} catch {
 		// Session storage can be blocked or full.
 	}
@@ -288,13 +318,16 @@ export function clearPending() {
 export type SaveIssue = "stale" | "failed";
 
 // A tab returning from the background may have missed a storage event.
-export function ledgerChanged(source: string | null): boolean {
-	try {
-		return localStorage.getItem(KEY) !== source;
-	} catch {
-		// The save path handles unavailable storage without discarding this tab.
-		return false;
-	}
+export function ledgerChanged(
+	source: string | null,
+	state?: State,
+	current = storedLedger(),
+): boolean {
+	return (
+		current !== undefined &&
+		current !== source &&
+		(!state || current !== migration(state, source))
+	);
 }
 
 /** The Data tab must be able to copy the same ledger a successful save would write. */
@@ -315,8 +348,12 @@ export function save(
 		if (current !== source) {
 			// Undo can leave this tab exactly as it was when it last read
 			// or saved. Only offer a reload when there is nothing left to lose.
-			if (current !== expected)
-				return { status: source === expected ? "outdated" : "stale" };
+			const normalized = migration(state, expected);
+			if (current !== expected && current !== normalized)
+				return {
+					status:
+						source === expected || source === normalized ? "outdated" : "stale",
+				};
 			localStorage.setItem(KEY, source);
 		}
 		return { status: "saved", source };

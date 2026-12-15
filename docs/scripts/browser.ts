@@ -852,6 +852,38 @@ void test("a background tab reports a stale ledger before any write", async (t) 
 	await other.getByText("₺1,000 paid", { exact: true }).first().waitFor();
 });
 
+void test("a tab opening an older ledger can reload a concurrent receipt", async (t) => {
+	const first = await visit(t, "/demo/");
+	const key = "mini-wageso:v1";
+	// Hold the write lock until the second tab has read the old shape.
+	await first.evaluate(
+		(key) =>
+			new Promise<void>((ready) => {
+				void navigator.locks.request(key, async () => {
+					const { entries } = JSON.parse(localStorage.getItem(key) ?? "{}");
+					localStorage.setItem(key, JSON.stringify({ entries, lang: "en" }));
+					ready();
+					await new Promise<void>((done) =>
+						window.addEventListener("receipt", () => done(), { once: true }),
+					);
+					entries[0].series.exceptions = [
+						{ date: "2026-01-05", patch: { paid: true } },
+					];
+					localStorage.setItem(key, JSON.stringify({ entries, lang: "en" }));
+				});
+			}),
+		key,
+	);
+	const other = await first.context().newPage();
+	await other.goto("/demo/");
+	await other.locator(".mw-row-open").first().waitFor();
+	await first.evaluate(() => window.dispatchEvent(new Event("receipt")));
+	await other.evaluate((key) => navigator.locks.request(key, () => {}), key);
+	const reload = other.getByRole("button", { name: "Reload" });
+	await reload.press("Enter");
+	await other.getByText("₺1,000 paid", { exact: true }).first().waitFor();
+});
+
 void test("undoing a conflicting payment lets the tab reload the other receipt", async (t) => {
 	const page = await visit(t, "/demo/");
 	const other = await page.context().newPage();
@@ -874,4 +906,42 @@ void test("undoing a conflicting payment lets the tab reload the other receipt",
 	await other.getByRole("button", { name: "Next month" }).click();
 	await february.waitFor();
 	assert.equal(await february.isChecked(), false);
+});
+
+void test("the conflict clears when both tabs end up with the same receipt", async (t) => {
+	const first = await visit(t, "/demo/");
+	const other = await first.context().newPage();
+	await other.goto("/demo/");
+	await other.getByRole("button", { name: "Next month" }).click();
+	await first
+		.getByRole("checkbox", { name: /Loan, 5 Jan/ })
+		.last()
+		.click();
+	await other.getByRole("button", { name: "Reload" }).waitFor();
+	await other
+		.getByRole("checkbox", { name: /Loan, 5 Feb/ })
+		.last()
+		.click();
+	const stale = other.getByText(/This tab is unsaved/);
+	await stale.waitFor();
+	await first.getByRole("button", { name: "Undo", exact: true }).click();
+	await first.getByRole("button", { name: "Next month" }).click();
+	await first
+		.getByRole("checkbox", { name: /Loan, 5 Feb/ })
+		.last()
+		.click();
+	await other.waitForFunction(() => {
+		const { entries } = JSON.parse(
+			localStorage.getItem("mini-wageso:v1") ?? "{}",
+		);
+		return entries[0].series.exceptions?.[0]?.date === "2026-02-05";
+	});
+	await stale.waitFor({ state: "hidden" });
+	assert.equal(await other.getByRole("button", { name: "Reload" }).count(), 0);
+	await other.getByRole("button", { name: "Next month" }).click();
+	await other
+		.getByRole("checkbox", { name: /Loan, 5 Mar/ })
+		.last()
+		.click();
+	await first.getByRole("button", { name: "Reload" }).waitFor();
 });

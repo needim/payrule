@@ -22,6 +22,8 @@ import {
 	saveInTurn,
 	type SaveIssue,
 	type State,
+	storedLedger,
+	unchangedLedger,
 } from "./store.ts";
 
 export function useLedger(today: string, fixed?: State) {
@@ -50,7 +52,18 @@ export function useLedger(today: string, fixed?: State) {
 	const temporary = Boolean(fixed || state.unreadable);
 	useEffect(() => {
 		if (temporary) return;
-		const check = () => setOutdated(ledgerChanged(source.current));
+		const check = () => {
+			const current = storedLedger();
+			if (current === undefined) return;
+			// Both tabs may have made the same edit after a conflict. Adopt
+			// the matching bytes without writing anything to shared storage.
+			if (issue === "stale" && current === JSON.stringify(ledgerOf(state))) {
+				source.current = current;
+				setIssue(null);
+				toast.dismiss("edit");
+			}
+			setOutdated(ledgerChanged(source.current, state, current));
+		};
 		window.addEventListener("storage", check);
 		window.addEventListener("focus", check);
 		document.addEventListener("visibilitychange", check);
@@ -60,7 +73,7 @@ export function useLedger(today: string, fixed?: State) {
 			window.removeEventListener("focus", check);
 			document.removeEventListener("visibilitychange", check);
 		};
-	}, [temporary]);
+	}, [temporary, state, issue]);
 	useLayoutEffect(() => {
 		let active = true;
 		const preserve = () => keepPending(state, source.current);
@@ -116,7 +129,7 @@ export function useLedger(today: string, fixed?: State) {
 	);
 
 	const canReload =
-		outdated && !issue && JSON.stringify(ledgerOf(state)) === source.current;
+		outdated && !issue && unchangedLedger(state, source.current);
 	const retry = () => {
 		toast.dismiss("edit");
 		attemptSave();
