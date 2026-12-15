@@ -449,6 +449,32 @@ describe("editing stored records and validating their dates", () => {
 		).toThrow("not an original date");
 	});
 
+	it("explains a moved date without consulting the payment's due calendar", () => {
+		const e = createEngine({
+			calendars: {
+				default: {
+					holidays() {
+						throw new Error("Calendar unavailable");
+					},
+				},
+			},
+		});
+		const moved = "2026-01-05";
+		const plan: Series = {
+			start: monthly.start,
+			payment: { roll: "following" },
+			exceptions: [{ date: monthly.start, moveTo: moved, cancelled: true }],
+		};
+		const diagnostic = "the occurrence of 2026-01-01 was moved or shifted";
+		expect(() => e.deferOccurrence(plan, moved)).toThrow(diagnostic);
+		expect(() => e.editFollowing(plan, moved, { shift: 1 })).toThrow(
+			diagnostic,
+		);
+		expect(() => e.compile(plan).occurrence(monthly.start)).toThrow(
+			"Calendar unavailable",
+		);
+	});
+
 	it("a change before the series start is refused", () => {
 		expect(() =>
 			engine.editFollowing(monthly, "2025-12-01", { shift: 1 }),

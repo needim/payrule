@@ -1,6 +1,7 @@
 import {
 	checkCount,
 	MAX_SEARCH_DAYS,
+	searchWindows,
 	upcoming as upcomingRows,
 } from "./search";
 import {
@@ -206,8 +207,14 @@ export interface InternalSeries<D, P> extends CompiledSeries<D, P> {
 			write: (day: EpochDay) => D,
 		): InternalSeries<D, P>;
 		collect: RangeIndex<P>["collect"];
+		searchTo: EpochDay;
+		searchByYear: boolean;
 		listedHolidays: BusinessCalendar["listedHolidays"];
 		build: (hit: Found<P>) => Occurrence<D, P>;
+		/** Read an installment's terms without calculating its due date. */
+		paymentData(
+			original: EpochDay,
+		): Pick<Occurrence<D, P>, "patch" | "cancelled"> | null;
 		at(original: EpochDay): Found<P> | null;
 		continues: Timeline<P>["continues"];
 		originals: Timeline<P>["originalDays"];
@@ -260,6 +267,16 @@ function seriesView<D, P>(
 		originalDays,
 	} = timeline;
 	const { collect, searchFrom, searchTo, bounds } = index;
+	const searchByYear =
+		calendar.irregular &&
+		timeline.segments.some(
+			({ businessDays, policy }) =>
+				businessDays ||
+				policy.graceUnit === "businessDays" ||
+				(policy.roll && policy.roll !== "none"),
+		);
+	const paymentPatch = (base: P | undefined, patch: P | undefined) =>
+		patch ? (Object.freeze(mergePatch(base, patch)) as P) : base;
 	const occurrenceOf = (
 		original: EpochDay,
 		segment: Segment<P>,
@@ -275,9 +292,7 @@ function seriesView<D, P>(
 				original === date && adapter.immutable ? dateValue : write(original),
 			date: dateValue,
 			dueDate: due === date && adapter.immutable ? dateValue : write(due),
-			patch: exception?.patch
-				? (Object.freeze(mergePatch(segment.patch, exception.patch)) as P)
-				: segment.patch,
+			patch: paymentPatch(segment.patch, exception?.patch),
 			moved: exception?.moveTo != null,
 			cancelled: exception?.cancelled ?? false,
 		};
@@ -287,7 +302,7 @@ function seriesView<D, P>(
 
 	function upcomingHits(first: EpochDay, count: number, byDue: boolean) {
 		const end = Math.min(searchTo, first + MAX_SEARCH_DAYS);
-		return upcomingRows(first, count, end, (lo, hi, remaining) =>
+		return upcomingRows(first, count, end, searchByYear, (lo, hi, remaining) =>
 			collect(lo, hi, byDue, false, remaining),
 		);
 	}
@@ -362,12 +377,23 @@ function seriesView<D, P>(
 					: seriesView(timeline, index, target, writer);
 			},
 			collect,
+			searchTo,
+			searchByYear,
 			listedHolidays: calendar.listedHolidays,
 			build,
 			originals: originalDays,
 			phaseCounts: timeline.phaseCounts,
 			tail: timeline.tail,
 			continues: timeline.continues,
+			paymentData(original) {
+				const segment = originalSegment(original);
+				if (!segment) return null;
+				const exception = exceptions.get(original);
+				return {
+					patch: paymentPatch(segment.patch, exception?.patch),
+					cancelled: exception?.cancelled ?? false,
+				};
+			},
 			at(original) {
 				const segment = originalSegment(original);
 				return segment
@@ -390,8 +416,13 @@ function seriesView<D, P>(
 			const byDue = options?.by === "dueDate";
 			const before = read(date, "date") - (options?.inclusive ? 0 : 1);
 			const end = Math.max(searchFrom, before - MAX_SEARCH_DAYS);
-			for (let span = 64, hi = before; hi >= end; hi -= span, span *= 2) {
-				const found = collect(Math.max(hi - span + 1, end), hi, byDue);
+			for (const [lo, hi] of searchWindows(
+				end,
+				before,
+				"backward",
+				searchByYear,
+			)) {
+				const found = collect(lo, hi, byDue);
 				const hit = found.at(-1);
 				if (hit) return build(hit);
 			}

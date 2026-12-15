@@ -22,7 +22,7 @@ import {
 } from "./records";
 import { placeSchedule, type ScheduleContext } from "./reschedule";
 import { type Rule, validateRule } from "./rule";
-import { DAYS, type CompiledSeries } from "./series";
+import { DAYS, type InternalSeries } from "./series";
 
 interface EditContext<D> extends ScheduleContext<D> {
 	iso: (date: D) => string;
@@ -51,8 +51,10 @@ export function planEdits<D>(context: EditContext<D>): Edits<D> {
 			},
 		) {
 			const compiled = compile(series);
-			requireOriginal(compiled, originalDate);
-			const deferred = compiled.occurrence(originalDate);
+			const deferred = compiled[DAYS].paymentData(
+				toDay(originalDate, "originalDate"),
+			);
+			if (!deferred) requireOriginal(compiled, originalDate);
 			if (deferred?.cancelled)
 				throw new PayruleError(`${iso(originalDate)} is already cancelled`);
 			const tail = compiled[DAYS].tail();
@@ -145,7 +147,7 @@ export function planEdits<D>(context: EditContext<D>): Edits<D> {
 			requireCount("deferOccurrence", size + 1, extendedPlan.size());
 			const there: Record<string, unknown> = {
 				...deferOptions?.defaults,
-				...extendedPlan.occurrence(next)?.patch,
+				...extendedPlan[DAYS].paymentData(nextDay)?.patch,
 			};
 			const keys = deferOptions?.carry ?? Object.keys({ ...data, ...there });
 			const carried = Object.fromEntries(
@@ -215,12 +217,7 @@ export function planEdits<D>(context: EditContext<D>): Edits<D> {
 		editFollowing(series, from, change) {
 			// A change can start on any day, but not on the day an occurrence was moved or
 			// shifted to: that is an occurrence's `date` passed for its `originalDate`.
-			const compiled = compile(series);
-			if (
-				!compiled.isOriginal(from) &&
-				compiled.between(from, from, { includeCancelled: true }).length > 0
-			)
-				requireOriginal(compiled, from);
+			requireOriginal(compile(series), from, true);
 			return writeChange(series, from, change);
 		},
 
@@ -419,14 +416,20 @@ export function planEdits<D>(context: EditContext<D>): Edits<D> {
 		return { same, others };
 	}
 
-	/** Throws unless the rule gives `date`, naming the occurrence shown on it if there is one. */
-	function requireOriginal<P>(compiled: CompiledSeries<D, P>, date: D): void {
+	/** An independent change may start on an empty day. No due dates are needed to identify a move. */
+	function requireOriginal<P>(
+		compiled: InternalSeries<D, P>,
+		date: D,
+		allowEmpty = false,
+	): void {
 		if (compiled.isOriginal(date)) return;
-		const shown = compiled.between(date, date, { includeCancelled: true })[0];
+		const day = toDay(date, "date");
+		const shown = compiled[DAYS].collect(day, day, false, true, 1)[0];
+		if (!shown && allowEmpty) return;
 		const original = iso(date);
 		throw new PayruleError(
 			shown
-				? `${original} is not an original date: it is where the occurrence of ${iso(shown.originalDate)} was moved or shifted to; pass its originalDate`
+				? `${original} is not an original date: it is where the occurrence of ${iso(dateOf(shown.original))} was moved or shifted to; pass its originalDate`
 				: `${original} is not an original date of the series`,
 		);
 	}

@@ -8,6 +8,60 @@ const start = "2026-01-01";
 type Bill = { amount?: number; flag?: string };
 
 describe("deferOccurrence", () => {
+	it.each(["original", "replacement"])(
+		"carries the price without rolling the %s payment",
+		(which) => {
+			const replacement = which === "replacement";
+			const e = createEngine({
+				calendars: {
+					default: {
+						holidays() {
+							throw new Error("Holiday calendar unavailable");
+						},
+					},
+				},
+			});
+			const roll = { roll: "following" } as const;
+			const plan: Series<string, Bill> = {
+				start,
+				rule: { freq: "monthly", count: 2 },
+				payment: replacement ? null : roll,
+				changes: [
+					{ from: start, patch: { amount: 100, flag: "original" } },
+					{
+						from: "2026-02-01",
+						payment: null,
+						patch: { amount: 150, flag: "later" },
+					},
+					{ from: "2026-03-01", payment: replacement ? roll : null },
+				],
+				exceptions: [{ date: start, patch: { amount: 95 } }],
+			};
+			const saved = e.deferOccurrence(plan, start);
+			const added = "2026-03-01";
+			expect(saved.exceptions).toEqual([
+				{ date: start, patch: { amount: 95 }, cancelled: true },
+				{ date: added, patch: { amount: 95, flag: "original" } },
+			]);
+			expect(() => e.deferOccurrence(saved, start)).toThrow(
+				"already cancelled",
+			);
+			const compiled = e.compile(saved);
+			expect(() => compiled.occurrence(replacement ? added : start)).toThrow(
+				"Holiday calendar unavailable",
+			);
+			if (!replacement)
+				expect(
+					compiled
+						.between(start, added)
+						.map((o) => [o.dueDate, o.patch?.amount]),
+				).toEqual([
+					["2026-02-01", 150],
+					[added, 95],
+				]);
+		},
+	);
+
 	it("looks for one replacement without counting a later dormant schedule", () => {
 		const years: number[] = [];
 		const limited = createEngine({

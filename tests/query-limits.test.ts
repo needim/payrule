@@ -489,6 +489,92 @@ describe("materializing only the payments selected", () => {
 			},
 		});
 
+	it.each(["date", "dueDate"] as const)(
+		"finishes a %s search in the current holiday year before opening the next one",
+		(by) => {
+			const date = "2026-12-30";
+			const engine = only2026();
+			const rule = { freq: "daily", byDayType: "businessDay" } as const;
+			const series = {
+				start: "2026-12-01",
+				rule,
+				changes: [{ from: "2027-01-01", patch: { amount: 250 } }],
+			};
+			const plan = engine.compile(series);
+			const options = { by };
+			const from = "2026-12-29";
+			for (let i = 0; i < 2; i++) {
+				expect(plan.next(from, options)?.originalDate).toBe(date);
+				expect(
+					plan.upcoming(date, 2, options).map((o) => o.originalDate),
+				).toEqual([date, "2026-12-31"]);
+				const items = [
+					{ key: "later", series: { start: "2027-01-05", rule } },
+					{ key: "now", series: plan },
+				];
+				expect(engine.upcoming(items, date, 1, options)).toMatchObject([
+					{ key: "now", originalDate: date },
+				]);
+			}
+			expect(() => plan.upcoming(date, 3, options)).toThrow(
+				"Unneeded year 2028",
+			);
+		},
+	);
+
+	it("preserves the calendar boundary when an app filters a compiled series", () => {
+		const engine = only2026();
+		const date = "2026-12-30";
+		const plan = engine.compile<Bill>({
+			start: date,
+			rule: { freq: "daily", byDayType: "businessDay" },
+			exceptions: [{ date, patch: { paid: true } }],
+		});
+		const between: typeof plan.between = (...args) =>
+			plan.between(...args).filter((o) => !o.patch?.paid);
+		const entries = [{ key: "rent", series: { ...plan, between } }];
+		expect(engine.upcoming(entries, date, 1).map((o) => o.date)).toEqual([
+			"2026-12-31",
+		]);
+	});
+
+	it("finds the previous business day without searching the previous year first", () => {
+		const plan = only2026().compile({
+			start: "2025-01-01",
+			rule: { freq: "daily", byDayType: "businessDay" },
+		});
+		for (let i = 0; i < 2; i++) {
+			expect(plan.previousOriginal("2026-01-03")).toBe("2026-01-02");
+			expect(plan.previous("2026-01-03")?.date).toBe("2026-01-02");
+			expect(
+				plan.previous("2026-01-02", { by: "dueDate", inclusive: true })?.date,
+			).toBe("2026-01-02");
+		}
+		expect(() => plan.previousOriginal(start)).toThrow("Unneeded year 2024");
+	});
+
+	it.each([true, false])(
+		"stops before a different year's moved payment (forward %s)",
+		(forward) => {
+			const date = forward ? "2026-12-30" : "2026-01-02";
+			const other = forward ? "2027-01-05" : "2025-12-30";
+			const plan = only2026().compile({
+				start: forward ? date : other,
+				rule: { freq: "daily", interval: forward ? 6 : 3, count: 2 },
+				payment: { roll: forward ? "following" : "preceding" },
+				exceptions: [
+					{ date: other, moveTo: forward ? "2027-01-06" : "2025-12-29" },
+				],
+			});
+			const options = { by: "dueDate", inclusive: true } as const;
+			const read = () =>
+				forward ? plan.next(date, options) : plan.previous(date, options);
+			expect(read()?.dueDate).toBe(date);
+			expect(() => plan.occurrence(other)).toThrow("Unneeded year");
+			expect(read()?.dueDate).toBe(date);
+		},
+	);
+
 	it.each([
 		["2026-01-01", null],
 		["2026-01-08", { grace: 7 }],

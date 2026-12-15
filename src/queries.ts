@@ -44,7 +44,9 @@ export function queries<D>(
 				internal && internal.between === plan.between
 					? internal.view(adapter, dateOf)[DAYS]
 					: undefined;
-			return { key, series: plan, days };
+			// A custom filter still uses the underlying calendar. Only the
+			// unmodified implementation can supply a bound on its results.
+			return { key, series: plan, days, searchByYear: internal?.searchByYear };
 		});
 
 	return {
@@ -91,10 +93,14 @@ export function queries<D>(
 			checkCount(count);
 			if (!count) return [];
 			const list = prepare(items);
+			let end = -Infinity;
+			for (const { days } of list)
+				end = Math.max(end, days?.searchTo ?? Infinity);
 			return upcomingRows(
 				first,
 				count,
-				first + MAX_SEARCH_DAYS,
+				Math.min(end, first + MAX_SEARCH_DAYS),
+				list.some(({ searchByYear }) => searchByYear),
 				(lo, hi, remaining) => gather(list, lo, hi, options, remaining),
 			);
 		},
