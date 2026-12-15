@@ -12,14 +12,30 @@ export interface Found<P> {
 	segment: Segment<P>;
 }
 
+// Diff only pairs dates from stretches where the two rules can disagree.
+// These original-date ranges are sorted and disjoint.
+export interface OriginalRange {
+	from: EpochDay;
+	to: EpochDay;
+}
+
+export function includesOriginal(
+	ranges: readonly OriginalRange[],
+	day: EpochDay,
+): boolean {
+	const range = ranges[boundary(ranges, (r) => r.to < day)];
+	return range !== undefined && range.from <= day;
+}
+
+type Selection = number | "last" | readonly OriginalRange[];
+
 export interface RangeIndex<P> {
 	collect: (
 		lo: EpochDay,
 		hi: EpochDay,
 		byDue: boolean,
 		includeCancelled?: boolean,
-		limit?: number | "last",
-		originalFrom?: EpochDay,
+		selection?: Selection,
 	) => Found<P>[];
 
 	mayHaveRelocation: (day: EpochDay) => boolean;
@@ -368,10 +384,10 @@ export function indexRanges<P>({
 		hi: EpochDay,
 		byDue: boolean,
 		includeCancelled = false,
-		request: number | "last" = Number.POSITIVE_INFINITY,
-		originalFrom: EpochDay = -Infinity,
+		selection: Selection = Number.POSITIVE_INFINITY,
 	): Found<P>[] => {
 		const found: Found<P>[] = [];
+		const request = typeof selection === "object" ? Infinity : selection;
 		const ordered = lo === hi && request !== Infinity;
 		const backward = ordered && request === "last";
 		const limit = request === "last" ? (backward ? 1 : Infinity) : request;
@@ -390,7 +406,7 @@ export function indexRanges<P>({
 				.sort((a, b) =>
 					backward ? b.original - a.original : a.original - b.original,
 				);
-			let min = originalFrom;
+			let min = -Infinity;
 			let max = Infinity;
 			for (const p of moves) {
 				if (p.original < min || (p.cancelled && !includeCancelled)) continue;
@@ -408,7 +424,9 @@ export function indexRanges<P>({
 			if (found.length < limit) collectOrdinary(min, max);
 			return uniqueOriginals(backward ? found.slice(-1) : found);
 		}
-		collectOrdinary(originalFrom);
+		if (typeof selection === "object") {
+			for (const { from, to } of selection) collectOrdinary(from, to);
+		} else collectOrdinary(-Infinity);
 		// One ordinary stream is already in date order and limited.
 		if (!byDue && segments.length === 1 && !placing.length)
 			return uniqueOriginals(found);
@@ -421,7 +439,11 @@ export function indexRanges<P>({
 			for (; k < index.length; k++) {
 				const p = index[k] as Placement<P>;
 				if (p.day > high) break;
-				if (p.original < originalFrom || (p.cancelled && !includeCancelled))
+				if (p.cancelled && !includeCancelled) continue;
+				if (
+					typeof selection === "object" &&
+					!includesOriginal(selection, p.original)
+				)
 					continue;
 				const hit = resolvePlacement(p, byDue, lo, hi);
 				if (!hit || hit.day < lo || hit.day > hi) continue;

@@ -168,6 +168,92 @@ describe("diff", () => {
 		]);
 	});
 
+	it.each(["move", "shift"])(
+		"ignores a shared restart inside the pairing window after a %s",
+		(kind) => {
+			const local = createEngine({
+				calendars: {
+					default: {
+						holidays(year) {
+							throw new Error("Unavailable year " + year);
+						},
+					},
+				},
+			});
+			const day = "2026-01-13";
+			const restart = "2031-01-06";
+			const plan = (interval: number): Series => ({
+				start: "2026-01-06",
+				rule: { freq: "weekly", count: 2, interval },
+				changes: [
+					{
+						from: restart,
+						rule: { freq: "daily", byDayType: "businessDay", count: 1 },
+						...(kind === "shift" && { shift: -1817 }),
+					},
+				],
+				exceptions:
+					kind === "move" ? [{ date: restart, moveTo: "2026-01-15" }] : [],
+			});
+			const a = plan(1);
+			const b = plan(2);
+			expect(moves(local.diff(a, b, day, day).changed)).toEqual([
+				"2026-01-13>2026-01-20",
+			]);
+			expect(() => local.diff(a, b, day, "2026-01-15")).toThrow(
+				"Unavailable year 2030",
+			);
+		},
+	);
+
+	it("does not search a shared restart for a missing partner in either direction", () => {
+		const local = createEngine({
+			calendars: {
+				default: {
+					holidays(year) {
+						throw new Error("Unavailable year " + year);
+					},
+				},
+			},
+		});
+		const day = "2026-12-08";
+		const restart = "2027-09-01";
+		const plan = (count: number): Series => ({
+			start: "2026-12-01",
+			rule: { freq: "weekly", count },
+			changes: [
+				{
+					from: restart,
+					rule: { freq: "daily", byDayType: "businessDay", count: 3 },
+				},
+				{ from: "2027-10-01", rule: null },
+			],
+		});
+		const cut = local.diff(plan(2), plan(1), day, day);
+		expect(cut.removed.map((o) => o.originalDate)).toEqual([day]);
+		expect([cut.added, cut.changed]).toEqual([[], []]);
+		const extended = local.diff(plan(1), plan(2), day, day);
+		expect(extended.added).toEqual(cut.removed);
+		expect([extended.removed, extended.changed]).toEqual([[], []]);
+		// A later difference can still move a new payment into pairing range.
+		const later = plan(1);
+		const moved: Series = {
+			...later,
+			changes: [
+				...(later.changes ?? []),
+				{ from: "2028-09-01", rule: { freq: "monthly", count: 1 } },
+			],
+			exceptions: [{ date: "2028-09-01", moveTo: "2026-12-09" }],
+		};
+		expect(moves(local.diff(plan(2), moved, day, day).changed)).toEqual([
+			"2026-12-08>2026-12-09",
+		]);
+		// With a cutoff on one side, the shared restart can supply a partner.
+		expect(() =>
+			local.diff({ ...plan(2), until: day }, plan(1), day, day),
+		).toThrow("Unavailable year 2026");
+	});
+
 	it.each([false, true])(
 		"compares a cutoff and its removal without consulting other years (reload %s)",
 		(reload) => {
