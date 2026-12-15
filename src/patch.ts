@@ -1,3 +1,4 @@
+import type { CivilDate } from "./calendar";
 import { PayruleError } from "./errors";
 
 // Another window has its own Object.prototype. Recognize its built-in
@@ -102,8 +103,16 @@ function canonical(value: unknown, ancestors = new Set<object>()): string {
 	try {
 		if (value instanceof Date || tag === "[object Date]")
 			return `t${Date.prototype.getTime.call(value)}`;
-		if (tag === "[object Temporal.PlainDate]")
-			return `p${(value as { toJSON(): string }).toJSON()}`;
+		if (tag === "[object Temporal.PlainDate]") {
+			// A custom toJSON can hide the day. Compare the ISO date and
+			// preserve the calendar that identifies the original PlainDate.
+			const date = value as {
+				calendarId: string;
+				withCalendar(calendar: string): CivilDate;
+			};
+			const { year, month, day } = date.withCalendar("iso8601");
+			return `p${JSON.stringify([year, month, day, date.calendarId])}`;
+		}
 		if (value instanceof Map || tag === "[object Map]")
 			rows = Map.prototype.entries.call(value);
 	} catch {

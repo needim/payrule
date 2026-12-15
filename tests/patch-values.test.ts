@@ -70,6 +70,39 @@ it.each(["Date", "Map", "Temporal.PlainDate"])(
 	},
 );
 
+it("does not compare different receipts as the same date through object coercion", () => {
+	class Receipt {
+		readonly [Symbol.toStringTag] = "Temporal.PlainDate";
+		constructor(readonly amount: number) {}
+		toJSON() {
+			return { amount: this.amount };
+		}
+	}
+	const first = stored(new Receipt(100));
+	const second = stored(new Receipt(200));
+	expect(() => engine.diff(first, second, start, start)).toThrow(PayruleError);
+	const plan: Series = {
+		...first,
+		rule: { freq: "monthly", count: 2 },
+		changes: [{ from: "2026-02-01", patch: { value: new Receipt(200) } }],
+	};
+	expect(() => engine.deferOccurrence(plan, start)).toThrow(PayruleError);
+});
+
+it("compares the day and calendar of a PlainDate even with a custom JSON formatter", () => {
+	const day = (n: number) => {
+		const date = new Temporal.PlainDate(2026, 1, n);
+		Object.defineProperty(date, "toJSON", { value: () => "January 2026" });
+		return date;
+	};
+	const first = stored(day(1));
+	const changes = (other: Temporal.PlainDate) =>
+		engine.diff(first, stored(other), start, start).changed;
+	expect(changes(day(2))).toHaveLength(1);
+	expect(changes(Temporal.PlainDate.from(start))).toEqual([]);
+	expect(changes(day(1).withCalendar("buddhist"))).toHaveLength(1);
+});
+
 it.each([
 	["({ amount: 42 })", { amount: 42 }],
 	["new Date(7)", new Date(7)],
