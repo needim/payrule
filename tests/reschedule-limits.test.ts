@@ -62,6 +62,116 @@ describe("rescheduleFrom", () => {
 		]);
 	});
 
+	it("keeps the week's last business day in January without reading the previous calendar", () => {
+		const plan: Series = {
+			start: "2025-12-01",
+			rule: { freq: "daily", byDayType: "businessDay", until: "2025-12-30" },
+			changes: [
+				{ from: start, rule: { freq: "weekly", count: 2 } },
+				{ from: "2026-01-09", rule: { freq: "monthly", count: 1 } },
+				{ from: "2026-01-09", start: "2026-01-15" },
+			],
+		};
+		const rule: Rule = {
+			freq: "weekly",
+			byDayType: "businessDay",
+			bySetPos: [-1],
+		};
+		// Friday, January 2, is open. No December date can be selected.
+		const saved = limited.rescheduleFrom(plan, start, rule);
+		expect([...limited.compile(saved).originals(start)]).toEqual([
+			"2026-01-02",
+			"2026-01-09",
+			"2026-01-15",
+		]);
+		expect(saved.changes?.at(-1)).toMatchObject({
+			from: "2026-01-10",
+			start: "2026-01-15",
+		});
+		const both = limited.rescheduleFrom(plan, start, {
+			...rule,
+			bySetPos: [-1, -2],
+		});
+		expect([...limited.compile(both).originals(start)]).toEqual([
+			start,
+			"2026-01-02",
+			"2026-01-15",
+		]);
+		// If Thursday and Friday are closed, the earlier payment can fall
+		// in December and genuinely depends on that year's holidays.
+		const holidays = [start, "2026-01-02"];
+		expect(() =>
+			limited.rescheduleFrom(plan, start, { ...rule, bySetPos: [1, -1] }),
+		).toThrow("Unexpected holiday lookup in 2024");
+		const partial = createEngine({
+			calendars: {
+				default: {
+					holidays(year) {
+						if (year < 2025) throw new Error("Missing December");
+						return year === 2026 ? holidays : [];
+					},
+				},
+			},
+		});
+		expect(() => partial.rescheduleFrom(plan, start, rule)).toThrow(
+			"Missing December",
+		);
+		const full = createEngine({ calendars: { default: { holidays } } });
+		const moved = full.rescheduleFrom(plan, start, rule);
+		expect([...full.compile(moved).originals("2025-12-31")]).toEqual([
+			"2025-12-31",
+			"2026-01-09",
+			"2026-01-15",
+		]);
+	});
+
+	it("does not read January for a replacement explicitly ending before a prior payment", () => {
+		const e = createEngine({
+			calendars: {
+				default: {
+					holidays() {
+						throw new Error("Unexpected holiday lookup");
+					},
+				},
+			},
+		});
+		const saved = e.rescheduleFrom(
+			{ start: "2025-12-29", rule: { freq: "daily", count: 4 } },
+			start,
+			{
+				freq: "weekly",
+				byDayType: "businessDay",
+				bySetPos: [-1],
+				until: "2025-12-30",
+			},
+		);
+		expect([...e.compile(saved).originals()]).toEqual([
+			"2025-12-29",
+			"2025-12-30",
+			"2025-12-31",
+		]);
+	});
+
+	it.each([-6, 5])(
+		"ignores an unreachable December position %i alongside the last working day",
+		(position) => {
+			const plan: Series = {
+				start: "2025-12-01",
+				rule: { freq: "daily", byDayType: "businessDay", until: "2025-12-30" },
+				changes: [{ from: start, rule: { freq: "weekly", count: 2 } }],
+			};
+			const next = limited.rescheduleFrom(plan, start, {
+				freq: "weekly",
+				byDayType: "businessDay",
+				bySetPos: [position, -1],
+			});
+			expect([...limited.compile(next).originals(start)]).toEqual([
+				"2026-01-02",
+				"2026-01-09",
+			]);
+		},
+	);
+
 	it("checks holidays for a new business-day rule only after the prior installment", () => {
 		const prior = "2025-12-31";
 		const plan: Series = { start: prior, rule: { freq: "daily", count: 2 } };
