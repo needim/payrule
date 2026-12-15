@@ -1,12 +1,19 @@
 import { termsAt } from "./timeline";
 import { addDays } from "../../shared/dates";
 import {
+	addMonthsToYearMonth,
+	daysInMonth,
+	fromEpochDay,
+	toEpochDay,
+} from "../../src/calendar";
+import {
 	type Change,
 	type Engine,
 	type OccurrenceEdit,
 	type PaymentPolicy,
 	type Rule,
 	type Series,
+	isoDateAdapter,
 } from "../../src";
 
 export type EntryType = "income" | "expense";
@@ -629,6 +636,26 @@ export function sameRule(left: Rule | null, right: Rule | null) {
 	return values(left) === values(right);
 }
 
+// Restarting on a spill can clip its source month. Keep the existing
+// interval and default day, but anchor the phase before the spill.
+function spillAnchor(original: string, anchor: string, source: Rule) {
+	const { year, month, day } = isoDateAdapter.toParts(original);
+	const step = source.interval ?? 1;
+	if (source.freq === "daily")
+		return isoDateAdapter.fromParts(
+			fromEpochDay(toEpochDay(year, month, day) - step),
+		);
+	const anchorDay = isoDateAdapter.toParts(anchor).day;
+	// The source month belongs to the interval. Every possible combination
+	// of month and leap year repeats within 400 years of monthly steps.
+	for (let i = 0; i < 400 * 12; i++) {
+		const prior = addMonthsToYearMonth(year, month, -1 - i * step);
+		if (anchorDay <= daysInMonth(prior.year, prior.month))
+			return isoDateAdapter.fromParts({ ...prior, day: anchorDay });
+	}
+	throw new Error("The schedule no longer includes this payment.");
+}
+
 // Start the new count on the selected day with the existing anchor and shift.
 function changeEnd(
 	engine: Engine<string>,
@@ -639,13 +666,26 @@ function changeEnd(
 	rule: Rule,
 	payment?: PaymentPolicy | null,
 ): PlaygroundState {
-	const next = addChange(engine, state, {
-		from: original,
-		start: anchor,
-		// A later start-only change can still supply a different default day.
-		rule: withEnd(source, rule),
-		payment,
-	});
+	const restart = (start: string) =>
+		addChange(engine, state, {
+			from: original,
+			start,
+			// A later start-only change can still supply a different default day.
+			rule: withEnd(source, rule),
+			payment,
+		});
+	let next = restart(anchor);
+	if (
+		(source.freq === "monthly" || source.freq === "daily") &&
+		source.skip === "forward" &&
+		original.endsWith("-01") &&
+		!engine.compile(next.series).isOriginal(original)
+	) {
+		anchor = spillAnchor(original, anchor, source);
+		next = restart(anchor);
+		if (!engine.compile(next.series).isOriginal(original))
+			throw new Error("The schedule no longer includes this payment.");
+	}
 	const changes = next.series.changes ?? [];
 	const later = changes.filter((c) => c.from > original);
 	if (!rule.count || !later.some((c) => c.rule !== undefined)) return next;

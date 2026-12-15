@@ -355,6 +355,115 @@ describe("editing only the end of a phase", () => {
 		).toEqual(["2026-04-15", "2026-05-15", "2026-06-15", "2026-07-15"]);
 	});
 
+	it.each([false, true])(
+		"keeps the paid February spill under a later anchor (following phase %s)",
+		async (later) => {
+			const date = "2026-03-01";
+			const entry: PlaygroundState = {
+				data: initialState.data,
+				series: {
+					start: "2026-01-15",
+					rule: { freq: "monthly", skip: "forward" },
+					changes: [
+						{ from: "2026-01-20", start: "2026-03-31" },
+						...(later
+							? [
+									{
+										from: "2026-03-15",
+										rule: { freq: "daily" as const, count: 2 },
+									},
+								]
+							: []),
+					],
+					exceptions: [{ date, patch: { paid: true } }],
+				},
+			};
+			const edit = scheduleStep(entry, { end: "count", count: 2 }, date);
+			const saved = await reopen([
+				{ op: { type: "create", entry }, text: "Created" },
+				edit,
+			]);
+			const plan = engine.compile(saved.series);
+			expect([...plan.originals()]).toEqual([
+				"2026-01-15",
+				"2026-01-31",
+				date,
+				"2026-03-31",
+				...(later ? ["2026-04-01", "2026-04-02"] : []),
+			]);
+			expect(plan.occurrence(date)?.patch?.paid).toBe(true);
+			expect(plan.orphans()).toEqual([]);
+		},
+	);
+
+	it("keeps the spill's two-month interval when editing the last date", async () => {
+		const date = "2026-03-01";
+		const entry: PlaygroundState = {
+			data: initialState.data,
+			series: {
+				start: "2026-02-01",
+				rule: {
+					freq: "monthly",
+					interval: 2,
+					byMonthDay: [31],
+					skip: "forward",
+				},
+				changes: [{ from: "2026-02-15", start: "2026-04-01" }],
+			},
+		};
+		const saved = await reopen([
+			{ op: { type: "create", entry }, text: "Created" },
+			scheduleStep(entry, { end: "until", until: "2026-05-31" }, date),
+		]);
+		expect([...engine.compile(saved.series).originals()]).toEqual([
+			date,
+			"2026-05-01",
+		]);
+	});
+
+	it("keeps a daily month-day filter's spill when restarting its count", async () => {
+		const date = "2026-03-01";
+		const entry: PlaygroundState = {
+			data: initialState.data,
+			series: {
+				start: "2026-02-01",
+				rule: { freq: "daily", interval: 2, byMonthDay: [31], skip: "forward" },
+				changes: [{ from: "2026-02-15", start: "2026-03-03" }],
+				exceptions: [{ date, patch: { paid: true } }],
+			},
+		};
+		const saved = await reopen([
+			{ op: { type: "create", entry }, text: "Created" },
+			scheduleStep(entry, { end: "count", count: 2 }, date),
+		]);
+		const plan = engine.compile(saved.series);
+		expect([...plan.originals()]).toEqual([date, "2026-03-31"]);
+		expect(plan.occurrence(date)?.patch?.paid).toBe(true);
+	});
+
+	it("rejects an end before an actual March 1 under a March 31 anchor", () => {
+		const date = "2026-03-01";
+		const entry: PlaygroundState = {
+			data: initialState.data,
+			series: {
+				start: "2026-02-01",
+				rule: {
+					freq: "monthly",
+					interval: 12,
+					byMonthDay: [1],
+					skip: "forward",
+				},
+				changes: [{ from: "2026-02-15", start: "2026-03-31" }],
+			},
+		};
+		const edit = scheduleStep(
+			entry,
+			{ end: "until", until: "2026-02-28" },
+			date,
+		);
+		expect(() => apply(entry, edit.op)).toThrow(/last date on or after/);
+	});
+
 	it.each([
 		{
 			days: [31],

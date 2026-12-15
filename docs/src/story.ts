@@ -221,12 +221,13 @@ export function scheduleEdit(
 	next.start = start;
 	const fields = editedFields(prior, next);
 	// "Position → first day" and "Day of month → 1" both reopen as 1.
-	// Choosing that day alone can still replace a list of paydays.
+	// If the visible edits alone would retain other paydays or a yearly
+	// position, replay the explicit day selection too.
 	if (
-		(initial.rule?.byMonthDay?.length ?? 0) > 1 &&
 		rule?.byMonthDay?.length === 1 &&
-		next.dayMode === "monthDay" &&
-		!fields.includes("monthDay")
+		visibleFields(next).includes("monthDay") &&
+		!fields.includes("monthDay") &&
+		!sameRule(rule, fromForm({ ...next, source: prior.source }).rule)
 	)
 		fields.push("dayMode", "monthDay");
 	if (

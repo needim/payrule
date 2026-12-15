@@ -153,6 +153,37 @@ describe("replaying the settings a person edited", () => {
 		]);
 	});
 
+	it.each([undefined, "2026-03-01"])(
+		"keeps the first day of each selected month after removing a yearly position from %s",
+		async (date) => {
+			const entry = seed({
+				freq: "yearly",
+				byMonth: [3, 8, 12],
+				byMonthDay: [1],
+				bySetPos: [1],
+				count: 4,
+			});
+			const change = edit(
+				entry,
+				{ dayMode: "position", target: "day", position: 1 },
+				date,
+			);
+			const expected = ["2026-03-01", "2026-08-01", "2026-12-01", "2027-03-01"];
+			expect(
+				previewSchedule(entry, change, engine).dates.map((d) => d.date),
+			).toEqual(expected.slice(0, 3));
+			const result = await reopen([
+				step({ type: "create", entry }),
+				step(change),
+				step({ type: "paid", date: "2026-08-01", paid: true }),
+			]);
+			expect(result.filter((s) => s.skipped)).toEqual([]);
+			const plan = engine.compile(result[2].state.series);
+			expect([...plan.originals()]).toEqual(expected);
+			expect(plan.occurrence("2026-08-01")?.patch?.paid).toBe(true);
+		},
+	);
+
 	it("keeps both paydays when editing only the months of a yearly rule", async () => {
 		const entry = seed({
 			freq: "yearly",
