@@ -250,6 +250,40 @@ it("reads all edits on a payment without rewriting the ledger, then resets only 
 	}
 });
 
+it("undoes payment edits without losing imported patch data on reload", () => {
+	const engine = makeEngine(false);
+	const date = bill.series.start;
+	const metadata = { externalId: "invoice-42", tags: ["rent"] };
+	const series = {
+		...bill.series,
+		exceptions: [
+			{ date, patch: metadata },
+			{ date, moveTo: "2026-03-03", patch: { paid: true, amount: 800 } },
+		],
+	};
+	const [entry] = initialState(
+		JSON.stringify({ entries: [{ ...bill, series }], holidays: false }),
+		today,
+		"en",
+	).entries;
+	if (entry?.id !== bill.id) throw new Error("Expected stored entry");
+	const reset = resetOccurrence(engine, entry, date);
+	const [saved] = initialState(
+		JSON.stringify({ entries: [reset], holidays: false }),
+		today,
+		"en",
+	).entries;
+	if (saved?.id !== bill.id) throw new Error("Expected stored entry");
+	expect(saved.series.exceptions).toEqual([{ date, patch: metadata }]);
+	expect(rowOf(engine, saved, date, today)).toMatchObject({
+		amount: 1000,
+		ownAmount: false,
+		status: "overdue",
+		occurrence: { dueDate: "2026-02-27" },
+	});
+	expect(canResetOccurrence(engine, saved, date)).toBe(false);
+});
+
 it("carries a receipt across a cadence change when stored keys spell the same day differently", () => {
 	const engine = makeEngine(false);
 	const start = "2026-01-01";

@@ -186,21 +186,26 @@ function reinstate(
 		series = { ...series, exceptions };
 	}
 	const amount = reset ? protectedPrice(engine, entry, date) : undefined;
+	// Imported identifiers and other patch data aren't payment edits.
+	const unset: (keyof Patch)[] = ["deferredTo"];
+	if (reset) {
+		unset.push("paid", "paidAmount", "carriedWithOverride");
+		if (amount === undefined)
+			unset.push(
+				"amount",
+				"deferredAmount",
+				"carriedAmount",
+				"carriedWhilePaid",
+			);
+	}
 	return withSeries(
 		entry,
-		engine.editOccurrence(
-			series,
-			date,
-			reset
-				? {
-						cancelled: null,
-						moveTo: null,
-						dueDate: null,
-						patch: amount === undefined ? null : { amount },
-						unset: ["paid", "paidAmount", "deferredTo", "carriedWithOverride"],
-					}
-				: { cancelled: null, unset: ["deferredTo"] },
-		),
+		engine.editOccurrence(series, date, {
+			cancelled: null,
+			unset,
+			...(reset && { moveTo: null, dueDate: null }),
+			...(amount !== undefined && { patch: { amount } }),
+		}),
 	);
 }
 
