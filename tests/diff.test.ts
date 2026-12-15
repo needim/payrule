@@ -536,6 +536,108 @@ describe("diff", () => {
 		expect(result.added.map((o) => o.date)).toEqual(["2026-06-15"]);
 	});
 
+	it.each([
+		{ freq: "yearly", count: 1 },
+		{ freq: "yearly", until: "2027-06-17" },
+		{ freq: "yearly" },
+	] satisfies Rule[])(
+		"counts a later restart across a pause as a long gap with %j",
+		(rule) => {
+			const restart = "2027-06-17";
+			const plan = (start: string): Series => ({
+				start,
+				rule: { freq: "monthly", count: 1 },
+				changes: [
+					{ from: "2026-09-01", rule: null },
+					{ from: restart, rule },
+				],
+			});
+			const old = plan("2026-01-15");
+			const now = plan("2026-06-15");
+			// The next payment is 367 days after the new date, beyond the shift limit.
+			for (const [from, to] of [
+				[old.start, old.start],
+				[now.start, now.start],
+				[old.start, restart],
+			] as const) {
+				const result = engine.diff(old, now, from, to);
+				expect(moves(result.changed)).toEqual(["2026-01-15>2026-06-15"]);
+				expect([result.added, result.removed]).toEqual([[], []]);
+			}
+		},
+	);
+
+	it("does not infer a long gap from a restart that ends before giving a date", () => {
+		const plan = (start: string): Series => ({
+			start,
+			changes: [
+				{
+					from: "2028-01-01",
+					rule: { freq: "monthly", byMonthDay: [15], until: "2028-01-10" },
+				},
+			],
+		});
+		const result = year(plan("2026-01-15"), plan("2026-06-15"));
+		expect(result.changed).toEqual([]);
+		expect(result.removed.map((o) => o.date)).toEqual(["2026-01-15"]);
+		expect(result.added.map((o) => o.date)).toEqual(["2026-06-15"]);
+	});
+
+	it.each([
+		["2029-12-31", false],
+		["2030-06-01", true],
+		[null, true],
+	] as const)(
+		"checks the anchor of a sparse restart ending at %s",
+		(until, paired) => {
+			const plan = (start: string): Series => ({
+				start,
+				changes: [
+					{
+						from: "2028-02-01",
+						start: "2026-06-01",
+						rule: { freq: "yearly", interval: 4, until },
+					},
+				],
+			});
+			const old = plan("2026-01-15");
+			const now = plan("2026-06-15");
+			for (const end of ["2026-01-15", "2031-01-01"]) {
+				const result = engine.diff(old, now, old.start, end);
+				expect(moves(result.changed)).toEqual(
+					paired ? ["2026-01-15>2026-06-15"] : [],
+				);
+			}
+		},
+	);
+
+	it("does not fetch distant holiday years just to infer a gap", () => {
+		const local = createEngine({
+			calendars: {
+				default: {
+					holidays: (year) => {
+						throw new Error("Unexpected holiday lookup in " + year);
+					},
+				},
+			},
+		});
+		const plan = (start: string): Series => ({
+			start,
+			changes: [
+				{
+					from: "2050-01-05",
+					rule: { freq: "daily", byDayType: "businessDay" },
+				},
+			],
+		});
+		const old = plan("2026-01-15");
+		const now = plan("2026-06-15");
+		const result = local.diff(old, now, old.start, now.start);
+		expect(result.changed).toEqual([]);
+		expect(result.removed.map((o) => o.date)).toEqual([old.start]);
+		expect(result.added.map((o) => o.date)).toEqual([now.start]);
+	});
+
 	it("a one-off whose day moves far is removed and added", () => {
 		const once: Series<string, Bill> = { start: "2026-03-01" };
 		const near = engine.diff(

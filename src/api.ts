@@ -297,7 +297,9 @@ export interface Engine<D> {
 	 *   reads as moved payments. The first occurrence unique to each version gives the shift.
 	 *   Shifts up to 15 days always qualify. Larger shifts must be at most 366 days and
 	 *   shorter than the gap to the next original in either schedule. A rule still in effect
-	 *   after 366 days without a second original counts as a longer gap. Once shifted, two
+	 *   after 366 days without a second original counts as a longer gap. A later restart
+	 *   can also supply the next original. The preview skips speculative lookups in a
+	 *   holiday provider for an uncounted restart beyond that window. Once shifted, two
 	 *   occurrences pair when each is the other's nearest within 15 days. A pair is listed
 	 *   when either of its dates is in the range.
 	 * - `removed` and `added`: occurrences with no match. A narrower range gives the same

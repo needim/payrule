@@ -181,9 +181,8 @@ export function compareSeries<D>(
 			}
 			return null;
 		};
-		// Pairing needs only a comparison, never an open-ended search for the
-		// next payment. A rule still running after a year without another date
-		// has room for any allowed shift. A single payment or ended rule does not.
+		// A rule still running after a year or a later restart with a payment
+		// leaves room for any allowed shift. Keep both searches bounded.
 		const longerPeriod = (side: typeof old, o: Found<P>, distance: number) => {
 			const end = o.original + MAX_SHIFT;
 			const next = side[DAYS].originals(o.original + 1, end).next();

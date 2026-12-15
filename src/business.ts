@@ -85,6 +85,8 @@ export interface BusinessCalendar {
 	readonly observes: boolean;
 	/** Whether the calendar can use holidays outside the Gregorian 400-year cycle. */
 	readonly irregular: boolean;
+	/** Whether reading a new holiday year calls application code. */
+	readonly hasHolidayProvider: boolean;
 	/** Can dates earlier than coverage push a substitute onto this day? */
 	substituteUncertain(day: EpochDay): boolean;
 }
@@ -254,6 +256,7 @@ export function createBusinessCalendar(
 			(hasNext ? 4 * MAX_SUBSTITUTE : MAX_SUBSTITUTE),
 		irregular:
 			byYear !== null || rules.some((r) => "easter" in r && r.easter != null),
+		hasHolidayProvider: byYear !== null,
 		substituteUncertain,
 		observes: rules.some((rule) => (rule.observed ?? "none") !== "none"),
 	};

@@ -113,6 +113,8 @@ The 15ths from June on become 5ths: seven occurrences changed, none added or rem
 
 For dates that lose their original key, PayRule infers the shift from the first unmatched payment on each side. A shift of up to 15 days can pair even two one-off payments. For a larger shift, up to 366 days, the gap to the next original payment on at least one side has to be longer than the shift. If the rule is still running after 366 days without another payment, PayRule treats that gap as long enough. This keeps the preview from searching indefinitely for a future payment.
 
+The next payment can come after a pause. For example, moving a payment from January to June 2026 still counts as one change when the schedule resumes in 2028. For a restart beyond the 366-day window, PayRule can use dates it already counted or look ahead for one Gregorian cycle of the rule. It skips this extra search if it would need a holiday provider.
+
 ## Exceptions: only this one
 
 An exception names the **original date**: the date the rule gave the occurrence, before any shift or move. That key never changes, so the exception stays on its occurrence after it's moved, and a range query finds an occurrence moved into it from outside.

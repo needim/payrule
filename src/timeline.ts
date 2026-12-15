@@ -451,15 +451,20 @@ export function compileTimeline<D, P>(
 					};
 		},
 		continues(segment, past) {
-			// A data-only change can split a long interval. Count may also
-			// leave later segments empty once the last payment is reached.
-			return (
-				segment.rule !== null &&
-				segments.some(
-					(s) =>
-						s.ruleFrom === segment.ruleFrom && s.to > past && s.to >= s.from,
-				)
-			);
+			return segments.some((s) => {
+				if (!s.rule || s.to <= past || s.to < s.from) return false;
+				// A data-only change can split a long interval. In a counted
+				// segment, the count pass already set its end to a real payment.
+				if (s.ruleFrom === segment.ruleFrom || s.consumed !== undefined)
+					return true;
+				// A restart can have a sparse interval or end before its first
+				// payment. Probe at most one cycle without loading distant
+				// holiday years from the application just to infer a shift.
+				if (s.businessDays && calendar.hasHolidayProvider) return false;
+				const first = Math.max(s.from, past + 1);
+				const end = first + QUIET_DAYS * s.rule.step;
+				return !segmentOriginals(s, first, end).next().done;
+			});
 		},
 	};
 }
