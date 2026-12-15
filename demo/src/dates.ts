@@ -1,3 +1,4 @@
+import { isoDateAdapter } from "payrule";
 import { addDays, toISO, utc } from "../../shared/dates.ts";
 export {
 	addDays,
@@ -6,18 +7,31 @@ export {
 	yearAheadEnd,
 } from "../../shared/dates.ts";
 
-const pad = (n: number) => String(n).padStart(2, "0");
-
 /** Today where the person is, read once when the app starts. */
 export const localToday = (now: Date): string =>
-	`${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+	isoDateAdapter.fromParts({
+		year: now.getFullYear(),
+		month: now.getMonth() + 1,
+		day: now.getDate(),
+	});
 
-export const monthOf = (date: string): string => date.slice(0, 7);
+// Four-digit years sort as text. PayRule also returns signed six-digit years.
+export function compareDates(a: string, b: string): number {
+	if (a === b) return 0;
+	if (a.length === 10 && b.length === 10) return a < b ? -1 : 1;
+	const left = isoDateAdapter.toParts(a);
+	const right = isoDateAdapter.toParts(b);
+	return (
+		left.year - right.year || left.month - right.month || left.day - right.day
+	);
+}
+
+export const monthOf = (date: string): string => date.slice(0, -3);
 
 export function addMonths(month: string, months: number): string {
 	const d = utc(`${month}-01`);
 	d.setUTCMonth(d.getUTCMonth() + months);
-	return toISO(d).slice(0, 7);
+	return monthOf(toISO(d));
 }
 
 export const monthStart = (month: string): string => `${month}-01`;
@@ -27,7 +41,7 @@ export const monthEnd = (month: string): string =>
 
 /** Keep the selected day in the visible month, clamping the 31st in shorter months. */
 export function inMonth(date: string, month: string): string {
-	const candidate = month + date.slice(7);
+	const candidate = month + date.slice(-3);
 	const last = monthEnd(month);
 	return candidate > last ? last : candidate;
 }

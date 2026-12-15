@@ -451,7 +451,7 @@ function OccurrenceView({
 	const unit = state.reminder?.unit ?? "businessDays";
 	const left =
 		row.status === "upcoming"
-			? daysUntil(engine, today, occurrence.dueDate, unit)
+			? daysUntil(engine, today, occurrence.dueDate, unit, entry)
 			: null;
 	// Put off to the end: restoring it alone would leave the plan a payment longer.
 	const replacement = deferredTo(engine, entry, date);

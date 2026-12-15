@@ -7,11 +7,15 @@ import {
 } from "../src/entry-form.ts";
 import {
 	around,
+	calendarFile,
 	forecast,
 	installment,
 	monthRows,
+	nextDue,
 	overdueBefore,
 	provisional,
+	remindersDue,
+	rowsBetween,
 	totals,
 } from "../src/ledger.ts";
 import { amountOn, createEntry, type Draft, makeEngine } from "../src/model.ts";
@@ -25,6 +29,7 @@ import type { Series } from "payrule";
 import { inMonth } from "../src/dates.ts";
 import { holidayOn } from "../src/holidays.ts";
 import { seedEntries } from "../src/seed.ts";
+import { initialState, reduce } from "../src/store.ts";
 import { dataset } from "../src/worst.ts";
 
 const engine = makeEngine(true);
@@ -46,6 +51,15 @@ const dates = (entry: ReturnType<typeof createEntry>, month: string) =>
 		row.amount,
 		row.status,
 	]);
+
+const once = (id: string, start: string, amount: number, kind: Draft["kind"]) =>
+	createEntry(id, {
+		...rent,
+		start,
+		amount,
+		kind,
+		plan: { repeat: "once", roll: "none", count: null },
+	});
 
 describe("reading", () => {
 	test("a due date rolls off a weekend and a holiday", () => {
@@ -159,6 +173,104 @@ describe("reading", () => {
 			["2027-01", 1000, 2000],
 			["2027-02", 1000, 3000],
 		]);
+	});
+
+	test("an extended year in storage cannot hide overdue bills or reorder the ledger", () => {
+		const old = once("bill", "2026-01-05", 1000, "expense");
+		const future = once("future", "+010000-01-01", 500, "income");
+		const { entries } = initialState(
+			JSON.stringify({ entries: [future, old] }),
+			today,
+			"en",
+		);
+		expect(
+			overdueBefore(engine, entries, "2026-12-01", today).map((r) => r.id),
+		).toEqual(["bill:2026-01-05"]);
+		expect(
+			rowsBetween(engine, entries, "2026-01-01", "+010000-01-01", today).map(
+				(r) => [r.id, r.status],
+			),
+		).toEqual([
+			["bill:2026-01-05", "overdue"],
+			["future:+010000-01-01", "upcoming"],
+		]);
+	});
+
+	test("month totals and reminders follow a payment across the four-digit year boundary", () => {
+		const day = "9999-12-31";
+		const next = "+010000-01-01";
+		const entries = [once("bill", next, 800, "expense")];
+		expect(nextDue(engine, entries, day)?.status).toBe("upcoming");
+		expect(
+			remindersDue(engine, entries, day, { before: 1, unit: "days" }).map(
+				(r) => r.occurrence.dueDate,
+			),
+		).toEqual([next]);
+		expect(
+			monthRows(engine, entries, "+010000-01", day).map((r) => r.amount),
+		).toEqual([800]);
+		expect(
+			forecast(engine, entries, "9999-12", 3, day).map((m) => [
+				m.month,
+				m.net,
+				m.running,
+			]),
+		).toEqual([
+			["9999-12", 0, 0],
+			["+010000-01", -800, -800],
+			["+010000-02", 0, -800],
+		]);
+		expect(inMonth("+010000-01-31", "+010000-02")).toBe("+010000-02-29");
+	});
+
+	test("paid totals and net keep small amounts after a large receipt, undo and reload", () => {
+		const max = Number.MAX_SAFE_INTEGER;
+		const entries = [
+			once("large", today, max, "income"),
+			once("two", today, 2, "income"),
+			once("one", today, 1, "income"),
+			once("bill", today, max, "expense"),
+		].map((entry) => markPaid(engine, entry, today, true));
+		const loaded = initialState(JSON.stringify({ entries }), today, "en");
+		const undone = reduce(reduce(loaded, { type: "remove", id: "two" }), {
+			type: "undo",
+		});
+		const result = totals(monthRows(engine, undone.entries, "2026-12", today));
+		expect(result).toEqual({
+			income: max + 3,
+			received: max + 3,
+			expense: max,
+			spent: max,
+			net: 3,
+		});
+	});
+
+	test("a running forecast retains the small balance when large payments offset", () => {
+		const max = Number.MAX_SAFE_INTEGER;
+		const entries = [
+			once("large", today, max, "income"),
+			once("two", "2027-01-01", 2, "income"),
+			once("bill", "2027-02-01", max, "expense"),
+		];
+		expect(forecast(engine, entries, "2026-12", 3, today).at(-1)?.running).toBe(
+			2,
+		);
+	});
+
+	test("stored IDs that iCalendar would normalize keep distinct, stable events", () => {
+		const ids = ["rent", "a\rb", "a\nb", "a~d~b", "a\u0000b", "a\uFFFDb"];
+		const stored = ids.map((id, i) => once(id, today, i + 1, "expense"));
+		const { entries } = initialState(
+			JSON.stringify({ entries: stored }),
+			today,
+			"en",
+		);
+		const uids = (order: typeof entries) =>
+			calendarFile(engine, order, today, String).match(/^UID:.+$/gm);
+		const keys = uids(entries);
+		expect(new Set(keys).size).toBe(ids.length);
+		expect(keys).toContain("UID:rent-20261211@payrule.ned.im");
+		expect(uids([...entries].reverse())).toEqual(keys?.reverse());
 	});
 });
 

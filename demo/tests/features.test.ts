@@ -266,17 +266,49 @@ describe("reminders", () => {
 		).toEqual(["internet 2026-12-15", "rent 2026-12-20"]);
 	});
 
+	test("a stored payment counts business days on the calendar that sends its reminder", () => {
+		const from = "2026-04-30";
+		const dueDate = "2026-05-04";
+		const bill = createEntry("bill", draft({ start: dueDate }));
+		const { calendar: _, ...series } = bill.series;
+		const legacy = { ...bill, id: "legacy", series };
+		const { entries } = initialState(
+			JSON.stringify({ entries: [bill, legacy] }),
+			from,
+			"en",
+		);
+		// May 1 is a holiday in Turkey, but a working Friday on the default calendar.
+		expect(
+			entries.map(
+				(entry) =>
+					daysUntil(engine, from, dueDate, "businessDays", entry).count,
+			),
+		).toEqual([1, 2]);
+		expect(
+			due(
+				remindersDue(engine, entries, from, {
+					before: 1,
+					unit: "businessDays",
+				}),
+			),
+		).toEqual(["bill 2026-05-04"]);
+	});
+
 	test("days until a due date, as the reminders count them", () => {
-		expect(daysUntil(engine, today, "2026-12-15", "businessDays")).toEqual({
+		expect(
+			daysUntil(engine, today, "2026-12-15", "businessDays", internet),
+		).toEqual({
 			count: 2,
 			unit: "businessDays",
 		});
-		expect(daysUntil(engine, today, "2026-12-15", "days")).toEqual({
+		expect(daysUntil(engine, today, "2026-12-15", "days", internet)).toEqual({
 			count: 4,
 			unit: "days",
 		});
 		// Due on Saturday: not a business day itself, so tomorrow isn't "0 business days".
-		expect(daysUntil(engine, today, "2026-12-12", "businessDays")).toEqual({
+		expect(
+			daysUntil(engine, today, "2026-12-12", "businessDays", internet),
+		).toEqual({
 			count: 1,
 			unit: "days",
 		});

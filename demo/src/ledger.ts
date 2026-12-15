@@ -2,6 +2,7 @@ import { type Engine, formatICS } from "payrule";
 import {
 	addDays,
 	addMonths,
+	compareDates,
 	dayDiff,
 	monthEnd,
 	monthOf,
@@ -38,13 +39,14 @@ function toRow(
 ): Row {
 	const paid = occurrence.patch?.paid === true;
 	const patch = exceptionOf(entry, occurrence.originalDate)?.patch;
+	const due = compareDates(occurrence.dueDate, today);
 	const status: Status = occurrence.cancelled
 		? "cancelled"
 		: paid
 			? "paid"
-			: occurrence.dueDate < today
+			: due < 0
 				? "overdue"
-				: occurrence.dueDate === today
+				: due === 0
 					? "today"
 					: "upcoming";
 	return {
@@ -63,12 +65,17 @@ function toRow(
 	};
 }
 
-function queryEntries(engine: Engine<string>, entries: readonly Entry[]) {
-	const byId = new Map(entries.map((entry) => [entry.id, entry]));
-	const plans = entries.map((entry) => ({
-		key: entry.id,
-		series: compiledOf(engine, entry.series),
-	}));
+function queryEntries(
+	engine: Engine<string>,
+	entries: readonly Entry[],
+	keyOf = (entry: Entry) => entry.id,
+) {
+	const byId = new Map<string, Entry>();
+	const plans = entries.map((entry) => {
+		const key = keyOf(entry);
+		byId.set(key, entry);
+		return { key, series: compiledOf(engine, entry.series) };
+	});
 	function entryOf({ key }: { key: string }) {
 		const entry = byId.get(key);
 		if (!entry) throw new Error("Unknown entry " + key);
@@ -79,7 +86,7 @@ function queryEntries(engine: Engine<string>, entries: readonly Entry[]) {
 
 const byName = (a: Entry, b: Entry) => a.name.localeCompare(b.name);
 const dueOrder = (a: Row, b: Row) =>
-	a.occurrence.dueDate.localeCompare(b.occurrence.dueDate) ||
+	compareDates(a.occurrence.dueDate, b.occurrence.dueDate) ||
 	byName(a.entry, b.entry);
 
 export function rowsBetween(
@@ -171,9 +178,9 @@ export function overdueBefore(
 	// Include moved and rolled payments due before the series start.
 	const first = entries.reduce<string | null>((min, entry) => {
 		const from = compiledOf(engine, entry.series).bounds().from;
-		return min === null || from < min ? from : min;
+		return min === null || compareDates(from, min) < 0 ? from : min;
 	}, null);
-	if (first === null || first >= before) return [];
+	if (first === null || compareDates(first, before) >= 0) return [];
 	return rowsBetween(engine, entries, first, addDays(before, -1), today).filter(
 		(row) => row.status === "overdue",
 	);
@@ -203,7 +210,7 @@ export function remindersDue(
 	const { plans, entryOf } = queryEntries(engine, entries);
 	return engine
 		.remindersBetween(plans, from, today, options)
-		.filter((row) => row.dueDate >= today && !row.patch?.paid)
+		.filter((row) => compareDates(row.dueDate, today) >= 0 && !row.patch?.paid)
 		.map((row) => toRow(engine, entryOf(row), row, today))
 		.sort(dueOrder);
 }
@@ -213,10 +220,11 @@ export function daysUntil(
 	today: string,
 	dueDate: string,
 	unit: ReminderSetting["unit"],
+	entry: Entry,
 ): { count: number; unit: ReminderSetting["unit"] } {
 	// A due date on a weekend or holiday (a payment that doesn't roll) isn't a business day
 	// itself: counted in business days, tomorrow's would read 0. Count it in days.
-	const calendar = calendarOf(engine);
+	const calendar = engine.calendar(entry.series.calendar ?? undefined);
 	return unit === "businessDays" && calendar.isBusinessDay(dueDate)
 		? { count: calendar.businessDaysBetween(today, dueDate), unit }
 		: { count: dayDiff(today, dueDate), unit: "days" };
@@ -247,21 +255,36 @@ interface Totals {
 	net: number;
 }
 
-export function totals(rows: readonly Row[]): Totals {
-	const sum = { income: 0, received: 0, expense: 0, spent: 0, net: 0 };
+// Stored amounts are safe integers individually. Keep intermediate sums exact
+// until income and expenses offset one another, even across forecast months.
+function sumRows(rows: readonly Row[]) {
+	const sum = { income: 0n, received: 0n, expense: 0n, spent: 0n, net: 0n };
 	for (const row of rows) {
 		if (row.status === "cancelled") continue;
+		const amount = BigInt(row.amount);
 		if (row.entry.kind === "income") {
-			sum.income += row.amount;
-			if (row.status === "paid") sum.received += row.amount;
+			sum.income += amount;
+			if (row.status === "paid") sum.received += amount;
 		} else {
-			sum.expense += row.amount;
-			if (row.status === "paid") sum.spent += row.amount;
+			sum.expense += amount;
+			if (row.status === "paid") sum.spent += amount;
 		}
 	}
 	sum.net = sum.income - sum.expense;
 	return sum;
 }
+
+function asTotals(sum: ReturnType<typeof sumRows>): Totals {
+	return {
+		income: Number(sum.income),
+		received: Number(sum.received),
+		expense: Number(sum.expense),
+		spent: Number(sum.spent),
+		net: Number(sum.net),
+	};
+}
+
+export const totals = (rows: readonly Row[]): Totals => asTotals(sumRows(rows));
 
 export interface ForecastMonth extends Totals {
 	month: string;
@@ -291,14 +314,22 @@ export function forecast(
 		if (rows) rows.push(row);
 		else byMonth.set(month, [row]);
 	}
-	let running = 0;
+	let running = 0n;
 	return Array.from({ length: months }, (_, i) => {
 		const month = addMonths(from, i);
-		const sum = totals(byMonth.get(month) ?? []);
+		const sum = sumRows(byMonth.get(month) ?? []);
 		running += sum.net;
-		return { month, ...sum, running };
+		return { month, ...asTotals(sum), running: Number(running) };
 	});
 }
+
+// Stored IDs need only be unique strings. Escape the characters iCalendar
+// rewrites, plus the escape marker itself, so the UID stays unique on export.
+const calendarKey = ({ id }: Entry) =>
+	id.replace(
+		/~|[^\t\n\x20-\x7E\u0080-\uD7FF\uE000-\u{10FFFF}]/gu,
+		(char) => `~${char.charCodeAt(0).toString(16)}~`,
+	);
 
 export function calendarFile(
 	engine: Engine<string>,
@@ -306,7 +337,7 @@ export function calendarFile(
 	today: string,
 	money: (amount: number) => string,
 ): string {
-	const { plans, entryOf } = queryEntries(engine, entries);
+	const { plans, entryOf } = queryEntries(engine, entries, calendarKey);
 	const occurrences = engine.between(plans, today, yearAheadEnd(today), {
 		by: "dueDate",
 	});
