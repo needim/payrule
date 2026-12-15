@@ -206,11 +206,7 @@ const currency = new Intl.NumberFormat("tr-TR", {
 
 export const formatMoney = (amount: number) => currency.format(amount);
 
-/**
- * The next `count` payments still to pay across keyed series, by due date. Payments marked paid
- * ahead take places in `engine.upcoming`'s answer, so it asks for more until enough are unpaid
- * or the series run out.
- */
+/** The next `count` unpaid payments across keyed series, by due date. */
 export function nextUnpaid<K>(
 	engine: Engine<string>,
 	items: readonly KeyedSeries<K, string, Patch>[],
@@ -218,10 +214,34 @@ export function nextUnpaid<K>(
 	isUnpaid: (o: Occurrence<string, Patch> & { key: K }) => boolean,
 	count = 4,
 ): (Occurrence<string, Patch> & { key: K })[] {
-	for (let ask = count * 3; ; ask *= 4) {
-		const ahead = engine.upcoming(items, today, ask, { by: "dueDate" });
-		const found = ahead.filter(isUnpaid).slice(0, count);
-		// Every paid one is a stored edit, so this ends.
+	const options = { by: "dueDate" } as const;
+	// Refill just the slots taken by receipts. Keeping the original series
+	// lets upcoming stop at its end even if fewer than count remain.
+	let ask = count;
+	do {
+		const ahead = engine.upcoming(items, today, ask, options);
+		const found = ahead.filter(isUnpaid);
 		if (found.length === count || ahead.length < ask) return found;
-	}
+		ask += count - found.length;
+	} while (ask <= count * 2);
+
+	// More than a full page was prepaid. Filter inside the search instead
+	// of repeatedly reading a growing prefix or guessing how far to look.
+	const unpaid = items.map<KeyedSeries<K, string, Patch>>(
+		({ key, series }) => ({
+			key,
+			series: {
+				between(from, to, range) {
+					// Keep counted definitions lazy. Compiling one here would need
+					// the holidays of its final installment before reading this window.
+					const rows =
+						"between" in series
+							? series.between(from, to, range)
+							: engine.between([{ key, series }], from, to, range);
+					return rows.filter((o) => isUnpaid({ ...o, key }));
+				},
+			},
+		}),
+	);
+	return engine.upcoming(unpaid, today, count, options);
 }

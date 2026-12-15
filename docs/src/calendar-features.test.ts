@@ -535,6 +535,127 @@ describe("the week start in the schedule form", () => {
 });
 
 describe("the cash flow's next payments", () => {
+	it("stops when a short installment plan runs out after a receipt", () => {
+		let reads = 0;
+		const engine = {
+			...without,
+			between: ((...args) => {
+				reads++;
+				return without.between(...args);
+			}) as typeof without.between,
+		};
+		const start = "2026-12-01";
+		const series = {
+			start,
+			rule: { freq: "daily", count: 4 },
+			exceptions: [{ date: start, patch: { paid: true } }],
+		} as const;
+		const next = nextUnpaid(
+			engine,
+			[{ key: "rent", series }],
+			start,
+			(o) => !o.patch?.paid,
+		);
+		expect(next.map((o) => o.dueDate)).toEqual([
+			"2026-12-02",
+			"2026-12-03",
+			"2026-12-04",
+		]);
+		expect(reads).toBe(0);
+	});
+
+	it("does not compile the rest of a counted schedule to skip a paid installment", () => {
+		const engine = createEngine({
+			calendars: {
+				default: {
+					holidays(year) {
+						if (year > 2027) throw new Error("Missing holiday year " + year);
+						return [];
+					},
+				},
+			},
+		});
+		const start = "2026-12-25";
+		const series = {
+			start,
+			rule: { freq: "daily", byDayType: "businessDay", count: 10 },
+			exceptions: [{ date: start, patch: { paid: true } }],
+		} as const;
+		const next = nextUnpaid(
+			engine,
+			[{ key: "rent", series }],
+			start,
+			(o) => !o.patch?.paid,
+		);
+		expect(next.map((o) => o.dueDate)).toEqual([
+			"2026-12-28",
+			"2026-12-29",
+			"2026-12-30",
+			"2026-12-31",
+		]);
+	});
+
+	it("stops at four unpaid dues, keeping entry order on a tie before the holiday data runs out", () => {
+		const engine = createEngine({
+			calendars: {
+				default: {
+					holidays(year) {
+						// The calendar also checks the adjacent source year for spillover.
+						if (year > 2027) throw new Error("Missing holidays");
+						return [];
+					},
+				},
+			},
+		});
+		const today = "2026-12-28";
+		const next = nextUnpaid(
+			engine,
+			[
+				{
+					key: "income",
+					series: {
+						start: today,
+						rule: { freq: "daily" },
+						payment: { roll: "following" },
+						exceptions: [
+							{ date: today, patch: { paid: true } },
+							{ date: "2026-12-29", cancelled: true },
+						],
+					},
+				},
+				{
+					key: "rent",
+					series: { start: "2026-12-29", rule: { freq: "daily", count: 2 } },
+				},
+			],
+			today,
+			(o) => !o.patch?.paid,
+		);
+		expect(next.map((o) => [o.key, o.dueDate])).toEqual([
+			["rent", "2026-12-29"],
+			["income", "2026-12-30"],
+			["rent", "2026-12-30"],
+			["income", "2026-12-31"],
+		]);
+	});
+
+	it("does not ask for a fifth installment past the last ISO date", () => {
+		const start = "+999999-12-28";
+		const series = without.compile({ start, rule: { freq: "daily" } });
+		const next = nextUnpaid(
+			without,
+			[{ key: "rent", series }],
+			start,
+			() => true,
+		);
+		expect(next.map((o) => o.dueDate)).toEqual([
+			start,
+			"+999999-12-29",
+			"+999999-12-30",
+			"+999999-12-31",
+		]);
+	});
+
 	it("looks past payments marked paid ahead", () => {
 		const plan = entry({ start: "2026-01-15", rule: { freq: "monthly" } });
 		// The next twelve paid in advance: the four unpaid ones come after them.
