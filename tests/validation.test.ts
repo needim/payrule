@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
 	createEngine,
+	mergeChange,
+	mergeException,
 	PayruleError,
 	type Rule,
 	type Series,
@@ -13,6 +15,103 @@ import {
 
 const engine = createEngine();
 const bad = (value: unknown) => value as never;
+
+describe("validating edits before storing them", () => {
+	const start = "2026-01-02";
+	const plan: Series = {
+		start,
+		rule: { freq: "monthly", count: 2 },
+		exceptions: [{ date: start, patch: { amount: 900 } }],
+	};
+
+	it.each([
+		{ value: "paid" },
+		{ value: ["paid", 1] },
+		{ value: Array<string>(1) },
+	])(
+		"rejects malformed field lists before removing or carrying data (%j)",
+		({ value }) => {
+			const patch = { p: 800, a: 500, paid: true };
+			const change = { from: start, patch };
+			const exception = { date: start, patch };
+			const input = { ...plan, changes: [change], exceptions: [exception] };
+			const edit = { unset: bad(value) };
+			for (const save of [
+				() => mergeException(start, exception, edit),
+				() => mergeChange(start, change, edit),
+				() => engine.editOccurrence(input, start, edit),
+				() => engine.editFollowing(input, start, edit),
+				() =>
+					engine.editFollowing(
+						{
+							...input,
+							changes: [{ ...change, rule: { freq: "monthly", count: 2 } }],
+						},
+						start,
+						edit,
+					),
+			])
+				expect(save).toThrow("unset must be an array of field names");
+			expect(() =>
+				engine.deferOccurrence(input, start, { carry: bad(value) }),
+			).toThrow("carry must be an array of field names");
+			expect(patch).toEqual({ p: 800, a: 500, paid: true });
+		},
+	);
+
+	it.each(["moveTo", "dueDate"] as const)(
+		"rejects an impossible %s even for an orphan",
+		(field) => {
+			const edit = { [field]: "2026-02-30" };
+			expect(() => engine.editOccurrence(plan, start, edit)).toThrow(
+				"Invalid " + field,
+			);
+			expect(() =>
+				engine.editOccurrence(plan, "2026-02-10", edit, { allowOrphan: true }),
+			).toThrow("Invalid " + field);
+		},
+	);
+
+	it("checks both the anchor and the end without rewriting valid ISO spellings", () => {
+		expect(() =>
+			engine.editFollowing(plan, start, { start: "2026-02-30" }),
+		).toThrow("Invalid start");
+		expect(() =>
+			engine.editFollowing(plan, start, {
+				rule: { freq: "monthly", until: "2026-02-30" },
+			}),
+		).toThrow("Invalid until");
+		const moveTo = "2026-01-03T23:30:00-05:00";
+		const saved = engine.editOccurrence(plan, start, { moveTo });
+		expect(saved.exceptions?.[0]?.moveTo).toBe(moveTo);
+		expect(engine.compile(saved).occurrence(start)?.date).toBe("2026-01-03");
+	});
+
+	it.each([
+		[{ shift: 0.5 }, "shift must be an integer"],
+		[{ payment: { grace: -1 } }, "grace must be a non-negative integer"],
+		[
+			{ rule: { freq: "monthly", count: 0 } },
+			"count must be a positive integer",
+		],
+		[{ patch: bad(["amount", 500]) }, "patch must be an object"],
+	] as const)("rejects invalid following terms %j", (edit, message) => {
+		expect(() => mergeChange(start, null, edit)).toThrow(message);
+		expect(() => engine.editFollowing(plan, start, edit)).toThrow(message);
+	});
+
+	it.each([
+		[{ cancelled: bad("false") }, "cancelled must be true or false"],
+		[{ patch: bad("paid") }, "patch must be an object"],
+	] as const)("rejects invalid payment fields %j", (edit, message) => {
+		expect(() => mergeException(start, plan.exceptions, edit)).toThrow(message);
+		expect(() => engine.editOccurrence(plan, start, edit)).toThrow(message);
+		expect(engine.compile(plan).occurrence(start)).toMatchObject({
+			patch: { amount: 900 },
+			cancelled: false,
+		});
+	});
+});
 
 describe("business calendars", () => {
 	it("reject weekend days outside 1–7", () => {

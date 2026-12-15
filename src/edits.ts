@@ -1,3 +1,4 @@
+import { validatePolicy } from "./business";
 import { PayruleError } from "./errors";
 import {
 	type Change,
@@ -6,11 +7,13 @@ import {
 	copyFields,
 	copyTerms,
 	isRecord,
+	shiftIssue,
 	EXCEPTION_KEYS,
 	CHANGE_FIELDS,
 	EXCEPTION_FIELDS,
 } from "./records";
-import { mergePatch, patchKeys, storedPatch } from "./patch";
+import { checkPatchKeys, mergePatch, patchKeys, storedPatch } from "./patch";
+import { validateRule } from "./rule";
 
 /**
  * An edit to one occurrence: an `Exception` without its date. A field left out stays as it
@@ -42,7 +45,11 @@ const list = <T>(stored: T | readonly T[] | null | undefined): readonly T[] =>
 	stored == null ? [] : Array.isArray(stored) ? stored : [stored as T];
 
 function snapshotPatch<T extends { patch?: unknown }>(saved: T): T {
-	if (saved.patch != null) saved.patch = storedPatch(saved.patch);
+	if (saved.patch != null) {
+		if (!isRecord(saved.patch))
+			throw new PayruleError("patch must be an object");
+		saved.patch = storedPatch(saved.patch);
+	}
 	return saved;
 }
 
@@ -99,6 +106,7 @@ function tidy<T extends { patch?: unknown }>(
 	record: T,
 	unset: readonly string[] | null | undefined,
 ): T {
+	checkPatchKeys(unset, "unset");
 	if (record.patch == null) return record;
 	const patch = { ...(record.patch as Record<string, unknown>) };
 	for (const key of unset ?? []) delete patch[key];
@@ -133,6 +141,8 @@ export function mergeException<D = string, P = Record<string, unknown>>(
 	if (folded.cancelled === false && !says(tidy(folded, null), EXCEPTION_FIELDS))
 		delete folded.cancelled;
 	const saved = snapshotPatch(copyFields(edit, EXCEPTION_KEYS));
+	if (saved.cancelled != null && typeof saved.cancelled !== "boolean")
+		throw new PayruleError("cancelled must be true or false");
 	const next = tidy(merge(folded, saved), edit.unset);
 	next.date = date;
 	// Restoring a payment clears the flag. A stored false on a retained row
@@ -188,8 +198,20 @@ export function mergeChange<D = string, P = Record<string, unknown>>(
 		before = fold(anchored(before, record), record, VALUES);
 	}
 	const saved = snapshotPatch(copyTerms(change, CHANGE_FIELDS));
+	if (saved.shift != null) {
+		const issue = shiftIssue(saved.shift);
+		if (issue) throw new PayruleError(`shift ${issue}`);
+	}
+	if (saved.payment != null) {
+		const issues = validatePolicy(saved.payment);
+		if (issues.length)
+			throw new PayruleError(`Invalid payment: ${issues.join("; ")}`);
+	}
 	const rule = saved.rule;
-	if (isRecord(rule)) {
+	if (rule != null) {
+		const issues = validateRule(rule);
+		if (issues.length)
+			throw new PayruleError(`Invalid rule: ${issues.join("; ")}`);
 		if (Array.isArray(rule.byMonth)) rule.byMonth = [...rule.byMonth];
 		if (Array.isArray(rule.byMonthDay)) rule.byMonthDay = [...rule.byMonthDay];
 		if (Array.isArray(rule.byWeekday)) rule.byWeekday = [...rule.byWeekday];

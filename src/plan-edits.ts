@@ -8,7 +8,7 @@ import {
 } from "./edits";
 import { PayruleError } from "./errors";
 import { checkChanges, requireCount } from "./invariants";
-import { patchKeys, sameValue } from "./patch";
+import { checkPatchKeys, patchKeys, sameValue } from "./patch";
 import {
 	type Change,
 	type Exception,
@@ -48,6 +48,12 @@ type Edits<D> = Pick<
 
 export function planEdits<D>(context: EditContext<D>): Edits<D> {
 	const { compile, select, toDay, dateOf, iso } = context;
+	// Validate before saving, even when the adapter can reuse the input.
+	// Preserve valid ISO timestamps and copy mutable dates from fresh parts.
+	const savedDate = (date: D, field: string) => {
+		const day = toDay(date, field);
+		return context.immutableDates ? date : dateOf(day);
+	};
 	const edits: Edits<D> = {
 		deferOccurrence<P>(
 			series: Series<D, P>,
@@ -57,6 +63,7 @@ export function planEdits<D>(context: EditContext<D>): Edits<D> {
 				carry?: readonly (keyof P & string)[] | null;
 			},
 		) {
+			checkPatchKeys(deferOptions?.carry, "carry");
 			const selected = select(series);
 			const deferred = selected[DAYS].paymentData(
 				toDay(originalDate, "originalDate"),
@@ -216,14 +223,11 @@ export function planEdits<D>(context: EditContext<D>): Edits<D> {
 			if (!editOptions?.allowOrphan)
 				requireOriginal(select(series), originalDate);
 			const { same, others } = split(series.exceptions, (e) => e.date, day);
-			// A mutable adapter can return the input object from both conversions.
-			// Write fresh parts from the validated day, including for the storage key.
-			if (!context.immutableDates) {
+			if (edit.moveTo != null || edit.dueDate != null) {
 				edit = copyFields(edit, [...EXCEPTION_KEYS, "unset"]);
-				if (edit.moveTo != null)
-					edit.moveTo = dateOf(toDay(edit.moveTo, "moveTo"));
+				if (edit.moveTo != null) edit.moveTo = savedDate(edit.moveTo, "moveTo");
 				if (edit.dueDate != null)
-					edit.dueDate = dateOf(toDay(edit.dueDate, "dueDate"));
+					edit.dueDate = savedDate(edit.dueDate, "dueDate");
 			}
 			const next = mergeException(dateOf(day), same, edit);
 			if (next) others.push(next);
@@ -381,8 +385,10 @@ export function planEdits<D>(context: EditContext<D>): Edits<D> {
 		) {
 			const keys = new Set(dated.flatMap((row) => patchKeys(row.patch)));
 			if (edit.patch === null && !keys.size) terms = { patch: null };
-			else if (edit.unset)
+			else if (edit.unset) {
+				checkPatchKeys(edit.unset, "unset");
 				terms = { unset: edit.unset.filter((key) => !keys.has(key)) };
+			}
 		}
 		const plan =
 			schedule.length || replacement
@@ -408,15 +414,13 @@ export function planEdits<D>(context: EditContext<D>): Edits<D> {
 		if (day < toDay(series.start, "start"))
 			throw new PayruleError("from is before the series start");
 		const { same, others } = split(series.changes, (c) => c.from, day);
-		// Only the engine has the adapter needed to copy the editor's dates.
-		if (!context.immutableDates) {
+		if (change.start != null || change.rule?.until != null) {
 			change = copyFields(change, [...CHANGE_FIELDS, "unset"]);
-			if (change.start != null)
-				change.start = dateOf(toDay(change.start, "start"));
+			if (change.start != null) change.start = savedDate(change.start, "start");
 			if (change.rule?.until != null)
 				change.rule = {
 					...copyRule(change.rule),
-					until: dateOf(toDay(change.rule.until, "until")),
+					until: savedDate(change.rule.until, "until"),
 				};
 		}
 		others.push(...changesOn(day, same, change));

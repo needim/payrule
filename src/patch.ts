@@ -54,6 +54,17 @@ export function patchKeys(patch: unknown): string[] {
 	return fieldsOf(patch).map(([key]) => key);
 }
 
+/** A single string would otherwise remove one field per character. */
+export function checkPatchKeys(
+	keys: readonly string[] | null | undefined,
+	field: "unset" | "carry",
+): void {
+	if (keys == null) return;
+	// Array iteration visits empty slots, just like the loop deleting fields.
+	if (!Array.isArray(keys) || [...keys].some((key) => typeof key !== "string"))
+		throw new PayruleError(`${field} must be an array of field names`);
+}
+
 /** Copies the set fields of `patch` over `base`; `undefined` means "not set". */
 export function mergePatch<P>(
 	base: P | undefined,

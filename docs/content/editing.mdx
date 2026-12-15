@@ -69,11 +69,13 @@ series = engine.endBefore(series, "2026-10-05"); // September's is the last
 **Pass the original date.** Every date above is the one the rule gave the occurrence, `occurrence.originalDate`, not the `date` it was moved or shifted to. Pass the other one and the function throws, naming the date you meant. Only `editFollowing` also takes a day between occurrences, since a change can start on any day.
 </Callout>
 
-The sections below show what these functions write.
+`editOccurrence` and `editFollowing` check the dates you supply before returning a new series. An impossible move to `"2026-02-30"`, for example, throws a `PayruleError` and leaves the original series untouched. Pass field names in an array even for one field, as in `unset: ["paid"]` or `carry: ["amount"]`.
 
 ### Edits stored as rows
 
 If your app [stores each edit in its own row](/design#keys-that-need-no-coordination), use `mergeException` or `mergeChange` to apply an edit to one record. Each function returns the record to store or `null` to delete the row.
+
+These helpers check the fields you set, including cancellation flags, shifts, rules and payment policies. They have no date adapter. Use the engine to check dates.
 
 ```ts twoslash
 import { mergeException } from "payrule";
