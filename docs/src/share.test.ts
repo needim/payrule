@@ -201,6 +201,15 @@ it("rejects an incomplete entry before a story renders it", async () => {
 	expect(await decodeShared(plain({ ...sample, steps }))).toBeNull();
 });
 
+it.each(["false", 1, {}])(
+	"rejects a non-boolean deletion flag %j before it can hide payments",
+	async (removed) => {
+		const entry = { ...initialState, removed };
+		const steps = [{ op: { type: "create", entry }, text: "Created" }];
+		expect(await decodeShared(plain({ ...sample, steps }))).toBeNull();
+	},
+);
+
 it.each([
 	{ replacements: [] },
 	{ replacements: { "2026-01-01": "missing" } },

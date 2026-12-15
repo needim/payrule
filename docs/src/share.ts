@@ -102,8 +102,9 @@ function validOp(op: Op, engine: Engine<string>): boolean {
 			if (op.scenarioId !== undefined && typeof op.scenarioId !== "string")
 				return false;
 			if (op.entry === undefined) return true;
-			const { data, series } = op.entry;
+			const { data, series, removed } = op.entry;
 			return (
+				(removed === undefined || typeof removed === "boolean") &&
 				validPatch(data) &&
 				data.type !== undefined &&
 				Number.isFinite(data.amount) &&
