@@ -17,6 +17,96 @@ const holiday = "2026-10-29";
 describe("reminders counted back from the final due date", () => {
 	const engine = createEngine({ calendars: { tr: { holidays: [holiday] } } });
 
+	it.each([
+		["2026-12-31", "2027-01-01", 1],
+		["2026-12-24", "2027-01-01", 6],
+		["2023-12-29", "2024-01-01", 1],
+	] as const)(
+		"stops at the last active due date for a reminder on %s",
+		(day, date, before) => {
+			const year = Number(date.slice(0, 4));
+			const later = year + "-02-01";
+			const options = { before: [before], unit: "businessDays" } as const;
+			const cases: Series[] = [
+				{ start: date, rule: { freq: "yearly", until: later } },
+				{ start: later, exceptions: [{ date: later, moveTo: date }] },
+				{
+					start: date,
+					rule: { freq: "monthly", count: 2 },
+					exceptions: [{ date: later, cancelled: true }],
+				},
+				{ start: date, exceptions: [{ date: later, moveTo: later }] },
+			];
+			for (const series of cases) {
+				const asked: number[] = [];
+				const local = createEngine({
+					calendars: {
+						default: {
+							holidays(y) {
+								asked.push(y);
+								if (y > year) throw new Error("Missing holidays for " + y);
+								return [];
+							},
+						},
+					},
+				});
+				const expected = [
+					{ originalDate: series.start, dueDate: date, reminderDate: day },
+				];
+				const plan = local.compile(series);
+				expect(plan.reminders(options).between(day, day)).toMatchObject(
+					expected,
+				);
+				for (const input of [series, plan])
+					expect(
+						local.remindersBetween(
+							[{ key: 1, series: input }],
+							day,
+							day,
+							options,
+						),
+					).toMatchObject(expected);
+				expect(asked).toEqual([year - 2, year - 1, year]);
+				expect(() =>
+					local.compile({ start: later }).reminders(options).between(day, day),
+				).toThrow("Missing holidays for " + (year + 1));
+			}
+		},
+	);
+
+	it("uses the January policy even if earlier monthly dues rolled", () => {
+		const engine = createEngine({
+			calendars: {
+				default: {
+					holidays(year) {
+						if (year > 2027) throw new Error("Unavailable " + year);
+						return [];
+					},
+				},
+			},
+		});
+		const start = "2026-11-01";
+		const date = "2027-01-01";
+		const day = "2026-12-31";
+		const options = { before: [1], unit: "businessDays" } as const;
+		const series: Series = {
+			start,
+			rule: { freq: "monthly", until: "2027-01-31" },
+			payment: { roll: "following" },
+		};
+		const local = engine.compile({
+			...series,
+			changes: [{ from: date, payment: null }],
+		});
+		expect(local.occurrence(start)?.dueDate).toBe("2026-11-02");
+		expect(local.reminders(options).between(day, day)).toMatchObject([
+			{ originalDate: date, dueDate: date, reminderDate: day },
+		]);
+		expect(() =>
+			engine.compile(series).reminders(options).between(day, day),
+		).toThrow("Unavailable 2028");
+	});
+
 	it("skips custom weekends only for positive business-day offsets across New Year", () => {
 		const start = "2026-12-31";
 		const friday = "2027-01-01";

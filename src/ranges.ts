@@ -1,5 +1,5 @@
 import { dueDay, dueOffsets, dueWindow } from "./business";
-import type { EpochDay } from "./calendar";
+import { type EpochDay, fromEpochDay, toEpochDay } from "./calendar";
 import { uniqueOriginals } from "./invariants";
 import { boundary } from "./search";
 import { type Timeline, type Segment, withoutHolidays } from "./timeline";
@@ -231,10 +231,26 @@ export function indexRanges<P>({
 	// Resolve the count up to the cutoff before looking for later weekdays.
 	// Otherwise an exhausted schedule can send the search into another year.
 	function mayHaveLaterPayment(after: EpochDay, through: EpochDay) {
+		// A reminder counts backwards excluding the due date. Even the
+		// first weekday of January needs only last year's holidays if the
+		// payment itself can be placed without consulting the calendar.
+		let cutoff = after;
+		if (calendar.hasHolidayProvider) {
+			cutoff = toEpochDay(fromEpochDay(after).year + 1, 1, 1);
+			while (calendar.isWeekend(cutoff)) cutoff++;
+		}
+		const checkAfter = (s: Segment<P>) => {
+			if (s.businessDays || cutoff === after) return after;
+			const { first, last } = dueOffsets(s.policy);
+			return first === last ? cutoff : after;
+		};
 		for (let i = firstSegment(after + 1 + earliestOffset); ; i++) {
 			const segment = segments[i];
 			if (!segment || segment.from > through + latestOffset) break;
-			const first = Math.max(after + 1, segment.from + segment.shift);
+			const first = Math.max(
+				checkAfter(segment) + 1,
+				segment.from + segment.shift,
+			);
 			// Only a policy that can roll back extends the search past
 			// the last possible due date.
 			const last = Math.min(
@@ -257,9 +273,13 @@ export function indexRanges<P>({
 			if (p.day > placementWindow(p, after, through).last) continue;
 			// An exact due date needs no roll. Membership of a business-day
 			// rule can itself need the provider, so keep that lookup lazy.
+			const source = segments[firstSegment(p.original)];
 			if (
-				segments[firstSegment(p.original)]?.businessDays ||
-				(p.applyPolicy && originalSegment(p.original))
+				source?.businessDays ||
+				(p.applyPolicy &&
+					source &&
+					p.day > checkAfter(source) &&
+					originalSegment(p.original))
 			)
 				return true;
 		}
