@@ -673,8 +673,29 @@ describe("describeRule", () => {
 		for (const rule of [
 			{ ...annual, byMonth: [2] },
 			{ freq: "monthly", byMonthDay: [1, 1], bySetPos: [2] },
+			{ freq: "monthly", byMonthDay: [31, -1], bySetPos: [2] },
+			{
+				freq: "monthly",
+				byMonthDay: [-31, 1],
+				bySetPos: [-2],
+				skip: "forward",
+			},
+			{ freq: "monthly", byMonth: [2], byMonthDay: [30], skip: "omit" },
+			{ freq: "yearly", byMonth: [2], skip: "omit" },
 			{ freq: "weekly", byWeekday: ["MO"], bySetPos: [-2] },
 			{ freq: "monthly", byWeekday: ["1MO"], bySetPos: [2] },
+			{ freq: "monthly", byWeekday: ["6MO"] },
+			{ freq: "monthly", byWeekday: ["MO"], bySetPos: [6] },
+			{ freq: "monthly", byWeekday: ["MO", "1MO"], bySetPos: [-6] },
+			{ freq: "monthly", byWeekday: ["MO", "1FR"], bySetPos: [7] },
+			{ freq: "yearly", byMonth: [3, 9], byWeekday: ["-6MO"] },
+			{ freq: "yearly", byWeekday: ["MO"], bySetPos: [54] },
+			{
+				freq: "yearly",
+				byWeekday: ["MO"],
+				bySetPos: [6],
+				setPosScope: "month",
+			},
 			{ freq: "yearly", byMonth: [3, 9], byMonthDay: [15], bySetPos: [3] },
 			{ freq: "yearly", byMonthDay: [1], bySetPos: [2], setPosScope: "month" },
 		] satisfies Rule[]) {
@@ -692,6 +713,48 @@ describe("describeRule", () => {
 		expect(describeRule(reachable, { start, locale: trLocale })).toBe(
 			"12 ayda bir ocak ayının 31. günü",
 		);
+	});
+
+	it("keeps reachable positions at the month and year limits", () => {
+		const start = "2024-01-01";
+		const cases: [Rule, string][] = [
+			[
+				{
+					freq: "monthly",
+					byMonthDay: [31, -1],
+					bySetPos: [2],
+					skip: "forward",
+				},
+				"2024-03-01",
+			],
+			[
+				{ freq: "yearly", byMonth: [2], byMonthDay: [29], skip: "omit" },
+				"2024-02-29",
+			],
+			[
+				{ freq: "monthly", byWeekday: ["MO", "1FR"], bySetPos: [6] },
+				"2024-01-29",
+			],
+			[
+				{
+					freq: "yearly",
+					byWeekday: ["6MO"],
+					setPosScope: "month",
+					bySetPos: [1],
+				},
+				"2024-02-05",
+			],
+			[{ freq: "yearly", byWeekday: ["MO"], bySetPos: [53] }, "2024-12-30"],
+			[{ freq: "yearly", byWeekday: ["-53MO"] }, "2024-01-01"],
+		];
+		for (const [rule, expected] of cases) {
+			const series = engine.compile({ start, rule, until: expected });
+			expect([...series.originals()]).toEqual([expected]);
+			expect(describeRule(rule, { start })).not.toBe("No occurrences");
+			expect(describeRule(rule, { start, locale: trLocale })).not.toBe(
+				"Ödeme oluşmaz",
+			);
+		}
 	});
 
 	it("says a week that doesn't start on Monday", () => {

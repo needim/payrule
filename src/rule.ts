@@ -201,6 +201,19 @@ export function weekStartOf(rule: Rule<unknown>): number {
 	return WEEKDAY_CODES[rule.weekStart ?? "MO"];
 }
 
+/** Resolve a month day before applying the series boundary. length + 1 is a forward spill. */
+export function resolveMonthDay(
+	value: number,
+	length: number,
+	skip: NonNullable<Rule["skip"]>,
+): number | null {
+	const day = value > 0 ? value : length + value + 1;
+	if (day >= 1 && day <= length) return day;
+	if (skip === "omit") return null;
+	if (value < 0) return 1;
+	return skip === "backward" ? length : length + 1;
+}
+
 /** A rule ready to expand: periods are numbered from the anchor's period. */
 export interface CompiledRule {
 	/** Index of the period containing `day` (negative before the anchor's period). */
@@ -280,13 +293,10 @@ export function compileRule(
 		value: number,
 	): EpochDay | null => {
 		const length = daysInMonth(year, month);
-		const day = value > 0 ? value : length + value + 1;
-		if (day >= 1 && day <= length) return toEpochDay(year, month, day);
-		if (skip === "omit") return null;
-		// Counting from the end past the start of the month: use the first day.
-		if (value < 0) return toEpochDay(year, month, 1);
+		const day = resolveMonthDay(value, length, skip);
+		if (day === null) return null;
+		if (day <= length) return toEpochDay(year, month, day);
 		const lastDay = toEpochDay(year, month, length);
-		if (skip === "backward") return lastDay;
 		return lastDay < forwardFrom ? null : lastDay + 1;
 	};
 

@@ -2,7 +2,12 @@ import { isoParts } from "./adapters";
 import { dayOfWeek, toEpochDay } from "./calendar";
 import { PayruleError } from "./errors";
 import { enLocale } from "./locales/en";
-import { type Frequency, type Rule, validateRule } from "./rule";
+import {
+	type Frequency,
+	type Rule,
+	resolveMonthDay,
+	validateRule,
+} from "./rule";
 
 import {
 	type WeekdayCode,
@@ -166,12 +171,10 @@ export function describeRule(
 		const { code: day, n: nth } = parseWeekday(spec) as ParsedWeekday;
 		byWeekday.set(`${nth}${day}`, { day, nth });
 	}
-	const weekdays = [...byWeekday.values()];
-	const codes = weekdays.map((w) => w.day);
 	const monthDays = [...new Set(rule.byMonthDay)];
 	const positions = [...new Set(rule.bySetPos)];
 	const yearly = freq === "yearly";
-	const picksDays = Boolean(dayType || weekdays.length || monthDays.length);
+	const picksDays = Boolean(dayType || byWeekday.size || monthDays.length);
 	// The months a rule names. A yearly rule that picks its own days runs through the whole
 	// year; one that doesn't takes its month, like its day, from the start.
 	// Twelve steps cover every reachable month, even for intervals sharing
@@ -191,6 +194,47 @@ export function describeRule(
 		: yearly && !picksDays && startMonth !== null
 			? [startMonth]
 			: [];
+	// Only a yearly rule without named months can have a sixth Monday.
+	// setPosScope changes bySetPos but never the scope of a numbered weekday.
+	const wholeYear = yearly && !months.length;
+	const weekdays = [...byWeekday.values()].filter(
+		(w) => wholeYear || Math.abs(w.nth) <= 5,
+	);
+	const codes = weekdays.map((w) => w.day);
+	// The days of the month: the rule's, or the start's own. Only monthly and yearly rules
+	// take a day from the start.
+	const dayNumbers = monthDays.length
+		? monthDays
+		: startDay !== null && !picksDays && (freq === "monthly" || yearly)
+			? [startDay]
+			: [];
+
+	// Include both February lengths. Without a month filter, one month
+	// of each possible length suffices for both the bound and the skip note.
+	const reached = months.length
+		? months
+		: reachable
+			? [...reachable]
+			: [1, 2, 4];
+	const lengths = new Set<number>(
+		reached.map((month) =>
+			month === 2 ? 28 : [4, 6, 9, 11].includes(month) ? 30 : 31,
+		),
+	);
+	if (lengths.has(28)) lengths.add(29);
+	const skip = rule.skip ?? "backward";
+	// The 31st and the last day coincide under the default backward skip.
+	// Count distinct dates after resolving missing days in each possible length.
+	const maxDays = Math.max(
+		...Array.from(lengths, (length) => {
+			if (!dayNumbers.length) return length;
+			const dates = new Set(
+				dayNumbers.map((day) => resolveMonthDay(day, length, skip)),
+			);
+			dates.delete(null);
+			return dates.size;
+		}),
+	);
 	// Positions count distinct dates. Filters can remove candidates but
 	// cannot create more than the days or weekday positions selected.
 	const groups =
@@ -201,16 +245,24 @@ export function describeRule(
 	if (picksDays) {
 		if (freq === "weekly") capacity = weekdays.length || 7;
 		else {
-			capacity = (monthDays.length || 31) * groups;
-			if (weekdays.length && weekdays.every((w) => w.nth))
+			capacity = maxDays * groups;
+			if (weekdays.length) {
+				// Each weekday occurs at most five times per month and 53 per year.
+				// A plain Monday already includes the first and last Mondays.
+				const plain = new Set(weekdays.filter((w) => !w.nth).map((w) => w.day));
+				const numbered = weekdays.filter((w) => !plain.has(w.day));
 				capacity = Math.min(
 					capacity,
-					weekdays.length * (months.length ? groups : 1),
+					plain.size * Math.min(5 * groups, 53) +
+						numbered.length * (wholeYear ? 1 : groups),
 				);
+			}
 		}
 	}
 	const empty =
+		maxDays === 0 ||
 		(named.length > 0 && !months.length) ||
+		(byWeekday.size > 0 && !weekdays.length) ||
 		(positions.length > 0 && positions.every((n) => Math.abs(n) > capacity));
 	// What "the last" counts within, when one phrase can say it: a month ("the last Friday"),
 	// a week, or a year with no months named. Positions over several named months of a year
@@ -223,18 +275,6 @@ export function describeRule(
 				: months.length
 					? null
 					: "year";
-	// The days of the month: the rule's, or the start's own. Only monthly and yearly rules
-	// take a day from the start.
-	const dayNumbers = monthDays.length
-		? monthDays
-		: startDay !== null && !picksDays && (freq === "monthly" || yearly)
-			? [startDay]
-			: [];
-
-	// Without named months, a yearly rule tests every month's days against
-	// weekdays counted within the year. setPosScope affects only bySetPos.
-	const wholeYear = yearly && !months.length;
-
 	// A kind of day, weekdays, days of the month, or the start's own.
 	let days: RuleDays | null = null;
 	// A position among one day of the period is that day or nothing: "the 31st when it is a
@@ -329,16 +369,7 @@ export function describeRule(
 		};
 	}
 
-	// A day some of the rule's months don't have, and what happens then. The months the day is
-	// looked for in: the named ones, those a monthly rule reaches from its start (every 12
-	// months from January is always January), or any; February is the shortest.
-	const reached = months.length ? months : reachable ? [...reachable] : [2];
-	const shortest = Math.min(
-		...reached.map((month) =>
-			month === 2 ? 28 : [4, 6, 9, 11].includes(month) ? 30 : 31,
-		),
-	);
-	const skip = rule.skip ?? "backward";
+	const shortest = Math.min(...lengths);
 	const missing = new Set(
 		dayNumbers
 			.filter((day) => Math.abs(day) > shortest)
