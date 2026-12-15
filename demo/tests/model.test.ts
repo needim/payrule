@@ -24,7 +24,7 @@ import {
 	resetOccurrence,
 } from "../src/occurrences.ts";
 import { changeAmount, markPaid } from "../src/prices.ts";
-import type { Series } from "payrule";
+import { createEngine, type Series } from "payrule";
 import { inMonth } from "../src/dates.ts";
 import { holidayOn } from "../src/holidays.ts";
 import { formatters } from "../src/i18n.ts";
@@ -193,6 +193,96 @@ describe("reading", () => {
 		).toEqual([
 			["bill:2026-01-05", "overdue"],
 			["future:+010000-01-01", "upcoming"],
+		]);
+	});
+
+	test("the next payment needs no holidays after the first unpaid due", () => {
+		const limited = createEngine({
+			calendars: {
+				tr: {
+					holidays(year) {
+						if (year > 2027) throw new Error("Missing holiday year " + year);
+						return [];
+					},
+				},
+			},
+		});
+		const day = "2026-12-17";
+		const bill = createEntry("weekly", {
+			...rent,
+			start: day,
+			plan: { repeat: "weekly", roll: "following", count: null },
+		});
+		const paid = markPaid(limited, bill, day, true);
+		expect(nextDue(limited, [paid], day)?.occurrence.dueDate).toBe(
+			"2026-12-24",
+		);
+		expect(nextDue(limited, [bill], day)?.occurrence.dueDate).toBe(day);
+	});
+
+	test("a later phase may have the first distant due date", () => {
+		const start = "3999-12-15";
+		const entry = createEntry("weekly", {
+			...rent,
+			start,
+			plan: { repeat: "weekly", roll: "none", count: 2 },
+		});
+		const series = engine.editFollowing(entry.series, "3999-12-22", {
+			shift: -10,
+		});
+		expect(
+			nextDue(engine, [{ ...entry, series }], today)?.occurrence.dueDate,
+		).toBe("3999-12-12");
+	});
+
+	test("the next payment includes distant moves and exact dues after nearer receipts", () => {
+		const date = "2026-12-15";
+		const moved = moveOccurrence(
+			engine,
+			once("moved", date, 750, "expense"),
+			date,
+			"3999-12-31",
+		);
+		const exact = once("exact", date, 1000, "expense");
+		const bill = {
+			...exact,
+			series: engine.editOccurrence(exact.series, date, {
+				dueDate: "3999-11-20",
+			}),
+		};
+		const paid = markPaid(
+			engine,
+			once("paid", date, 250, "expense"),
+			date,
+			true,
+		);
+		const stopped = cancelOccurrence(
+			engine,
+			once("cancelled", "3999-11-10", 300, "expense"),
+			"3999-11-10",
+			"one",
+		);
+		const entries = [moved, paid, stopped, bill];
+		expect(nextDue(engine, entries, today)).toMatchObject({
+			id: "exact:2026-12-15",
+			occurrence: { dueDate: "3999-11-20" },
+		});
+		const settled = markPaid(engine, bill, date, true);
+		expect(nextDue(engine, [moved, paid, stopped, settled], today)?.id).toBe(
+			"moved:2026-12-15",
+		);
+		const earlier = once("earlier", "3999-10-01", 400, "income");
+		expect(nextDue(engine, [...entries, earlier], today)?.id).toBe(
+			"earlier:3999-10-01",
+		);
+		expect(
+			forecast(engine, entries, "3999-11", 2, today).map((m) => [
+				m.expense,
+				m.spent,
+			]),
+		).toEqual([
+			[1000, 0],
+			[750, 0],
 		]);
 	});
 

@@ -1,4 +1,4 @@
-import type { Engine } from "payrule";
+import { type Engine, isoDateAdapter } from "payrule";
 import {
 	addDays,
 	addMonths,
@@ -15,6 +15,7 @@ import {
 	calendarOf,
 	compiledOf,
 	exceptionOf,
+	exceptionsOf,
 } from "./model.ts";
 import { protectedPrice } from "./prices.ts";
 
@@ -235,16 +236,64 @@ export function nextDue(
 	entries: readonly Entry[],
 	today: string,
 ): Row | null {
-	// upcoming breaks ties in input order. Apply the ledger's name order
-	// before a batch can cut through payments sharing a due date.
-	const { plans, entryOf } = queryEntries(engine, [...entries].sort(byName));
-	// Only individual payments can be marked paid, so even an open series has a finite paid prefix.
-	for (let count = 8; ; count *= 4) {
-		const next = engine.upcoming(plans, today, count, { by: "dueDate" });
-		const due = next.find((row) => !row.patch?.paid);
-		if (due) return toRow(engine, entryOf(due), due, today);
-		if (next.length < count) return null;
+	// upcoming breaks ties in input order. Use the ledger's name order.
+	const ordered = [...entries].sort(byName);
+	// Hide receipts in the query only. This lets upcoming stop at the
+	// first unpaid due even when many installments were paid in advance.
+	const plans = ordered.map((key) => {
+		const edits = exceptionsOf(key.series);
+		const series = edits.some((e) => e.patch?.paid)
+			? {
+					...key.series,
+					exceptions: edits.map((e) =>
+						e.patch?.paid ? { date: e.date, cancelled: true } : e,
+					),
+				}
+			: compiledOf(engine, key.series);
+		return { key, series };
+	});
+	const [due] = engine.upcoming(plans, today, 1, { by: "dueDate" });
+	if (due) {
+		const { key, ...occurrence } = due;
+		return toRow(engine, key, occurrence, today);
 	}
+
+	// A move or a sparse schedule can be beyond upcoming's search horizon.
+	// One future due bounds the search. A later phase or a moved payment
+	// can come first, so select by due date inside that bound.
+	const candidates: Row[] = [];
+	const horizonYear = isoDateAdapter.toParts(today).year + 1000;
+	for (const entry of ordered) {
+		const plan = compiledOf(engine, entry.series);
+		let { to } = plan.bounds();
+		if (to && isoDateAdapter.toParts(to).year < horizonYear) continue;
+		const bound = (date: string) => {
+			const row = plan.occurrence(date);
+			if (
+				!row ||
+				row.cancelled ||
+				row.patch?.paid ||
+				compareDates(row.dueDate, today) < 0
+			)
+				return false;
+			if (!to || compareDates(row.dueDate, to) < 0) to = row.dueDate;
+			return true;
+		};
+		for (const edit of exceptionsOf(entry.series))
+			if (edit.moveTo || edit.dueDate) bound(edit.date);
+		for (const date of plan.originals(today)) {
+			const edit = exceptionOf(entry, date);
+			if (edit?.moveTo || edit?.dueDate || edit?.cancelled || edit?.patch?.paid)
+				continue;
+			if (bound(date)) break;
+		}
+		if (!to) continue;
+		const next = plan
+			.between(today, to, { by: "dueDate" })
+			.find((row) => !row.patch?.paid);
+		if (next) candidates.push(toRow(engine, entry, next, today));
+	}
+	return candidates.sort(dueOrder)[0] ?? null;
 }
 
 // Individual amounts fit in a number. A total may need bigint all the way to Intl.
