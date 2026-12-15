@@ -2005,6 +2005,66 @@ describe("a schedule change preserves a loan with or without deferrals", () => {
 		).toBe(apr);
 	});
 
+	it("keeps the imported end of a three-installment loan before and after its first receipt", () => {
+		const until = "2026-03-31";
+		const initial = loan();
+		const entry = only(
+			load({
+				...initial,
+				series: { ...initial.series, rule: { freq: "monthly", until } },
+			}),
+		);
+		for (const paid of [false, true]) {
+			const before = paid ? markPaid(engine, entry, jan, true) : entry;
+			const draft = {
+				...draftOf(engine, before, today),
+				plan: { ...before.plan, repeat: "monthEnd" as const },
+			};
+			const saved = updateEntry(engine, before, draft, today);
+			const preview = paid
+				? previewEdit(engine, before, draft, today)
+				: previewDates(engine, before, draft, today, 3);
+			expect(preview.saved).toEqual(saved);
+			const reopened = only(load(saved));
+			expect(reopened.plan.count).toBe(3);
+			expect(scheduleOf(reopened, "2026-01-31").rule?.until).toBe(until);
+			expect(active(reopened)).toEqual([
+				["2026-01-31", 1000, paid],
+				["2026-02-28", 1000, false],
+				[until, 1000, false],
+			]);
+		}
+	});
+
+	it("does not silently drop a loan installment when moving its start within an imported end", () => {
+		const initial = loan();
+		const entry = only(
+			load({
+				...initial,
+				series: {
+					...initial.series,
+					rule: { freq: "monthly", until: "2026-03-31" },
+				},
+			}),
+		);
+		const draft = { ...draftOf(engine, entry, today), start: feb };
+		expect(() => updateEntry(engine, entry, draft, today)).toThrow(
+			/number of installments/,
+		);
+		const longer = updateEntry(
+			engine,
+			entry,
+			{ ...draft, plan: { ...draft.plan, repeat: "monthEnd", count: 4 } },
+			today,
+		);
+		expect(active(only(load(longer))).map((row) => row[0])).toEqual([
+			"2026-02-28",
+			"2026-03-31",
+			"2026-04-30",
+			"2026-05-31",
+		]);
+	});
+
 	it("keeps an imported rule end when changing the cadence of a subscription", () => {
 		const initial = loan("weekly", jan, null);
 		const ended = only(

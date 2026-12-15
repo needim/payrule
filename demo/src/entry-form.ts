@@ -217,12 +217,9 @@ function prepareEntry(
 		if (repeatChanged) {
 			// The form has no field for an imported end date. Keep it when
 			// changing cadence unless an explicit count replaces that end.
-			const until = series.rule?.until;
-			const rule = planRule(plan);
-			series.rule =
-				rule && until != null && plan.count === entry.plan.count
-					? { ...rule, until }
-					: rule;
+			const until = plan.count === entry.plan.count ? series.rule?.until : null;
+			const rule = planRule(until == null ? plan : { ...plan, count: null });
+			series.rule = rule && until != null ? { ...rule, until } : rule;
 		} else if (plan.count !== entry.plan.count && series.rule) {
 			// A new count replaces the end without changing an imported cadence.
 			series.rule = { ...series.rule };
@@ -234,11 +231,19 @@ function prepareEntry(
 			series.payment = withRoll(entry.series, start, plan);
 		// Moving the anchor can also make every selected month unreachable,
 		// even for a rule with a count or no end at all.
-		if (
-			(start !== entry.series.start || repeatChanged) &&
-			uneditedPlan(engine, series, 1).originals().next().done
-		)
-			throw new PayruleError("The new schedule would remove every payment");
+		if (start !== entry.series.start || repeatChanged) {
+			const next = uneditedPlan(engine, series, 1);
+			if (next.originals().next().done)
+				throw new PayruleError("The new schedule would remove every payment");
+			// An imported loan may use a fixed end in place of a rule count.
+			// The form still promises the number of installments it displays.
+			if (
+				series.rule?.until != null &&
+				plan.count !== null &&
+				next.size() !== plan.count
+			)
+				throw new PayruleError("The number of installments would change");
+		}
 		return { saved: { ...base, amount, plan, series } };
 	}
 
