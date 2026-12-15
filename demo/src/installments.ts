@@ -207,10 +207,20 @@ function moveHistory(
 export function carryInstallments(
 	beforeEngine: Engine<string>,
 	entry: Entry,
-	mode: Change,
+	mode: Extract<Change, { kind: "schedule" }>,
 ): EntrySeries {
 	const pairing = pairInstallments(beforeEngine, entry, mode);
-	if (!pairing) return mode.kind === "calendar" ? entry.series : mode.series;
+	return pairing
+		? carryPaired(beforeEngine, entry, mode, pairing)
+		: mode.series;
+}
+
+function carryPaired(
+	beforeEngine: Engine<string>,
+	entry: Entry,
+	mode: Change,
+	pairing: Pairing,
+): EntrySeries {
 	const { afterEngine, pairs, agreed, hasRaise } = pairing;
 	let { series } = pairing;
 	const records = moveHistory(beforeEngine, entry, mode, pairing);
@@ -320,14 +330,16 @@ export function changeCalendar(
 	const changesDates =
 		series.rule?.byDayType === "businessDay" ||
 		series.changes?.some((c) => c.rule?.byDayType === "businessDay");
-	const saved = changesDates
-		? carryInstallments(before, entry, { kind: "calendar", engine: after })
-		: series;
-	// Even a fixed original can move a paid expense across months when its due date rolls.
+	const mode: Change = { kind: "calendar", engine: after };
+	const pairing = changesDates ? pairInstallments(before, entry, mode) : null;
+	const saved = pairing ? carryPaired(before, entry, mode, pairing) : series;
+	// Compare the same receipt on both calendars. Its original can change
+	// within a month while a grace period or roll moves the due date out of it.
 	for (const edit of exceptionsOf(series)) {
 		if (!edit.patch?.paid) continue;
 		const old = compiledOf(before, series).occurrence(edit.date);
-		const next = compiledOf(after, saved).occurrence(edit.date);
+		const target = pairing?.pairs.get(edit.date) ?? edit.date;
+		const next = compiledOf(after, saved).occurrence(target);
 		if (old && next && monthOf(old.dueDate) !== monthOf(next.dueDate))
 			throw new PayruleError(
 				"The holiday calendar would move a paid bill to another month",

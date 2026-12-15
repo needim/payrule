@@ -1208,6 +1208,36 @@ describe("a schedule change preserves a loan with or without deferrals", () => {
 			expect(engine.compile(saved.series).orphans()).toEqual([]);
 		},
 	);
+	it.each([true, false])(
+		"checks the paid bill's new original before switching holidays from %s",
+		(holidays) => {
+			const before = makeEngine(holidays);
+			const original = holidays ? "2026-01-02" : today;
+			const entry = loan("firstBusinessDay", today, 2);
+			const bill = {
+				...entry,
+				series: { ...entry.series, payment: { grace: 30 } },
+			};
+			const paid = markPaid(before, bill, original, true);
+			const state = initialState(
+				JSON.stringify({ entries: [paid], holidays }),
+				today,
+				"en",
+			);
+			const after = reduce(state, { type: "holidays", on: !holidays });
+			expect(after.calendarConflict).toBe("change");
+			expect(after.holidays).toBe(holidays);
+			expect(
+				rowOf(before, only(after), original, today)?.occurrence.dueDate,
+			).toBe(holidays ? "2026-02-01" : "2026-01-31");
+			expect(
+				["2026-01", "2026-02"].map(
+					(month) =>
+						totals(monthRows(before, after.entries, month, today)).spent,
+				),
+			).toEqual(holidays ? [0, 1000] : [1000, 0]);
+		},
+	);
 	it("rejects a new month for a paid rolled due date even when the original stays put", () => {
 		const date = "2026-05-01";
 		const entry = markPaid(
