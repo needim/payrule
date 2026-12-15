@@ -148,13 +148,12 @@ export function queries<D>(
 			if (remaining <= 0) break;
 			if (days && !forwarded) {
 				const collect = limit === Infinity ? days.collect : days.navigate;
-				for (const hit of collect(
-					lo,
-					hi,
+				for (const hit of collect(lo, hi, {
+					kind: "range",
 					byDue,
-					options?.includeCancelled ?? false,
-					remaining,
-				))
+					includeCancelled: options?.includeCancelled ?? false,
+					limit: remaining,
+				}))
 					add(hit.day, () => days.build(hit), key);
 			} else {
 				// Upcoming searches use synthetic windows. A foreign implementation

@@ -198,7 +198,7 @@ export function compareSeries<D>(
 			originals = ranges,
 		) =>
 			side[DAYS]
-				.collect(lo, hi, false, true, originals)
+				.collect(lo, hi, { kind: "changed", originals })
 				.filter((o) => !other[DAYS].at(o.original));
 		const firstLone = (side: typeof old, other: typeof old, visible: Row[]) => {
 			const find = (lo: EpochDay, hi: EpochDay) => {

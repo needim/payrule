@@ -33,13 +33,22 @@ export function includesOriginal(
 	return range !== undefined && range.from <= day;
 }
 
-type Selection = number | "last" | readonly OriginalRange[];
-
 interface BusinessReminder {
 	lo: EpochDay;
 	hi: EpochDay;
 	before: number;
 }
+
+type Selection =
+	| {
+			kind: "range";
+			byDue: boolean;
+			includeCancelled?: boolean;
+			limit?: number;
+	  }
+	| { kind: "last"; byDue: boolean }
+	| { kind: "changed"; originals: readonly OriginalRange[] }
+	| { kind: "reminders"; reminder: BusinessReminder | undefined };
 
 // A positive business-day grace ends on an open day. Counting back from
 // there cancels the same number of grace days. When no grace remains, the
@@ -54,14 +63,7 @@ function reminderDates<P>(segment: Segment<P>, reminder: BusinessReminder) {
 }
 
 export interface RangeIndex<P> {
-	collect: (
-		lo: EpochDay,
-		hi: EpochDay,
-		byDue: boolean,
-		includeCancelled?: boolean,
-		selection?: Selection,
-		reminder?: BusinessReminder,
-	) => Found<P>[];
+	collect: (lo: EpochDay, hi: EpochDay, selection: Selection) => Found<P>[];
 
 	mayHaveRelocation: (day: EpochDay) => boolean;
 	searchFrom: EpochDay;
@@ -408,21 +410,30 @@ export function indexRanges<P>({
 	const collect = (
 		lo: EpochDay,
 		hi: EpochDay,
-		byDue: boolean,
-		includeCancelled = false,
-		selection: Selection = Number.POSITIVE_INFINITY,
-		reminder?: BusinessReminder,
+		selection: Selection,
 	): Found<P>[] => {
 		const found: Found<P>[] = [];
-		const request = typeof selection === "object" ? Infinity : selection;
-		const ordered = lo === hi && request !== Infinity;
-		const backward = ordered && request === "last";
-		const limit = request === "last" ? (backward ? 1 : Infinity) : request;
+		const { kind } = selection;
+		const range = kind === "range" ? selection : undefined;
+		const originalRanges = kind === "changed" ? selection.originals : undefined;
+		const reminder = kind === "reminders" ? selection.reminder : undefined;
+		const byDue =
+			kind === "reminders" || (kind !== "changed" && selection.byDue);
+		const includeCancelled = range?.includeCancelled ?? kind === "changed";
+		const backward = kind === "last" && lo === hi;
+		const limit = backward ? 1 : (range?.limit ?? Infinity);
+		const ordered = lo === hi && limit !== Infinity;
 		const low = byDue ? lo + earliestMove : lo;
 		const high = byDue ? hi + latestMove : hi;
 		// Only probe the reminder window once a candidate needs its year.
 		// A closure excludes every payment, even with grace into next year.
 		let closed: boolean | undefined;
+
+		if (ordered) collectTies();
+		else collectWindow();
+		uniqueOriginals(found);
+		return kind === "last" ? found.slice(-1) : found;
+
 		function closedForReminder(date: EpochDay) {
 			if (closed !== undefined) return closed;
 			if (
@@ -438,7 +449,7 @@ export function indexRanges<P>({
 		// Once a search narrows to a single day, only original order
 		// breaks ties. Interleave moves with the ordinary dates so a
 		// losing tie never has to load another holiday year.
-		if (ordered) {
+		function collectTies() {
 			const index = placedIndex(byDue);
 			const moves = index
 				.slice(
@@ -464,41 +475,38 @@ export function indexRanges<P>({
 				else min = p.original + 1;
 			}
 			if (found.length < limit) collectOrdinary(min, max);
-			return uniqueOriginals(backward ? found.slice(-1) : found);
 		}
-		if (typeof selection === "object") {
-			for (const { from, to } of selection) collectOrdinary(from, to);
-		} else collectOrdinary(-Infinity);
-		// One ordinary stream is already in date order and limited.
-		if (!byDue && segments.length === 1 && !placing.length)
-			return uniqueOriginals(found);
-		// A policy can change the order of moves. Include every candidate
-		// in the inverse window before sorting and limiting the merged rows.
-		if (placing.length) {
-			const index = placedIndex(byDue);
-			let k = boundary(index, (p) => p.day < low);
-			let remaining = limit;
-			for (; k < index.length; k++) {
-				const p = index[k] as Placement<P>;
-				if (p.day > high) break;
-				if (p.cancelled && !includeCancelled) continue;
-				if (reminder && outsideReminder(p, reminder)) continue;
-				if (p.applyPolicy && closedForReminder(p.day)) continue;
-				if (
-					typeof selection === "object" &&
-					!includesOriginal(selection, p.original)
-				)
-					continue;
-				const hit = resolvePlacement(p, byDue, lo, hi);
-				if (!hit || hit.day < lo || hit.day > hi) continue;
-				found.push(hit);
-				if (!byDue && --remaining === 0) break;
+
+		function collectWindow() {
+			if (originalRanges) {
+				for (const { from, to } of originalRanges) collectOrdinary(from, to);
+			} else collectOrdinary(-Infinity);
+			// One ordinary stream is already in date order and limited.
+			if (!byDue && segments.length === 1 && !placing.length) return;
+			// A policy can change the order of moves. Include every candidate
+			// in the inverse window before sorting and limiting the merged rows.
+			if (placing.length) {
+				const index = placedIndex(byDue);
+				let k = boundary(index, (p) => p.day < low);
+				let remaining = limit;
+				for (; k < index.length; k++) {
+					const p = index[k] as Placement<P>;
+					if (p.day > high) break;
+					if (p.cancelled && !includeCancelled) continue;
+					if (reminder && outsideReminder(p, reminder)) continue;
+					if (p.applyPolicy && closedForReminder(p.day)) continue;
+					if (originalRanges && !includesOriginal(originalRanges, p.original))
+						continue;
+					const hit = resolvePlacement(p, byDue, lo, hi);
+					if (!hit || hit.day < lo || hit.day > hi) continue;
+					found.push(hit);
+					if (!byDue && --remaining === 0) break;
+				}
 			}
+			// By the match day: the date, or the due date when selecting by it.
+			found.sort((a, b) => a.day - b.day || a.original - b.original);
+			if (found.length > limit) found.length = limit;
 		}
-		// By the match day: the date, or the due date when selecting by it.
-		found.sort((a, b) => a.day - b.day || a.original - b.original);
-		if (found.length > limit) found.length = limit;
-		return uniqueOriginals(found);
 
 		function collectOrdinary(min: EpochDay, max = Infinity) {
 			const first = firstSegment(Math.max(min, lo + earliestOffset));
@@ -514,81 +522,8 @@ export function indexRanges<P>({
 				const segment = segments[i];
 				if (!segment || segment.from > Math.min(max, hi + latestOffset)) break;
 				if (byDue && (finalDues.get(segment) ?? Infinity) < lo) continue;
-				// Unshifted business days are already open under every roll.
-				const needsPolicy =
-					byDue &&
-					!(
-						segment.businessDays &&
-						segment.shift === 0 &&
-						!segment.policy.grace
-					);
-				const window = needsPolicy
-					? dueWindow(lo, hi, segment.policy, calendar)
-					: { first: lo, last: hi };
-				window.first = Math.max(window.first, min + segment.shift);
-				window.last = Math.min(window.last, max + segment.shift);
-				const dates = reminder && reminderDates(segment, reminder);
-				if (dates) {
-					window.first = Math.max(window.first, dates.first);
-					window.last = Math.min(window.last, dates.last);
-				}
-				if (
-					window.first > window.last ||
-					segment.to < window.first - segment.shift ||
-					segment.from > window.last - segment.shift
-				)
-					continue;
-				if (needsPolicy && closedForPolicy(segment, lo, hi)) continue;
-				// Only consult the calendar at the query edges when a payment
-				// outside the requested dates might be due inside them.
-				if (
-					window.last - window.first > hi - lo &&
-					(segment.from + segment.shift < lo ||
-						(segment.single ?? segment.to) + segment.shift > hi)
-				) {
-					// The theoretical reach can span years. Bound it without
-					// asking the holiday provider about those distant periods.
-					const probe = withoutHolidays(segment);
-					const candidate = ordinary(
-						probe,
-						window.first,
-						window.last,
-						true,
-						includeCancelled,
-					).next();
-					if (candidate.done) continue;
-					const from = candidate.value + segment.shift;
-					if (dates && closedForReminder(from)) continue;
-					// A weekday in the probe may be past a deferred business-day
-					// count. Establish that end before asking about distant rolls.
-					const grace = segment.policy.grace ?? 0;
-					const business =
-						segment.policy.graceUnit === "businessDays" && grace > 0;
-					resolveCountThrough(
-						segment,
-						Math.min(max, hi - grace - segment.shift),
-					);
-					const end = (segment.single ?? segment.to) + segment.shift;
-					if (from > end) continue;
-					// Even an open-ended rule has a last candidate in this finite query.
-					const to =
-						business || window.last + grace > hi
-							? lastOrdinary(
-									probe,
-									from,
-									Math.min(end, window.last),
-									includeCancelled,
-								)
-							: end;
-					const narrowed = dueWindow(lo, hi, segment.policy, calendar, {
-						from,
-						to,
-					});
-					// A roll can reach across a move. Keep both sides of the
-					// original-date interval clipped to this part of the stream.
-					window.first = Math.max(window.first, narrowed.first);
-					window.last = Math.min(window.last, narrowed.last);
-				}
+				const window = segmentWindow(segment, min, max);
+				if (!window) continue;
 				const originals = ordinary(
 					segment,
 					window.first,
@@ -605,8 +540,8 @@ export function indexRanges<P>({
 						: limit;
 				for (const original of originals) {
 					const date = original + segment.shift;
-					if (dates && closedForReminder(date)) break;
-					const day = needsPolicy
+					if (window.dates && closedForReminder(date)) break;
+					const day = window.needsPolicy
 						? dueDay(date, segment.policy, calendar, lo, hi)
 						: date;
 					if (day === null) continue;
@@ -617,6 +552,78 @@ export function indexRanges<P>({
 				}
 				if (ordered && found.length >= limit) return;
 			}
+		}
+
+		function segmentWindow(segment: Segment<P>, min: EpochDay, max: EpochDay) {
+			// Unshifted business days are already open under every roll.
+			const needsPolicy =
+				byDue &&
+				!(segment.businessDays && segment.shift === 0 && !segment.policy.grace);
+			const window = needsPolicy
+				? dueWindow(lo, hi, segment.policy, calendar)
+				: { first: lo, last: hi };
+			window.first = Math.max(window.first, min + segment.shift);
+			window.last = Math.min(window.last, max + segment.shift);
+			const dates = reminder && reminderDates(segment, reminder);
+			if (dates) {
+				window.first = Math.max(window.first, dates.first);
+				window.last = Math.min(window.last, dates.last);
+			}
+			if (
+				window.first > window.last ||
+				segment.to < window.first - segment.shift ||
+				segment.from > window.last - segment.shift
+			)
+				return;
+			if (needsPolicy && closedForPolicy(segment, lo, hi)) return;
+			// Only consult the calendar at the query edges when a payment
+			// outside the requested dates might be due inside them.
+			if (
+				window.last - window.first > hi - lo &&
+				(segment.from + segment.shift < lo ||
+					(segment.single ?? segment.to) + segment.shift > hi)
+			) {
+				// The theoretical reach can span years. Bound it without
+				// asking the holiday provider about those distant periods.
+				const probe = withoutHolidays(segment);
+				const candidate = ordinary(
+					probe,
+					window.first,
+					window.last,
+					true,
+					includeCancelled,
+				).next();
+				if (candidate.done) return;
+				const from = candidate.value + segment.shift;
+				if (dates && closedForReminder(from)) return;
+				// A weekday in the probe may be past a deferred business-day
+				// count. Establish that end before asking about distant rolls.
+				const grace = segment.policy.grace ?? 0;
+				const business =
+					segment.policy.graceUnit === "businessDays" && grace > 0;
+				resolveCountThrough(segment, Math.min(max, hi - grace - segment.shift));
+				const end = (segment.single ?? segment.to) + segment.shift;
+				if (from > end) return;
+				// Even an open-ended rule has a last candidate in this finite query.
+				const to =
+					business || window.last + grace > hi
+						? lastOrdinary(
+								probe,
+								from,
+								Math.min(end, window.last),
+								includeCancelled,
+							)
+						: end;
+				const narrowed = dueWindow(lo, hi, segment.policy, calendar, {
+					from,
+					to,
+				});
+				// A roll can reach across a move. Keep both sides of the
+				// original-date interval clipped to this part of the stream.
+				window.first = Math.max(window.first, narrowed.first);
+				window.last = Math.min(window.last, narrowed.last);
+			}
+			return { first: window.first, last: window.last, needsPolicy, dates };
 		}
 	};
 

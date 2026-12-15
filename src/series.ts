@@ -316,10 +316,10 @@ function seriesView<D, P>(
 
 	const build = (f: Found<P>) => occurrenceOf(f.original, f.segment, f.due);
 
-	const navigate: RangeIndex<P>["collect"] = (lo, hi, ...args) =>
+	const navigate: RangeIndex<P>["collect"] = (lo, hi, selection) =>
 		searchByYear && lo < hi
-			? calendar.withCachedYears(() => collect(lo, hi, ...args))
-			: collect(lo, hi, ...args);
+			? calendar.withCachedYears(() => collect(lo, hi, selection))
+			: collect(lo, hi, selection);
 
 	function upcomingHits(first: EpochDay, count: number, byDue: boolean) {
 		const end = Math.min(searchTo, first + MAX_SEARCH_DAYS);
@@ -329,7 +329,8 @@ function seriesView<D, P>(
 			end,
 			searchByYear,
 			"forward",
-			(lo, hi, remaining) => navigate(lo, hi, byDue, false, remaining),
+			(lo, hi, remaining) =>
+				navigate(lo, hi, { kind: "range", byDue, limit: remaining }),
 		);
 	}
 
@@ -341,12 +342,11 @@ function seriesView<D, P>(
 			const probe = probing(lo, hi, options);
 			const dateOf = probe ? probeWriter(write) : write;
 			const rows = () =>
-				collect(
-					lo,
-					hi,
-					options?.by === "dueDate",
-					options?.includeCancelled,
-				).map((f) => occurrenceOf(f.original, f.segment, f.due, dateOf));
+				collect(lo, hi, {
+					kind: "range",
+					byDue: options?.by === "dueDate",
+					includeCancelled: options?.includeCancelled ?? false,
+				}).map((f) => occurrenceOf(f.original, f.segment, f.due, dateOf));
 			// Filters see complete occurrences, so their due dates also
 			// belong to the probe when the search is ordered by date.
 			if (!probe) return rows();
@@ -391,7 +391,7 @@ function seriesView<D, P>(
 						};
 						const reminder = business ? { lo, hi, before } : undefined;
 						const dues = (first: EpochDay, last: EpochDay) =>
-							collect(first, last, true, false, Infinity, reminder);
+							collect(first, last, { kind: "reminders", reminder });
 						const candidates =
 							reminder &&
 							!index.mayHaveLaterPayment(reminder, through, canRemind)
@@ -517,7 +517,7 @@ function seriesView<D, P>(
 				before,
 				searchByYear,
 				"backward",
-				(lo, hi) => navigate(lo, hi, byDue, false, "last").slice(-1),
+				(lo, hi) => navigate(lo, hi, { kind: "last", byDue }),
 			);
 			return hit ? build(hit) : null;
 		},
@@ -535,9 +535,16 @@ function seriesView<D, P>(
 			const { min, max } = adapterRange(adapter);
 			// The conservative edges can include an unused shift or a gap
 			// after the last payment. Never trim a real date or due date.
-			const occupied = (lo: EpochDay, hi: EpochDay) =>
-				collect(lo, hi, false, true, 1).length > 0 ||
-				collect(lo, hi, true, true, 1).length > 0;
+			const occupied = (lo: EpochDay, hi: EpochDay) => {
+				const any = (byDue: boolean) =>
+					collect(lo, hi, {
+						kind: "range",
+						byDue,
+						includeCancelled: true,
+						limit: 1,
+					}).length > 0;
+				return any(false) || any(true);
+			};
 			if (from < min && !occupied(from, min - 1)) from = min;
 			if (Number.isFinite(to) && to > max && !occupied(max + 1, to)) to = max;
 			if (skippedLocalDay(adapter, from) && !occupied(from, from)) from--;
