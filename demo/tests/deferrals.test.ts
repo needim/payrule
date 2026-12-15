@@ -75,6 +75,96 @@ function active(entry: Entry, calendar = engine) {
 			: [[date, item.patch?.amount ?? entry.amount, item.patch?.paid ?? false]];
 	});
 }
+describe("editing payments across the four-digit year boundary", () => {
+	const first = "9999-12-02";
+	const second = "+010000-01-02";
+	const day = "9999-11-30";
+	const entry = loan("monthly", first);
+
+	it("keeps a January receipt when raising the December installment and following", () => {
+		const paid = markPaid(engine, entry, second, true);
+		const edit = { ...draftOf(engine, paid, day), amount: 1300 };
+		const preview = previewEdit(engine, paid, edit, day);
+		expect(preview.change).toEqual({ changed: 2, added: 0, removed: 0 });
+		expect(active(only(load(preview.saved)))).toEqual([
+			[first, 1300, false],
+			[second, 1000, true],
+			["+010000-02-02", 1300, false],
+		]);
+	});
+
+	it("protects a later original already due in November", () => {
+		const early = moveOccurrence(engine, entry, second, "9999-11-29");
+		expect(() =>
+			changeAmount(engine, early, first, 1300, "following", day),
+		).toThrow(/past payment/);
+		expect(() =>
+			cancelOccurrence(engine, early, first, "following", day),
+		).toThrow(/past payment/);
+	});
+
+	it("can defer December to March, preserving its agreed price over a January raise", () => {
+		const row = rowOf(engine, entry, first, day);
+		if (!row) throw new Error("Missing December installment");
+		expect(canDefer(engine, row, day)).toBe(true);
+		const deferred = deferPayment(engine, entry, first, day);
+		const raised = changeAmount(
+			engine,
+			deferred,
+			second,
+			1300,
+			"following",
+			day,
+		);
+		expect(active(only(load(raised)))).toEqual([
+			[second, 1300, false],
+			["+010000-02-02", 1300, false],
+			["+010000-03-02", 1000, false],
+		]);
+	});
+
+	it.each([false, true])(
+		"keeps grace when editing a roll with a January policy (%s)",
+		(override) => {
+			const now = "9999-12-15";
+			const changes = [
+				{ from: first, payment: { grace: 4 } },
+				...(override ? [{ from: second, payment: { grace: 6 } }] : []),
+			];
+			const source = { ...entry, series: { ...entry.series, changes } };
+			const preview = previewEdit(
+				engine,
+				source,
+				{
+					...draftOf(engine, source, now),
+					plan: { ...entry.plan, roll: "following" },
+				},
+				now,
+			);
+			// January 6 is Thursday. January 8 is Saturday and rolls to Monday.
+			expect(preview.first?.dueDate).toBe(
+				override ? "+010000-01-10" : "+010000-01-06",
+			);
+		},
+	);
+
+	it("a subscription changing to weekly carries its second receipt into December", () => {
+		const paid = markPaid(engine, loan("monthly", first, null), second, true);
+		const saved = updateEntry(
+			engine,
+			paid,
+			{
+				...draftOf(engine, paid, day),
+				plan: { ...paid.plan, repeat: "weekly" },
+			},
+			day,
+		);
+		const reopened = only(load(saved));
+		expect(rowOf(engine, reopened, "9999-12-09", day)?.status).toBe("paid");
+		expect(engine.compile(reopened.series).orphans()).toEqual([]);
+	});
+});
+
 describe("each installment has at most one live payment", () => {
 	const first = deferPayment(engine, loan(), jan);
 	const twice = deferPayment(engine, first, apr);

@@ -1,5 +1,16 @@
 import { isoDateAdapter, type Rule, type Series } from "../src";
 
+// Four-digit years sort as text. PayRule also returns signed six-digit years.
+export function compareDates(a: string, b: string): number {
+	if (a === b) return 0;
+	if (a.length === 10 && b.length === 10) return a < b ? -1 : 1;
+	const left = isoDateAdapter.toParts(a);
+	const right = isoDateAdapter.toParts(b);
+	return (
+		left.year - right.year || left.month - right.month || left.day - right.day
+	);
+}
+
 // PayRule accepts multiple ISO spellings of a day. Both apps compare and
 // index the dates they load against the calendar days returned by the engine.
 const day = (raw: string) =>

@@ -13,7 +13,7 @@ import {
 	SERIES_VERSION,
 	isoDateAdapter,
 } from "payrule";
-import { addDays } from "./dates.ts";
+import { addDays, compareDates } from "./dates.ts";
 import { orderedChanges } from "../../shared/ordered-changes.ts";
 import { turkishCalendar } from "../../shared/turkish-holidays.ts";
 
@@ -258,12 +258,12 @@ export function protectPast(
 	if (!today || series === entry.series) return;
 	const before = compiledOf(engine, entry.series);
 	const { from } = before.bounds();
-	if (from >= today) return;
+	if (compareDates(from, today) >= 0) return;
 	const after = compiledOf(engine, series);
 	for (const old of before.between(from, addDays(today, -1), {
 		by: "dueDate",
 	})) {
-		if (old.originalDate <= selected) continue;
+		if (compareDates(old.originalDate, selected) <= 0) continue;
 		const next = after.occurrence(old.originalDate);
 		if (
 			!next ||
@@ -282,7 +282,7 @@ export function scheduleOf({ series, plan }: Entry, original: string) {
 	let rule = series.rule ?? null;
 	let start = series.start;
 	for (const change of orderedChanges(series)) {
-		if (change.from > original) break;
+		if (compareDates(change.from, original) > 0) break;
 		if (change.rule !== undefined) {
 			rule = change.rule;
 			start = change.from;

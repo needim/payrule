@@ -4,6 +4,7 @@ import {
 	mergeException,
 	PayruleError,
 } from "payrule";
+import { compareDates } from "./dates.ts";
 import {
 	hasPersonalAmount,
 	type Entry,
@@ -286,7 +287,7 @@ export function deferPayment(
 	// The last original may come due before another moved or rolled payment.
 	if (
 		!due ||
-		(today && due < today) ||
+		(today && compareDates(due, today) < 0) ||
 		before.next(due, { by: "dueDate", inclusive: true })
 	)
 		throw new PayruleError(

@@ -1,5 +1,6 @@
 import { isoDateAdapter } from "payrule";
 import { addDays, toISO, utc } from "../../shared/dates.ts";
+export { compareDates } from "../../shared/series-days.ts";
 export {
 	addDays,
 	dayDiff,
@@ -14,17 +15,6 @@ export const localToday = (now: Date): string =>
 		month: now.getMonth() + 1,
 		day: now.getDate(),
 	});
-
-// Four-digit years sort as text. PayRule also returns signed six-digit years.
-export function compareDates(a: string, b: string): number {
-	if (a === b) return 0;
-	if (a.length === 10 && b.length === 10) return a < b ? -1 : 1;
-	const left = isoDateAdapter.toParts(a);
-	const right = isoDateAdapter.toParts(b);
-	return (
-		left.year - right.year || left.month - right.month || left.day - right.day
-	);
-}
 
 export const monthOf = (date: string): string => date.slice(0, -3);
 

@@ -6,7 +6,7 @@ import {
 	type Series,
 } from "payrule";
 import { orderedChanges } from "../../shared/ordered-changes.ts";
-import { addDays, yearAheadEnd } from "./dates.ts";
+import { addDays, compareDates, yearAheadEnd } from "./dates.ts";
 import {
 	type Entry,
 	type EntryOccurrence,
@@ -56,8 +56,8 @@ function* editableDates(
 		.addBusinessDays(today, -1);
 	const earlier = new Set<string>();
 	for (const { date, moveTo, dueDate } of exceptionsOf(series))
-		if (date < floor && (moveTo || dueDate)) earlier.add(date);
-	yield* [...earlier].sort();
+		if (compareDates(date, floor) < 0 && (moveTo || dueDate)) earlier.add(date);
+	yield* [...earlier].sort(compareDates);
 	yield* plan.originals(floor);
 }
 
@@ -75,8 +75,8 @@ function firstEditable(
 	// a payment due today long after its original date.
 	for (const date of editableDates(engine, entry.series, plan, today)) {
 		const row = plan.occurrence(date);
-		if (!row || row.dueDate < today) continue;
-		if (rescheduling && date < today && row.moved) continue;
+		if (!row || compareDates(row.dueDate, today) < 0) continue;
+		if (rescheduling && compareDates(date, today) < 0 && row.moved) continue;
 		original ??= date;
 		if (row.cancelled) continue;
 		active ??= date;
@@ -101,7 +101,7 @@ const oneOffDate = (engine: Engine<string>, { series }: Entry) =>
 function withRoll(series: EntrySeries, from: string, plan: Draft["plan"]) {
 	let policy = series.payment;
 	for (const change of orderedChanges(series)) {
-		if (change.from > from) break;
+		if (compareDates(change.from, from) > 0) break;
 		if (change.payment !== undefined) policy = change.payment;
 	}
 	return { ...policy, ...planPayment(plan) };
@@ -290,7 +290,8 @@ function previewWindow(
 		const first = firstActive(after, saved.series.start);
 		return {
 			first,
-			from: first && first.dueDate < today ? first.dueDate : today,
+			from:
+				first && compareDates(first.dueDate, today) < 0 ? first.dueDate : today,
 		};
 	}
 	let earliest: EntryOccurrence | undefined;
@@ -301,7 +302,7 @@ function previewWindow(
 		const before = compiledOf(engine, entry.series);
 		const { from } = after.bounds();
 
-		if (from < today)
+		if (compareDates(from, today) < 0)
 			for (const payment of after.between(from, addDays(today, -1), {
 				by: "dueDate",
 			})) {
@@ -339,18 +340,27 @@ export function previewEdit(
 		series,
 		amount,
 		kind,
-	}: Entry): Series<string, Patch & { kind?: Kind }> => ({
-		...series,
-		changes: [
-			// Keep defaults below both the first schedule and any dated override.
-			{
-				from: series.start,
-				...(series.rule && { rule: series.rule }),
-				patch: { amount, kind },
-			},
-			...(series.changes ?? []),
-		],
-	});
+	}: Entry): Series<string, Patch & { kind?: Kind }> => {
+		// The entry determines the sign. An imported patch can use "kind"
+		// for unrelated metadata, so override it only in the comparison.
+		const forPreview = <T extends { patch?: Patch | null }>(row: T) =>
+			row.patch && "kind" in row.patch
+				? { ...row, patch: { ...row.patch, kind } }
+				: row;
+		return {
+			...series,
+			changes: [
+				// Keep defaults below both the first schedule and any dated override.
+				{
+					from: series.start,
+					...(series.rule && { rule: series.rule }),
+					patch: { amount, kind },
+				},
+				...(series.changes ?? []).map(forPreview),
+			],
+			exceptions: (series.exceptions ?? []).map(forPreview),
+		};
+	};
 	const to = yearAheadEnd(today);
 	// diff pairs payments by date. Include dates rolled into this due window
 	// from either side, then count only payments visible in the ledger.
@@ -360,13 +370,15 @@ export function previewEdit(
 		for (const { date } of compiledOf(engine, series).between(from, to, {
 			by: "dueDate",
 		})) {
-			if (date < start) start = date;
-			if (date > end) end = date;
+			if (compareDates(date, start) < 0) start = date;
+			if (compareDates(date, end) > 0) end = date;
 		}
 	}
 	const diff = engine.diff(payments(entry), payments(saved), start, end);
 	const visible = (row: EntryOccurrence) =>
-		!row.cancelled && row.dueDate >= from && row.dueDate <= to;
+		!row.cancelled &&
+		compareDates(row.dueDate, from) >= 0 &&
+		compareDates(row.dueDate, to) <= 0;
 	const change = {
 		changed: 0,
 		added: diff.added.filter(visible).length,

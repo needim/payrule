@@ -4,7 +4,7 @@ import {
 	mergeException,
 	PayruleError,
 } from "payrule";
-import { monthOf } from "./dates.ts";
+import { compareDates, monthOf } from "./dates.ts";
 import {
 	hasPersonalAmount,
 	type Entry,
@@ -48,7 +48,7 @@ function boundary(change: Change, from: string): string {
 	if (change.kind === "calendar") return from;
 	let at = from;
 	for (const row of change.series.changes ?? []) {
-		if (row.from > from) break;
+		if (compareDates(row.from, from) > 0) break;
 		if (row.rule !== undefined) at = row.from;
 	}
 	return at;
@@ -91,9 +91,9 @@ function pairInstallments(
 		deferred ||
 		(entry.plan.count !== null && entry.plan.count === size);
 	// Open-ended entries can change calendars too. Only walk through the last edit.
-	let lastEdit = "";
+	let lastEdit: string | undefined;
 	for (const e of exceptions) {
-		if (e.date > lastEdit) lastEdit = e.date;
+		if (!lastEdit || compareDates(e.date, lastEdit) > 0) lastEdit = e.date;
 		if (!before.isOriginal(e.date) && after.isOriginal(e.date))
 			throw new PayruleError("A new payment would take an unrelated edit");
 	}
@@ -101,12 +101,13 @@ function pairInstallments(
 	for (const change of series.changes ?? []) {
 		if (change.patch?.amount == null) continue;
 		hasRaise = true;
-		if (agreed && change.from > lastEdit) lastEdit = change.from;
+		if (agreed && (!lastEdit || compareDates(change.from, lastEdit) > 0))
+			lastEdit = change.from;
 	}
 	if (
 		mode.kind === "schedule" &&
 		(hasRaise || mode.newPrice !== undefined) &&
-		mode.active > lastEdit
+		(!lastEdit || compareDates(mode.active, lastEdit) > 0)
 	)
 		lastEdit = mode.active;
 	if (!lastEdit) return null;
@@ -122,8 +123,9 @@ function pairInstallments(
 		// across its boundary. Include it even when there is no later edit.
 		if (
 			size === null &&
-			old > lastEdit &&
-			(mode.kind !== "calendar" || replacement.value > lastEdit)
+			compareDates(old, lastEdit) > 0 &&
+			(mode.kind !== "calendar" ||
+				compareDates(replacement.value, lastEdit) > 0)
 		)
 			break;
 		pairs.set(old, replacement.value);
@@ -158,7 +160,12 @@ function moveHistory(
 	const records = new Map<string, Exception<string, Patch>>();
 	for (const e of exceptions) {
 		const replacement = pairs.get(e.date);
-		if (!replacement && flexible && e.date >= from && before.isOriginal(e.date))
+		if (
+			!replacement &&
+			flexible &&
+			compareDates(e.date, from) >= 0 &&
+			before.isOriginal(e.date)
+		)
 			throw new PayruleError("Missing replacement for an edited payment");
 		const date = replacement ?? e.date;
 		// A calendar change may itself have carried a price across a dated
@@ -241,7 +248,7 @@ function carryPaired(
 		// price. Apply the underlying rate, never a paid or discounted amount.
 		if (mode.kind === "schedule" && !agreed) {
 			const first = pairs.get(mode.active);
-			if (first && first < mode.active) {
+			if (first && compareDates(first, mode.active) < 0) {
 				const amount =
 					previous.occurrence(mode.active)?.patch?.amount ?? entry.amount;
 				if (
@@ -319,7 +326,7 @@ function carryPaired(
 	return {
 		...series,
 		exceptions: [...records.values()].sort((a, b) =>
-			a.date.localeCompare(b.date),
+			compareDates(a.date, b.date),
 		),
 	};
 }

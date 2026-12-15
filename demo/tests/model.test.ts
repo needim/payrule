@@ -861,6 +861,64 @@ describe("entry form and ledger agree", () => {
 			previewEdit(engine, entry, { ...draft, name: "Flat" }, today).change,
 		).toEqual({ changed: 0, added: 0, removed: 0 });
 	});
+
+	test("a loan with a paid December installment stays editable across the four-digit year boundary", () => {
+		const start = "9999-12-02";
+		const day = "9999-12-15";
+		const loan = createEntry("loan", {
+			...rent,
+			start,
+			plan: { repeat: "monthly", count: 3, roll: "none" },
+		});
+		const entry = markPaid(engine, loan, start, true);
+		const draft = { ...draftOf(engine, entry, day), amount: 900 };
+		const preview = previewEdit(engine, entry, draft, day);
+		expect(preview.change).toEqual({ changed: 2, added: 0, removed: 0 });
+		expect(preview.first?.dueDate).toBe("+010000-01-02");
+		const saved = updateEntry(engine, entry, draft, day);
+		expect(
+			rowsBetween(engine, [saved], start, "+010000-02-28", day).map((r) => [
+				r.occurrence.originalDate,
+				r.amount,
+				r.status,
+			]),
+		).toEqual([
+			[start, 1000, "paid"],
+			["+010000-01-02", 900, "upcoming"],
+			["+010000-02-02", 900, "upcoming"],
+		]);
+	});
+
+	test("imported patch metadata cannot mask the change from expense to income", () => {
+		const loan = createEntry("loan", {
+			...rent,
+			start: "2026-11-15",
+			plan: { repeat: "monthly", count: 4, roll: "none" },
+		});
+		const series = {
+			...loan.series,
+			changes: [{ from: "2027-01-15", patch: { kind: "raise", amount: 1300 } }],
+			exceptions: [
+				{ date: "2026-12-15", patch: { kind: "receipt", paid: true } },
+			],
+		};
+		const [entry] = initialState(
+			JSON.stringify({ entries: [{ ...loan, series }] }),
+			today,
+			"en",
+		).entries;
+		if (entry?.id !== loan.id) throw new Error("Expected stored loan");
+		const draft = { ...draftOf(engine, entry, today), kind: "income" as const };
+		const preview = previewEdit(engine, entry, draft, today);
+		// November is past. The December receipt and both raised installments change sign.
+		expect(preview.change).toEqual({ changed: 3, added: 0, removed: 0 });
+		const saved = updateEntry(engine, entry, draft, today);
+		expect(preview.saved).toEqual(saved);
+		expect(saved.series).toEqual(series);
+		expect(
+			totals(rowsBetween(engine, [saved], today, "2027-02-28", today)),
+		).toMatchObject({ income: 3600, received: 1000, expense: 0 });
+	});
 	test("several views reuse the compiled plan until an edit or calendar change", () => {
 		let calls = 0;
 		const local = {

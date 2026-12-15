@@ -1,4 +1,5 @@
 import { type Engine, type Exception, mergeException } from "payrule";
+import { compareDates } from "./dates.ts";
 import {
 	type Entry,
 	type EntrySeries,
@@ -34,7 +35,7 @@ function deferredSource(
 			if (
 				e.cancelled &&
 				to &&
-				e.date < to &&
+				compareDates(e.date, to) < 0 &&
 				!index.has(to) &&
 				plan.isOriginal(e.date)
 			)
@@ -83,8 +84,8 @@ function nextRate(series: EntrySeries, from: string) {
 	for (const change of series.changes ?? [])
 		if (
 			change.patch?.amount !== undefined &&
-			change.from > from &&
-			(!until || change.from < until)
+			compareDates(change.from, from) > 0 &&
+			(!until || compareDates(change.from, until) < 0)
 		)
 			until = change.from;
 	return until;
@@ -105,7 +106,8 @@ function pricesForRaise(
 		return series;
 	const plan = compiledOf(engine, series);
 	const until = nextRate(series, from);
-	const applies = (date: string) => date >= from && (!until || date < until);
+	const applies = (date: string) =>
+		compareDates(date, from) >= 0 && (!until || compareDates(date, until) < 0);
 	const records = new Map<string, Exception<string, Patch>>();
 	// Deferring always appends a date. Restoring any date redirects the
 	// others to it, so a link can point backwards. Group all linked dates
@@ -126,8 +128,9 @@ function pricesForRaise(
 		if (row.cancelled && to && plan.isOriginal(row.date)) {
 			const a = original(row.date);
 			const b = original(to);
-			if (a < b) replacements.set(b, a);
-			if (b < a) replacements.set(a, b);
+			const order = compareDates(a, b);
+			if (order < 0) replacements.set(b, a);
+			if (order > 0) replacements.set(a, b);
 		}
 		const kept =
 			row.patch?.carriedAmount !== undefined && applies(row.date)
@@ -161,7 +164,7 @@ function pricesForRaise(
 	return {
 		...series,
 		exceptions: [...records.values()].sort((a, b) =>
-			a.date.localeCompare(b.date),
+			compareDates(a.date, b.date),
 		),
 	};
 }
@@ -206,13 +209,14 @@ function keepPaidPrices(
 	from: string,
 ): EntrySeries {
 	const exceptions = exceptionsOf(series);
-	if (!exceptions.some((e) => e.date > from && e.patch?.paid)) return series;
+	if (!exceptions.some((e) => e.patch?.paid && compareDates(e.date, from) > 0))
+		return series;
 	const before = compiledOf(engine, entry.series);
 	const after = compiledOf(engine, series);
 	return {
 		...series,
 		exceptions: exceptions.map((e) => {
-			if (e.date <= from || !e.patch?.paid) return e;
+			if (!e.patch?.paid || compareDates(e.date, from) <= 0) return e;
 			const prior = before.occurrence(e.date);
 			const next = after.occurrence(e.date);
 			if (!prior || !next) return e;
@@ -235,7 +239,7 @@ function reachesFollowing(
 	const until = nextRate(entry.series, from);
 	for (const date of before.originals(from)) {
 		if (date === from) continue;
-		if (until && date >= until) break;
+		if (until && compareDates(date, until) >= 0) break;
 		const old = before.occurrence(date);
 		if (!old || old.cancelled || old.patch?.paid) continue;
 		if (
