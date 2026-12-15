@@ -15,36 +15,33 @@ import {
 } from "./model.ts";
 
 // Old ledgers can identify an agreed price only through the deferral link.
-// Index active links per compiled plan. The holiday calendar decides whether
-// a cancelled date still belongs to the schedule.
-const sources = new WeakMap<
-	ReturnType<typeof compiledOf>,
-	Map<string, string>
->();
+// Index the links before checking the calendar. A regular amount edit
+// needs no deferral lookup and should not count the whole plan.
+const sources = new WeakMap<EntrySeries, Map<string, string[]>>();
 function deferredSource(
 	engine: Engine<string>,
 	series: EntrySeries,
 	date: string,
 ) {
-	const plan = compiledOf(engine, series);
-	let index = sources.get(plan);
+	let index = sources.get(series);
 	if (!index) {
-		index = new Map<string, string>();
+		index = new Map<string, string[]>();
 		for (const e of exceptionsOf(series)) {
 			const to = e.patch?.deferredTo;
 			if (!e.cancelled || !to || compareDates(e.date, to) >= 0) continue;
-			// A shortened chain can point several cancellations at one payment.
-			// The latest preceding source supplied its price, regardless of storage order.
-			const prior = index.get(to);
-			if (
-				(!prior || compareDates(prior, e.date) < 0) &&
-				plan.isOriginal(e.date)
-			)
-				index.set(to, e.date);
+			const dates = index.get(to);
+			if (dates) dates.push(e.date);
+			else index.set(to, [e.date]);
 		}
-		sources.set(plan, index);
+		// A shortened chain can point several cancellations at one payment.
+		// The latest source still on the current calendar supplied its price.
+		for (const dates of index.values())
+			dates.sort((a, b) => compareDates(b, a));
+		sources.set(series, index);
 	}
-	return index.get(date);
+	return index
+		.get(date)
+		?.find((source) => compiledOf(engine, series).isOriginal(source));
 }
 
 export function markPaid(

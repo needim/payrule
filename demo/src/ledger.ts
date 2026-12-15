@@ -1,4 +1,4 @@
-import { type Engine, isoDateAdapter } from "payrule";
+import type { Engine } from "payrule";
 import {
 	addDays,
 	addMonths,
@@ -231,6 +231,36 @@ export function daysUntil(
 		: { count: dayDiff(today, dueDate), unit: "days" };
 }
 
+// A move or exact due has its own candidate. Keep ordinary originals in
+// order so we can look past any shifted or rolled into the past.
+function* ordinaryDates(
+	entry: Entry,
+	plan: ReturnType<typeof compiledOf>,
+	today: string,
+) {
+	// An imported shift can carry an earlier original well into the future.
+	let from = today;
+	for (const change of entry.series.changes ?? []) {
+		const shift = change.shift ?? 0;
+		if (shift <= 0 || compareDates(change.from, from) >= 0) continue;
+		const first =
+			dayDiff(change.from, today) > shift
+				? addDays(today, -shift)
+				: change.from;
+		if (compareDates(first, from) < 0) from = first;
+	}
+	for (const date of plan.originals(from)) {
+		const edit = exceptionOf(entry, date);
+		if (
+			!edit?.moveTo &&
+			!edit?.dueDate &&
+			!edit?.cancelled &&
+			!edit?.patch?.paid
+		)
+			yield date;
+	}
+}
+
 export function nextDue(
 	engine: Engine<string>,
 	entries: readonly Entry[],
@@ -249,7 +279,8 @@ export function nextDue(
 						e.patch?.paid ? { date: e.date, cancelled: true } : e,
 					),
 				}
-			: compiledOf(engine, key.series);
+			: key.series;
+		// Let upcoming count only as far as the first unpaid installment.
 		return { key, series };
 	});
 	const [due] = engine.upcoming(plans, today, 1, { by: "dueDate" });
@@ -259,41 +290,43 @@ export function nextDue(
 	}
 
 	// A move or a sparse schedule can be beyond upcoming's search horizon.
-	// One future due bounds the search. A later phase or a moved payment
-	// can come first, so select by due date inside that bound.
-	const candidates: Row[] = [];
-	const horizonYear = isoDateAdapter.toParts(today).year + 1000;
-	for (const entry of ordered) {
-		const plan = compiledOf(engine, entry.series);
-		let { to } = plan.bounds();
-		if (to && isoDateAdapter.toParts(to).year < horizonYear) continue;
-		const bound = (date: string) => {
-			const row = plan.occurrence(date);
-			if (
-				!row ||
-				row.cancelled ||
-				row.patch?.paid ||
-				compareDates(row.dueDate, today) < 0
-			)
-				return false;
-			if (!to || compareDates(row.dueDate, to) < 0) to = row.dueDate;
-			return true;
-		};
-		for (const edit of exceptionsOf(entry.series))
-			if (edit.moveTo || edit.dueDate) bound(edit.date);
-		for (const date of plan.originals(today)) {
-			const edit = exceptionOf(entry, date);
-			if (edit?.moveTo || edit?.dueDate || edit?.cancelled || edit?.patch?.paid)
-				continue;
-			if (bound(date)) break;
+	// One active due bounds the search across every entry. Try nearer dates
+	// first so a later payment need not load another year's holidays.
+	const candidates: { date: string; due: () => string | undefined }[] = [];
+	for (const { key: entry, series } of plans) {
+		const plan = compiledOf(engine, series);
+		for (const edit of exceptionsOf(series)) {
+			const date = edit.dueDate ?? edit.moveTo;
+			if (edit.cancelled || !date || compareDates(date, today) < 0) continue;
+			candidates.push({ date, due: () => plan.occurrence(edit.date)?.dueDate });
 		}
-		if (!to) continue;
-		const next = plan
-			.between(today, to, { by: "dueDate" })
-			.find((row) => !row.patch?.paid);
-		if (next) candidates.push(toRow(engine, entry, next, today));
+		const dates = ordinaryDates(entry, plan, today);
+		let step = dates.next();
+		if (step.done) continue;
+		candidates.push({
+			date: step.value,
+			due() {
+				while (!step.done) {
+					const due = plan.occurrence(step.value)?.dueDate;
+					if (due && compareDates(due, today) >= 0) return due;
+					step = dates.next();
+				}
+			},
+		});
 	}
-	return candidates.sort(dueOrder)[0] ?? null;
+	for (const candidate of candidates.sort((a, b) =>
+		compareDates(a.date, b.date),
+	)) {
+		const to = candidate.due();
+		if (!to || compareDates(to, today) < 0) continue;
+		// A later phase or move can still put a payment before this bound.
+		const [next] = engine.between(plans, today, to, { by: "dueDate" });
+		if (next) {
+			const { key, ...occurrence } = next;
+			return toRow(engine, key, occurrence, today);
+		}
+	}
+	return null;
 }
 
 // Individual amounts fit in a number. A total may need bigint all the way to Intl.
