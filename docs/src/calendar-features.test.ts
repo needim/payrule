@@ -23,6 +23,18 @@ const without = createEngine({
 	calendars: { default: calendarSpec([6, 7], false) },
 });
 
+const limitedCalendar = () =>
+	createEngine({
+		calendars: {
+			default: {
+				holidays(year) {
+					if (year < 2025 || year > 2031) throw new Error("Missing holidays");
+					return [];
+				},
+			},
+		},
+	});
+
 const entry = (series: PlaygroundState["series"]): PlaygroundState => ({
 	data: {
 		name: "Rent",
@@ -35,6 +47,66 @@ const entry = (series: PlaygroundState["series"]): PlaygroundState => ({
 });
 
 describe("the playground's holidays", () => {
+	it("clears a receipt without rolling the date hidden by a move", () => {
+		const engine = limitedCalendar();
+		const date = "4026-01-01";
+		const state = entry({
+			start: date,
+			payment: { roll: "following" },
+			changes: [{ from: date, patch: { paid: true } }],
+			exceptions: [{ date, moveTo: "2026-01-03", patch: { paid: true } }],
+		});
+		const unpaid = applyOp(state, { type: "paid", date, paid: false }, engine);
+		expect(engine.compile(unpaid.series).occurrence(date)).toMatchObject({
+			date: "2026-01-03",
+			dueDate: "2026-01-05",
+			patch: { paid: false },
+		});
+	});
+
+	it("can move a payment back without rolling the superseded date", () => {
+		const engine = limitedCalendar();
+		const date = "2026-01-01";
+		const state = entry({
+			start: date,
+			payment: { roll: "following" },
+			exceptions: [{ date, moveTo: "4026-01-01", patch: { paid: true } }],
+		});
+		const moved = applyOp(
+			state,
+			{ type: "editOnly", date, moveTo: "2026-01-03", patch: {} },
+			engine,
+		);
+		expect(engine.compile(moved.series).occurrence(date)).toMatchObject({
+			date: "2026-01-03",
+			dueDate: "2026-01-05",
+			patch: { paid: true },
+		});
+	});
+
+	it("marks only active payments through the chosen date without rolling cancelled moves", () => {
+		const engine = limitedCalendar();
+		const start = "2026-01-01";
+		const state = entry({
+			start,
+			rule: { freq: "daily", count: 4 },
+			payment: { roll: "following" },
+			exceptions: [
+				{ date: start, cancelled: true },
+				{ date: start + "T10:00Z", cancelled: false },
+				{ date: "2026-01-02", cancelled: true, moveTo: "4026-01-01" },
+			],
+		});
+		const paid = applyOp(
+			state,
+			{ type: "paidUpTo", date: "2026-01-03" },
+			engine,
+		);
+		expect(
+			paid.series.exceptions?.filter((e) => e.patch?.paid).map((e) => e.date),
+		).toEqual([start, "2026-01-03"]);
+	});
+
 	it("uses the civil leap day for the rule and shift labels of a timestamped change", () => {
 		const start = "2024-02-29T23:30:00-05:00";
 		const state = entry({
@@ -323,17 +395,7 @@ describe("postponing to the end", () => {
 	it.each(["0026-02-01", "4026-02-01"])(
 		"postpones without loading holidays for a cancelled move to %s",
 		(moveTo) => {
-			const engine = createEngine({
-				calendars: {
-					default: {
-						holidays(year) {
-							if (year < 2025 || year > 2031)
-								throw new Error("Missing holidays");
-							return [];
-						},
-					},
-				},
-			});
+			const engine = limitedCalendar();
 			const date = "2026-01-01";
 			const state = entry({
 				start: date,
@@ -615,6 +677,31 @@ describe("the week start in the schedule form", () => {
 });
 
 describe("the cash flow's next payments", () => {
+	it.each(["entry", "change"])(
+		"ignores a distant move inheriting paid from the %s",
+		(source) => {
+			const start = "2026-01-01";
+			const series = {
+				start,
+				rule: { freq: "daily", count: 2 },
+				payment: { roll: "following" },
+				changes:
+					source === "change" ? [{ from: start, patch: { paid: true } }] : [],
+				exceptions: [
+					{ date: start, moveTo: "2033-01-01" },
+					{ date: "2026-01-02", moveTo: "2026-01-03", patch: { paid: false } },
+				],
+			} as const;
+			const next = nextUnpaid(
+				limitedCalendar(),
+				[{ key: "bill", series }],
+				start,
+				(o) => !(o.patch?.paid ?? source === "entry"),
+			);
+			expect(next.map((o) => o.dueDate)).toEqual(["2026-01-05"]);
+		},
+	);
+
 	it.each([10, 12])(
 		"stops at the end of twelve installments with %i paid ahead",
 		(paid) => {

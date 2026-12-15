@@ -168,6 +168,17 @@ const needsActivePayment = (op: Op) =>
 	op.type === "deleteOnly" ||
 	op.type === "undo";
 
+// Cancellation belongs to the original day. Resolving the occurrence here
+// would also roll a date that may be cancelled or about to be replaced.
+function cancelledDates(state: PlaygroundState) {
+	const dates = new Set<string>();
+	for (const { date, cancelled } of state.series.exceptions ?? []) {
+		if (cancelled === true) dates.add(storyDay(date));
+		else if (cancelled === false) dates.delete(storyDay(date));
+	}
+	return dates;
+}
+
 // Restore acts on a cancellation. A temporary end can hide a cancelled
 // installment and all later payments until Resume.
 export const targetsPayment = (op: Op) =>
@@ -445,7 +456,7 @@ function applyStep(
 		}
 		// Removing Restore or reviving a skipped postponement can leave the
 		// original cancelled. A payment action cannot implicitly restore it.
-		if (needsActivePayment(op) && plan.occurrence(target)?.cancelled)
+		if (needsActivePayment(op) && cancelledDates(state).has(target))
 			throw new Error(
 				isPostponed(state, target)
 					? POSTPONED_HINT
@@ -491,9 +502,10 @@ function applyResolved(
 			return setPaid(engine, state, op.date, op.paid);
 		case "paidUpTo": {
 			const compiled = engine.compile(state.series);
+			const cancelled = cancelledDates(state);
 			const paid = [];
 			for (const original of compiled.originals()) {
-				if (!compiled.occurrence(original)?.cancelled)
+				if (!cancelled.has(original))
 					paid.push({ date: original, patch: { paid: true } });
 				if (compareDates(original, op.date) >= 0) break;
 			}

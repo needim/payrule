@@ -444,11 +444,7 @@ export function setPaid(
 	// Usually clearing the flag is enough. A shared entry may inherit "paid"
 	// from the entry itself or from a change that applies to several dates.
 	const inherited =
-		!paid &&
-		(engine
-			.compile({ ...state.series, exceptions: undefined })
-			.occurrence(original)?.patch?.paid ??
-			state.data.paid);
+		!paid && (termsAt(state.series, original).patch.paid ?? state.data.paid);
 	return editException(
 		engine,
 		state,
