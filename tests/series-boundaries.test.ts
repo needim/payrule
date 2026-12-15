@@ -231,6 +231,50 @@ describe("bounds and calendar coverage", () => {
 		expect(() => plan.isOriginal(start)).toThrow("Calendar unavailable");
 	});
 
+	it("stops checking the due date once it depends on a day outside coverage", () => {
+		const years: number[] = [];
+		const local = createEngine({
+			calendars: {
+				default: {
+					covers: { from: start, to: "2026-12-31" },
+					holidays(year) {
+						years.push(year);
+						throw new Error("Missing holidays for " + year);
+					},
+				},
+			},
+		});
+		const december = "2026-12-31";
+		const grace = local.compile({
+			start: december,
+			payment: { grace: 1, graceUnit: "businessDays" },
+		});
+		const moved = local.compile({
+			start,
+			rule: { freq: "monthly", count: 3 },
+			payment: { roll: "following" },
+			exceptions: [
+				{ date: start, moveTo: "2031-01-06" },
+				{ date: "2026-02-01", dueDate: "2031-01-06" },
+				{ date: "2026-03-01", moveTo: "2025-12-31" },
+			],
+		});
+		expect(grace.provisional(december)).toBe(true);
+		expect(moved.provisional(start)).toBe(true);
+		expect(moved.provisional("2026-02-01")).toBe(false);
+		expect(moved.provisional("2026-03-01")).toBe(true);
+		expect(years).toEqual([]);
+		// The actual due date still needs the calendar, as does a covered weekday.
+		expect(() => grace.occurrence(december)).toThrow(
+			"Missing holidays for 2026",
+		);
+		expect(() =>
+			local
+				.compile({ start, payment: { roll: "following" } })
+				.provisional(start),
+		).toThrow("Missing holidays for 2025");
+	});
+
 	it("does not trace substitutes from a distant coverage boundary for an already provisional date", () => {
 		const date = "2026-06-01";
 		for (const year of [2012, 2040]) {

@@ -546,6 +546,7 @@ function seriesView<D, P>(
 			if (!segment) return false;
 			let lo = segment.countFrom;
 			let hi = Number.NEGATIVE_INFINITY;
+			const covered = () => lo >= covers.from && hi <= covers.to;
 			const see = (day: EpochDay) => {
 				lo = Math.min(lo, day);
 				hi = Math.max(hi, day);
@@ -568,7 +569,9 @@ function seriesView<D, P>(
 			if (exception?.dueDate == null) {
 				const isHoliday = (day: EpochDay) => {
 					see(day);
-					return calendar.isHoliday(day);
+					// Once the answer is provisional the due date is immaterial.
+					// Don't ask a provider for holidays it may not know.
+					return covered() && calendar.isHoliday(day);
 				};
 				dueDay(exception?.moveTo ?? original + segment.shift, segment.policy, {
 					...calendar,
@@ -577,14 +580,14 @@ function seriesView<D, P>(
 				});
 			}
 			// No substitute history is needed once a day is outside coverage.
-			if (lo < covers.from || hi > covers.to) return true;
+			if (!covered()) return true;
 			if (calendar.observes && lo <= hi) {
 				if (calendar.substituteUncertain(lo)) return true;
 				// A nearest weekday can depend on the weekend on either side of the range.
 				while (lo >= covers.from && calendar.isWeekend(lo - 1)) lo--;
 				while (hi <= covers.to && calendar.isWeekend(hi + 1)) hi++;
 			}
-			return lo < covers.from || hi > covers.to;
+			return !covered();
 		},
 
 		orphans() {
