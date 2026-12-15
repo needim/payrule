@@ -130,6 +130,10 @@ export function queries<D>(
 			key: K;
 		}[] = [];
 		const byDue = options?.by === "dueDate";
+		// An application's filter can forward upcoming's tentative window
+		// through engine.between. Let the series handle the probe so holiday
+		// lookups and date conversion can still narrow to the needed rows.
+		const forwarded = limit === Infinity && options && probing.has(options);
 		let onFirstDay = 0;
 		const add = (day: EpochDay, build: () => Occurrence<D, P>, key: K) => {
 			if (day === lo) onFirstDay++;
@@ -140,7 +144,7 @@ export function queries<D>(
 			// already selected on the earliest day of this window.
 			const remaining = limit - onFirstDay;
 			if (remaining <= 0) break;
-			if (days) {
+			if (days && !forwarded) {
 				const collect = limit === Infinity ? days.collect : days.navigate;
 				for (const hit of collect(
 					lo,
@@ -183,7 +187,7 @@ export function queries<D>(
 				const from = edge(first, -1);
 				const to = edge(last, 1);
 				const read = () => {
-					if (!probe) return series.between(from, to, options);
+					if (!probe) return (days ?? series).between(from, to, options);
 					const range = copyFields(options ?? {}, ["by", "includeCancelled"]);
 					probing.add(range);
 					try {

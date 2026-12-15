@@ -78,21 +78,27 @@ describe("upcoming", () => {
 
 	it("can filter earlier payments before an unrepresentable due date", () => {
 		const start = "+999999-12-28";
-		const plan = engine.compile<Bill>({
+		const input: Series<string, Bill> = {
 			start,
 			rule: { freq: "daily", count: 3 },
 			payment: { grace: 2 },
 			exceptions: [{ date: start, patch: { paid: true } }],
-		});
-		const between: typeof plan.between = (...args) =>
-			plan.between(...args).filter((o) => !o.patch?.paid);
-		const entries = [{ key: "rent", series: { between } }];
-		expect(engine.upcoming(entries, start, 1)).toMatchObject([
-			{ key: "rent", date: "+999999-12-29", dueDate: "+999999-12-31" },
-		]);
-		expect(() => engine.upcoming(entries, start, 2)).toThrow(
-			"ISO year out of range",
-		);
+		};
+		const plan = engine.compile(input);
+		for (const keyed of [false, true]) {
+			const between: typeof plan.between = (...args) =>
+				(keyed
+					? engine.between([{ key: 1, series: input }], ...args)
+					: plan.between(...args)
+				).filter((o) => !o.patch?.paid);
+			const entries = [{ key: "rent", series: { between } }];
+			expect(engine.upcoming(entries, start, 1)).toMatchObject([
+				{ key: "rent", date: "+999999-12-29", dueDate: "+999999-12-31" },
+			]);
+			expect(() => engine.upcoming(entries, start, 2)).toThrow(
+				"ISO year out of range",
+			);
+		}
 	});
 
 	it("narrows synthetic range ends for a custom adapter without retrying caller errors", () => {
@@ -1224,6 +1230,39 @@ describe("materializing only the payments selected", () => {
 		expect(plan.next("2026-01-15")?.originalDate).toBe("2026-01-16");
 		expect(() => plan.upcoming("2026-01-16", 2)).toThrow("Unneeded year 2030");
 		expect(plan.previous("2026-01-23")?.date).toBe("2026-01-22");
+	});
+
+	it("narrows filters that forward a keyed range before loading the next holiday year", () => {
+		const start = "2026-12-01";
+		const series: Series<string, Bill> = {
+			start,
+			rule: { freq: "daily" },
+			payment: { roll: "preceding" },
+			exceptions: [{ date: start, patch: { paid: true } }],
+		};
+		const options = Object.freeze({ by: "dueDate" } as const);
+		for (const raw of [true, false]) {
+			const local = only2026();
+			const plan = local.compile(series);
+			const items = [{ key: 1, series: raw ? series : plan }];
+			const between: typeof plan.between = (...args) =>
+				local.between(items, ...args).filter((o) => !o.patch?.paid);
+			const filtered = [{ key: "rent", series: { between } }];
+			expect(
+				local
+					.upcoming(filtered, start, 2, options)
+					.map((o) => [o.key, o.dueDate]),
+			).toEqual([
+				["rent", "2026-12-02"],
+				["rent", "2026-12-03"],
+			]);
+			expect(() => local.upcoming(filtered, "2026-12-31", 1, options)).toThrow(
+				"Unneeded year 2028",
+			);
+			expect(() => local.between(items, start, "2026-12-31", options)).toThrow(
+				"Unneeded year 2028",
+			);
+		}
 	});
 
 	it("keeps forwarded range filters within the holiday years needed for the next due payment", () => {
