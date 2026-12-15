@@ -23,7 +23,6 @@ import {
 	type Entry,
 	type Kind,
 	PEOPLE,
-	planRule,
 	REPEATS,
 	type Repeat,
 	type Roll,
@@ -168,10 +167,13 @@ function EntryForm({
 	const conflictMessage = useRef<HTMLParagraphElement>(null);
 
 	let preview: ReturnType<typeof previewEdit> | undefined;
+	let schedule: ReturnType<typeof previewDates> | undefined;
 	let conflict: string | undefined;
-	if (locked && entry && !once && !ended && valid) {
+	if (!ended && countValid) {
 		try {
-			preview = previewEdit(engine, entry, clean, today);
+			if (!locked || once)
+				schedule = previewDates(engine, entry, clean, today, 3);
+			else if (valid) preview = previewEdit(engine, entry, clean, today);
 		} catch (error) {
 			if (!(error instanceof PayruleError)) throw error;
 			conflict =
@@ -198,7 +200,9 @@ function EntryForm({
 
 		apply(
 			entry
-				? (preview?.saved ?? updateEntry(engine, entry, clean, today))
+				? (preview?.saved ??
+						schedule?.saved ??
+						updateEntry(engine, entry, clean, today))
 				: createEntry(
 						crypto.getRandomValues(new Uint32Array(4)).join("-"),
 						clean,
@@ -385,13 +389,13 @@ function EntryForm({
 													.filter(Boolean)
 													.join(", ")}
 									</p>
-								) : locked && !once ? null : (
+								) : schedule ? (
 									<>
 										<p className="mw-preview-text">
 											<Sparkles size={15} aria-hidden="true" />
-											{f.sentence(planRule(draft.plan), draft.start)}
+											{f.sentence(schedule.rule, draft.start)}
 										</p>
-										{previewDates(engine, draft, 3).map((o) => (
+										{schedule.dates.map((o) => (
 											<Fact key={o.originalDate} label={f.fullDay(o.date)}>
 												{o.dueDate !== o.date && (
 													<span className="mw-chip" data-mark="moved">
@@ -401,7 +405,7 @@ function EntryForm({
 											</Fact>
 										))}
 									</>
-								)}
+								) : null}
 							</Group>
 						)}
 					</>

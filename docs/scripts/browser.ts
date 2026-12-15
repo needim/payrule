@@ -693,6 +693,33 @@ void test("a rejected grace period cannot make the story unreadable", async (t) 
 	await page.getByRole("heading", { name: "Phone", exact: true }).waitFor();
 });
 
+void test("renaming a bill previews and saves its imported grace period", async (t) => {
+	const page = await visit(t, "/demo/", {
+		id: "rent",
+		name: "Rent",
+		person: "Can",
+		kind: "expense",
+		amount: 1000,
+		plan: { repeat: "monthly", roll: "none", count: 2 },
+		series: {
+			start: "2026-01-05",
+			rule: { freq: "monthly", count: 2 },
+			payment: { grace: 3 },
+		},
+	});
+	await page.locator(".mw-row-open").first().click();
+	await page.getByRole("button", { name: "Edit entry" }).click();
+	const form = page.locator(".mw-form");
+	await form.getByRole("textbox", { name: "Name", exact: true }).fill("Flat");
+	await form.getByText("due 8 Jan", { exact: true }).waitFor();
+	await form.getByText("due 8 Feb", { exact: true }).waitFor();
+	await page.getByRole("button", { name: "Save", exact: true }).click();
+	const row = page.getByRole("button", { name: /Flat.*8 Jan/ });
+	await row.waitFor();
+	await page.reload();
+	await row.waitFor();
+});
+
 void test("invalid installment counts survive blur and leave the draft editable", async (t) => {
 	const page = await visit(t, "/demo/");
 	await page.locator(".mw-row-open").last().click();

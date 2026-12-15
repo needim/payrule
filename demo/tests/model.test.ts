@@ -1,5 +1,10 @@
 import { describe, expect, test } from "vite-plus/test";
-import { draftOf, previewEdit, updateEntry } from "../src/entry-form.ts";
+import {
+	draftOf,
+	previewDates,
+	previewEdit,
+	updateEntry,
+} from "../src/entry-form.ts";
 import {
 	around,
 	forecast,
@@ -298,6 +303,183 @@ describe("editing an occurrence", () => {
 });
 
 describe("saving the form", () => {
+	test.each(["monthly", "once"] as const)(
+		"renaming a %s bill preserves its grace period across New Year",
+		(repeat) => {
+			const start = "2026-12-30";
+			const initial = createEntry("bill", {
+				...rent,
+				start,
+				plan: { repeat, roll: "none", count: null },
+			});
+			const bill = {
+				...initial,
+				series: { ...initial.series, payment: { grace: 3 } },
+			};
+			const entry =
+				repeat === "once" ? markPaid(engine, bill, start, true) : bill;
+			const draft = draftOf(engine, entry, today);
+			const { saved, first, change } = previewEdit(
+				engine,
+				entry,
+				{ ...draft, name: "Bill" },
+				today,
+			);
+			expect(saved.name).toBe("Bill");
+			expect(change).toEqual({ changed: 0, added: 0, removed: 0 });
+			expect(first?.dueDate).toBe("2027-01-02");
+			expect(dates(saved, "2026-12")).toEqual([]);
+			expect(dates(saved, "2027-01")).toEqual([
+				[start, "2027-01-02", 1000, repeat === "once" ? "paid" : "upcoming"],
+			]);
+			const rolled = updateEntry(
+				engine,
+				entry,
+				{
+					...draft,
+					plan: { ...draft.plan, roll: "following" },
+				},
+				today,
+			);
+			expect(dates(rolled, "2027-01")[0]?.[1]).toBe("2027-01-04");
+		},
+	);
+
+	test.each([3, null])("a count of %s keeps both monthly paydays", (count) => {
+		const start = "2027-02-01";
+		const bill = createEntry("bill", {
+			...rent,
+			start,
+			plan: { repeat: "monthly", roll: "none", count: 4 },
+		});
+		const entry = {
+			...bill,
+			series: {
+				...bill.series,
+				rule: { freq: "monthly" as const, byMonthDay: [1, 15], count: 4 },
+			},
+		};
+		const draft = {
+			...draftOf(engine, entry, today),
+			plan: { ...entry.plan, count },
+		};
+		const preview = previewDates(engine, entry, draft, today, 5);
+		const expected = [
+			"2027-02-01",
+			"2027-02-15",
+			"2027-03-01",
+			"2027-03-15",
+			"2027-04-01",
+		];
+		expect(preview.dates.map((row) => row.date)).toEqual(
+			expected.slice(0, count ?? 5),
+		);
+		const saved = updateEntry(engine, entry, draft, today);
+		expect(saved).toEqual(preview.saved);
+		expect(engine.compile(saved.series).size()).toBe(count);
+		expect(entry.series.rule.count).toBe(4);
+	});
+
+	test("a date change cannot drop every payment of an imported fixed-end rule", () => {
+		const start = "2027-02-15";
+		const bill = createEntry("bill", { ...rent, start });
+		const entry = {
+			...bill,
+			series: {
+				...bill.series,
+				rule: {
+					freq: "monthly" as const,
+					byMonthDay: [15],
+					until: "2027-03-18",
+				},
+			},
+		};
+		const draft = draftOf(engine, entry, today);
+		for (const date of ["2027-03-16", "2027-04-15"]) {
+			const edit = { ...draft, start: date };
+			expect(() => updateEntry(engine, entry, edit, today)).toThrow(/schedule/);
+			expect(() => previewDates(engine, entry, edit, today, 3)).toThrow(
+				/schedule/,
+			);
+		}
+	});
+
+	test.each(["monthly", "once"] as const)(
+		"a %s roll edit retains the grace period in effect for the next payment",
+		(repeat) => {
+			const start = "2026-12-30";
+			const initial = createEntry("bill", {
+				...rent,
+				start,
+				plan: { ...rent.plan, repeat, roll: "none" },
+			});
+			const entry = {
+				...initial,
+				series: engine.editFollowing(initial.series, start, {
+					payment: { grace: 3 },
+				}),
+			};
+			const draft = draftOf(engine, entry, today);
+			const { saved, first } = previewEdit(
+				engine,
+				entry,
+				{
+					...draft,
+					plan: { ...draft.plan, roll: "following" },
+				},
+				today,
+			);
+			expect(first?.dueDate).toBe("2027-01-04");
+			expect(dates(saved, "2027-01")[0]?.[1]).toBe("2027-01-04");
+		},
+	);
+
+	test.each(["2026-12-15", "2027-01-10"])(
+		"a one-off moved to %s keeps its dated terms and receipt in the preview",
+		(date) => {
+			const start = "2026-12-30";
+			const initial = createEntry("bill", {
+				...rent,
+				start,
+				plan: { repeat: "once", roll: "none", count: null },
+			});
+			const entry = markPaid(
+				engine,
+				{
+					...initial,
+					series: {
+						...initial.series,
+						until: start,
+						changes: [
+							{ from: start, payment: { grace: 3 }, patch: { amount: 700 } },
+						],
+					},
+				},
+				start,
+				true,
+			);
+			const draft = {
+				...draftOf(engine, entry, today),
+				start: date,
+				amount: 800,
+			};
+			const preview = previewDates(engine, entry, draft, today, 3);
+			const due = date === "2026-12-15" ? "2026-12-18" : "2027-01-13";
+			expect(preview.dates).toMatchObject([
+				{
+					originalDate: start,
+					date,
+					dueDate: due,
+					patch: { amount: 800, paid: true },
+				},
+			]);
+			const saved = updateEntry(engine, entry, draft, today);
+			expect(preview.saved).toEqual(saved);
+			expect(dates(saved, due.slice(0, 7))).toEqual([[date, due, 800, "paid"]]);
+			expect(draftOf(engine, saved, today)).toEqual(draft);
+		},
+	);
+
 	test("an untouched entry is rewritten whole before its first payment", () => {
 		const entry = createEntry("a", rent);
 		const next = updateEntry(

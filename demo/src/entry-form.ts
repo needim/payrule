@@ -1,4 +1,10 @@
-import { type CompiledSeries, type Engine, type Series } from "payrule";
+import {
+	type CompiledSeries,
+	type Engine,
+	PayruleError,
+	type Series,
+} from "payrule";
+import { orderedChanges } from "../../shared/ordered-changes.ts";
 import { addDays, yearAheadEnd } from "./dates.ts";
 import {
 	type Entry,
@@ -12,7 +18,6 @@ import {
 	exceptionsOf,
 	exceptionOf,
 	untouched,
-	createEntry,
 	newSeries,
 	planPayment,
 	planRule,
@@ -90,6 +95,17 @@ export const nextPayment = (
 const oneOffDate = (engine: Engine<string>, { series }: Entry) =>
 	compiledOf(engine, series).occurrence(series.start)?.date ?? series.start;
 
+// The form edits the roll convention. Keep any grace period in force on
+// this original, including a dated policy that replaced the initial one.
+function withRoll(series: EntrySeries, from: string, plan: Draft["plan"]) {
+	let policy = series.payment;
+	for (const change of orderedChanges(series)) {
+		if (change.from > from) break;
+		if (change.payment !== undefined) policy = change.payment;
+	}
+	return { ...policy, ...planPayment(plan) };
+}
+
 export function draftOf(
 	engine: Engine<string>,
 	entry: Entry,
@@ -126,20 +142,58 @@ export function updateEntry(
 		kind: draft.kind,
 		person: draft.person,
 	};
-	if (!isLocked(engine, entry, today)) return createEntry(entry.id, draft);
+	if (!isLocked(engine, entry, today)) {
+		const { plan, start, amount } = draft;
+		const repeatChanged = plan.repeat !== entry.plan.repeat;
+		const series = { ...entry.series, start };
+		if (repeatChanged) series.rule = planRule(plan);
+		else if (plan.count !== entry.plan.count && series.rule) {
+			// A new count replaces the end without changing an imported cadence.
+			series.rule = { ...series.rule };
+			delete series.rule.until;
+			if (plan.count === null) delete series.rule.count;
+			else series.rule.count = plan.count;
+		}
+		if (repeatChanged || plan.roll !== entry.plan.roll)
+			series.payment = withRoll(entry.series, start, plan);
+		if (
+			start !== entry.series.start &&
+			series.rule?.until != null &&
+			compiledOf(engine, series).originals().next().done
+		)
+			throw new PayruleError("The new schedule would remove every payment");
+		return { ...base, amount, plan, series };
+	}
 
 	if (entry.plan.repeat === "once") {
 		const from = entry.series.start;
 		const dateChanged = draft.start !== oneOffDate(engine, entry);
 		const start = dateChanged ? draft.start : from;
 		const plan = { ...entry.plan, roll: draft.plan.roll };
+		const changed = draft.amount !== amountOn(engine, entry, from);
+		// An imported one-off can have dated terms or an end. Keep its original
+		// key so a new date cannot strand those terms or fall beyond the end.
+		if (entry.series.changes?.length || entry.series.until != null) {
+			let series = entry.series;
+			if (plan.roll !== entry.plan.roll)
+				series = engine.editFollowing(series, from, {
+					payment: withRoll(series, from, plan),
+				});
+			if (dateChanged || changed)
+				series = engine.editOccurrence(series, from, {
+					...(dateChanged && { moveTo: start }),
+					...(changed && { patch: { amount: draft.amount } }),
+				});
+			return { ...base, plan, series };
+		}
 		let series: EntrySeries = {
 			...entry.series,
 			start,
-			payment: planPayment(plan),
+			...(plan.roll !== entry.plan.roll && {
+				payment: withRoll(entry.series, from, plan),
+			}),
 		};
 		// The payment's own amount (one paid differently) stays unless the form changes it.
-		const changed = draft.amount !== amountOn(engine, entry, from);
 		if (exceptionOf(entry, from)) {
 			// A new one-off date supersedes an earlier move.
 			if (start !== from) series = engine.moveException(series, from, start);
@@ -188,7 +242,7 @@ export function updateEntry(
 	const rule = planRule({ ...plan, count: null });
 	if (repeatChanged && rule) {
 		series = engine.rescheduleFrom(series, from, rule, {
-			payment: planPayment(plan),
+			payment: withRoll(series, from, plan),
 			...(amountChanged &&
 				selected === from && { patch: { amount: draft.amount } }),
 		});
@@ -200,7 +254,9 @@ export function updateEntry(
 			...(amountChanged && { newPrice: draft.amount }),
 		});
 	} else if (rollChanged)
-		series = engine.editFollowing(series, from, { payment: planPayment(plan) });
+		series = engine.editFollowing(series, from, {
+			payment: withRoll(series, from, plan),
+		});
 
 	protectPast(engine, entry, series, from, today);
 	return { ...base, plan, series };
@@ -331,10 +387,17 @@ export function previewEdit(
 
 export function previewDates(
 	engine: Engine<string>,
+	entry: Entry | undefined,
 	draft: Draft,
+	today: string,
 	count: number,
-): EntryOccurrence[] {
-	return engine
-		.compile(newSeries(draft.start, draft.plan))
-		.upcoming(draft.start, count, { by: "date" });
+) {
+	const saved = entry && updateEntry(engine, entry, draft, today);
+	const series = saved?.series ?? newSeries(draft.start, draft.plan);
+	const plan = compiledOf(engine, series);
+	return {
+		saved,
+		rule: series.rule ?? null,
+		dates: plan.upcoming(plan.bounds().from, count, { by: "date" }),
+	};
 }
