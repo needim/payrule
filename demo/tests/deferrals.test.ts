@@ -4,6 +4,7 @@ import {
 	draftOf,
 	isLocked,
 	nextPayment,
+	previewDates,
 	previewEdit,
 	updateEntry,
 } from "../src/entry-form.ts";
@@ -76,6 +77,175 @@ function active(entry: Entry, calendar = engine) {
 			: [[date, item.patch?.amount ?? entry.amount, item.patch?.paid ?? false]];
 	});
 }
+
+describe("the entry form on leap day", () => {
+	const day = "2028-02-01";
+	const leap = "2028-02-29";
+	const limited = createEngine({
+		calendars: {
+			tr: {
+				holidays(year) {
+					if (year > 2031) throw new Error("Missing holiday year " + year);
+					return [];
+				},
+			},
+		},
+	});
+	it.each([
+		["monthly", ["2028-02-29", "2028-03-29", "2028-05-01"]],
+		["monthEnd", ["2028-02-29", "2028-03-31", "2028-05-01"]],
+		["yearly", ["2028-02-29", "2029-02-28", "2030-02-28"]],
+		["firstBusinessDay", ["2028-03-01", "2028-04-03", "2028-05-01"]],
+		["lastBusinessDay", ["2028-02-29", "2028-03-31", "2028-04-28"]],
+	] as const)(
+		"previews three %s payments without rolling the last installment",
+		(repeat, expected) => {
+			const base = loan(repeat, leap, 120, "following");
+			const draft = { ...draftOf(makeEngine(false), base, day), amount: 1350 };
+			for (const entry of [
+				undefined,
+				base,
+				loan("monthly", leap, 120, "following"),
+			]) {
+				const preview = previewDates(limited, entry, draft, day, 3);
+				expect(preview.dates.map((row) => row.dueDate)).toEqual(expected);
+				expect(preview.rule?.count).toBe(120);
+				if (!entry) continue;
+				expect(draftOf(limited, entry, day).amount).toBe(1000);
+				const saved = updateEntry(limited, entry, draft, day);
+				expect(saved).toEqual(preview.saved);
+				expect(saved.amount).toBe(1350);
+				const full = makeEngine(false).compile(saved.series);
+				expect(full.size()).toBe(120);
+				expect(
+					preview.dates.map((x) => full.occurrence(x.originalDate)?.dueDate),
+				).toEqual(expected);
+			}
+		},
+	);
+	it("leaves the imported end intact when previewing annual payments", () => {
+		const base = loan("monthly", leap, null, "following");
+		const entry = {
+			...base,
+			series: {
+				...base.series,
+				rule: { freq: "monthly" as const, until: "2040-02-29" },
+			},
+		};
+		const draft = {
+			...draftOf(limited, entry, day),
+			plan: { ...entry.plan, repeat: "yearly" as const },
+		};
+		const preview = previewDates(limited, entry, draft, day, 3);
+		expect(preview.dates.map((x) => x.date)).toEqual([
+			"2028-02-29",
+			"2029-02-28",
+			"2030-02-28",
+		]);
+		expect(preview.saved?.series.rule?.until).toBe("2040-02-29");
+	});
+	it.each([
+		["firstBusinessDay", "2028-03-01", "2028-04-03", "2028-05-01"],
+		["lastBusinessDay", "2028-02-29", "2028-04-28", "2028-05-31"],
+	] as const)(
+		"opens a %s loan with past and paid installments using only nearby holidays",
+		(repeat, first, current, next) => {
+			const now = "2028-04-01";
+			const base = loan(repeat, leap, 120);
+			const full = makeEngine(false);
+			const paid = markPaid(
+				full,
+				markPaid(full, base, first, true),
+				current,
+				true,
+			);
+			for (const entry of [base, paid]) {
+				expect(nextPayment(limited, entry, now)).toBe(current);
+				const draft = draftOf(limited, entry, now);
+				const preview = previewEdit(limited, entry, draft, now);
+				expect(preview.first?.dueDate).toBe(entry === base ? current : next);
+				expect(preview.saved).toEqual(entry);
+				const raise = { ...draft, amount: 1550 };
+				const raised = previewEdit(limited, entry, raise, now);
+				expect(raised.saved).toEqual(updateEntry(limited, entry, raise, now));
+				expect(raised.change).toEqual({
+					changed: entry === base ? 12 : 11,
+					added: 0,
+					removed: 0,
+				});
+				const plan = full.compile(raised.saved.series);
+				expect(plan.size()).toBe(120);
+				expect(plan.occurrence(next)?.patch?.amount).toBe(1550);
+				if (entry === paid)
+					expect(plan.occurrence(current)?.patch).toEqual({ paid: true });
+			}
+		},
+	);
+	it("keeps an advance receipt intact when previewing a rate or roll change", () => {
+		const now = "2028-04-01";
+		const full = makeEngine(false);
+		const entry = markPaid(
+			full,
+			loan("firstBusinessDay", leap, 120),
+			"2028-05-01",
+			true,
+		);
+		const draft = draftOf(limited, entry, now);
+		const raise = { ...draft, amount: 1550 };
+		const raised = previewEdit(limited, entry, raise, now);
+		expect(raised.saved).toEqual(updateEntry(limited, entry, raise, now));
+		expect(raised.change.changed).toBe(11);
+		const plan = full.compile(raised.saved.series);
+		expect(plan.occurrence("2028-04-03")?.patch?.amount).toBe(1550);
+		expect(plan.occurrence("2028-05-01")?.patch).toMatchObject({
+			paid: true,
+			amount: 1000,
+		});
+		expect(plan.occurrence("2028-06-01")?.patch?.amount).toBe(1550);
+		const rolled = {
+			...draft,
+			plan: { ...draft.plan, roll: "following" as const },
+		};
+		expect(previewEdit(limited, entry, rolled, now).saved).toEqual(
+			updateEntry(limited, entry, rolled, now),
+		);
+	});
+	it("checks a later original brought into the past before applying a raise", () => {
+		const now = "2028-04-01";
+		const entry = moveOccurrence(
+			makeEngine(false),
+			loan("firstBusinessDay", leap, 120),
+			"2028-05-01",
+			"2028-03-31",
+		);
+		const raise = { ...draftOf(limited, entry, now), amount: 1550 };
+		for (const edit of [previewEdit, updateEntry])
+			expect(() => edit(limited, entry, raise, now)).toThrow(
+				"would rewrite a past payment",
+			);
+	});
+	it("previews sparse imported installments beyond the upcoming search window", () => {
+		const base = loan("yearly");
+		const entry = only(
+			load({
+				...base,
+				series: {
+					...base.series,
+					rule: { freq: "yearly", interval: 1026, count: 3 },
+				},
+			}),
+		);
+		const draft = draftOf(engine, entry, today);
+		expect(previewDates(engine, entry, draft, today, 0).dates).toEqual([]);
+		expect(() => previewDates(engine, entry, draft, today, 0.5)).toThrow(
+			/count/,
+		);
+		expect(
+			previewDates(engine, entry, draft, today, 3).dates.map((row) => row.date),
+		).toEqual([jan, "3052-01-05", "4078-01-05"]);
+	});
+});
+
 describe("editing payments across the four-digit year boundary", () => {
 	const first = "9999-12-02";
 	const second = "+010000-01-02";

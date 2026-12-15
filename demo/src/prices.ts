@@ -8,6 +8,8 @@ import {
 	type Patch,
 	hasPersonalAmount,
 	compiledOf,
+	compiledThrough,
+	occurrenceAt,
 	exceptionsOf,
 	exceptionOf,
 	withSeries,
@@ -220,7 +222,6 @@ function keepPaidPrices(
 	const exceptions = exceptionsOf(series);
 	if (!exceptions.some((e) => e.patch?.paid && compareDates(e.date, from) > 0))
 		return series;
-	const before = compiledOf(engine, entry.series);
 	// A raise changes one span of the tariff. Resolve the rates by original
 	// date so a receipt never needs a holiday lookup just to read its price.
 	let previousRate = entry.amount;
@@ -239,7 +240,10 @@ function keepPaidPrices(
 			)
 				return e;
 			const amount = exceptionOf(entry, e.date)?.patch?.amount ?? previousRate;
-			if (amount === (e.patch.amount ?? newRate) || !before.isOriginal(e.date))
+			if (
+				amount === (e.patch.amount ?? newRate) ||
+				!compiledThrough(engine, entry.series, e.date).isOriginal(e.date)
+			)
 				return e;
 			return { ...e, patch: { ...e.patch, amount, paidAmount: amount } };
 		}),
@@ -303,7 +307,7 @@ export function changeAmount(
 	scope: Scope,
 	today?: string,
 ): Entry {
-	const current = compiledOf(engine, entry.series).occurrence(date);
+	const current = occurrenceAt(engine, entry.series, date);
 	const unchanged =
 		current && amount === (current.patch?.amount ?? entry.amount);
 	const patch = exceptionOf(entry, date)?.patch;
@@ -331,7 +335,8 @@ export function changeAmount(
 		series = engine.editOccurrence(series, date, {
 			unset: ["amount", "deferredAmount", "paidAmount"],
 		});
-	const underlying = compiledOf(engine, series).occurrence(date);
+	const underlying =
+		series === entry.series ? current : occurrenceAt(engine, series, date);
 	const rateChanged =
 		!underlying || (underlying.patch?.amount ?? entry.amount) !== amount;
 	if (rateChanged)

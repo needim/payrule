@@ -16,6 +16,7 @@ import {
 	FIRST_ISO_DAY,
 	amountOn,
 	compiledOf,
+	occurrenceAt,
 	exceptionsOf,
 	exceptionOf,
 	untouched,
@@ -28,6 +29,19 @@ import { nextDue } from "./ledger.ts";
 import { changeAmount } from "./prices.ts";
 import { carryInstallments, PriceConflict } from "./installments.ts";
 
+// With no edits the first N originals are the first N payments. Restrict
+// counting to those dates so a preview never needs later holiday years.
+function uneditedPlan(
+	engine: Engine<string>,
+	series: EntrySeries,
+	limit: number,
+) {
+	const rule = series.rule;
+	return rule?.count && rule.count > limit && limit > 0
+		? engine.compile({ ...series, rule: { ...rule, count: limit } })
+		: compiledOf(engine, series);
+}
+
 // Even an unedited schedule can have history, including an early rolled due date.
 export function isLocked(
 	engine: Engine<string>,
@@ -39,7 +53,7 @@ export function isLocked(
 	// With no edits every payment has the same policy, so the first is
 	// due earliest. A sparse loan can outlive previous()'s search window.
 	const first = firstActive(
-		compiledOf(engine, entry.series),
+		uneditedPlan(engine, entry.series, 1),
 		entry.series.start,
 	);
 	return first !== null && compareDates(first.dueDate, today) < 0;
@@ -67,30 +81,60 @@ function* editableDates(
 	yield* plan.originals(floor);
 }
 
+function* editablePayments(
+	engine: Engine<string>,
+	series: EntrySeries,
+	today: string,
+) {
+	const rule = series.rule;
+	// With a single business-day count we can stop as soon as a payment
+	// matches. Every original consumes one installment, including cancellations.
+	// A replacement rule restarts the count, so leave those plans to the engine.
+	if (
+		rule?.byDayType === "businessDay" &&
+		rule.count &&
+		!series.changes?.some((c) => c.rule !== undefined)
+	) {
+		const { count, ...cadence } = rule;
+		const plan = engine.compile({ ...series, rule: cadence });
+		let remaining = count;
+		for (const date of plan.originals()) {
+			yield plan.occurrence(date);
+			if (--remaining === 0) break;
+		}
+		return;
+	}
+	const plan = compiledOf(engine, series);
+	for (const date of editableDates(engine, series, plan, today))
+		yield plan.occurrence(date);
+}
+
 function firstEditable(
 	engine: Engine<string>,
 	entry: Entry,
 	today: string,
 	rescheduling = false,
 ) {
-	const plan = compiledOf(engine, entry.series);
 	let original: string | null = null;
 	let active: string | null = null;
 	let unpaid: string | null = null;
+	let amount = entry.amount;
 	// Following edits start in original order, but a roll or a move can leave
 	// a payment due today long after its original date.
-	for (const date of editableDates(engine, entry.series, plan, today)) {
-		const row = plan.occurrence(date);
+	for (const row of editablePayments(engine, entry.series, today)) {
 		if (!row || compareDates(row.dueDate, today) < 0) continue;
+		const date = row.originalDate;
 		if (rescheduling && compareDates(date, today) < 0 && row.moved) continue;
 		original ??= date;
 		if (row.cancelled) continue;
+		// Prefer the first unpaid price, falling back to the first active one.
+		if (!active || !row.patch?.paid) amount = row.patch?.amount ?? entry.amount;
 		active ??= date;
 		if (row.patch?.paid) continue;
 		unpaid = date;
 		break;
 	}
-	return { original, active, unpaid };
+	return { original, active, unpaid, amount };
 }
 
 export const nextPayment = (
@@ -118,20 +162,22 @@ export function draftOf(
 	entry: Entry,
 	today: string,
 ): Draft {
-	const editable = firstEditable(engine, entry, today);
-	const next =
-		entry.plan.repeat === "once"
-			? entry.series.start
-			: (editable.unpaid ?? editable.active);
+	let { amount } = entry;
+	let { start } = entry.series;
+	if (!untouched(entry)) {
+		if (entry.plan.repeat === "once") {
+			amount = amountOn(engine, entry, start);
+			start = oneOffDate(engine, entry);
+		} else {
+			amount = firstEditable(engine, entry, today).amount;
+		}
+	}
 	return {
 		name: entry.name,
 		kind: entry.kind,
-		amount: next ? amountOn(engine, entry, next) : entry.amount,
+		amount,
 		person: entry.person,
-		start:
-			entry.plan.repeat === "once"
-				? oneOffDate(engine, entry)
-				: entry.series.start,
+		start,
 		plan: entry.plan,
 	};
 }
@@ -190,7 +236,7 @@ function prepareEntry(
 		// even for a rule with a count or no end at all.
 		if (
 			(start !== entry.series.start || repeatChanged) &&
-			compiledOf(engine, series).originals().next().done
+			uneditedPlan(engine, series, 1).originals().next().done
 		)
 			throw new PayruleError("The new schedule would remove every payment");
 		return { saved: { ...base, amount, plan, series } };
@@ -268,8 +314,7 @@ function prepareEntry(
 	// A bulk price starts with the next unpaid installment. The schedule
 	// still has to carry any earlier cancellations or payments along with it.
 	const selected = priceDate ?? active;
-	const amountChanged =
-		draft.amount !== amountOn(engine, entry, current.unpaid ?? current.active);
+	const amountChanged = draft.amount !== current.amount;
 	if (amountChanged && !priceDate)
 		throw new PriceConflict(current.unpaid ? "schedule" : "paid");
 	const priced = amountChanged
@@ -317,8 +362,10 @@ function previewWindow(
 	saved: Entry,
 	today: string,
 ): { first: EntryOccurrence | null; from: string } {
-	const after = compiledOf(engine, saved.series);
 	if (!isLocked(engine, entry, today) || entry.plan.repeat === "once") {
+		const after = untouched(saved)
+			? uneditedPlan(engine, saved.series, 1)
+			: compiledOf(engine, saved.series);
 		const first = firstActive(after, saved.series.start);
 		return {
 			first,
@@ -331,11 +378,13 @@ function previewWindow(
 		entry.plan.repeat !== saved.plan.repeat ||
 		entry.plan.roll !== saved.plan.roll
 	) {
-		const before = compiledOf(engine, entry.series);
-		for (const payment of after.between(FIRST_ISO_DAY, addDays(today, -1), {
-			by: "dueDate",
-		})) {
-			const prior = before.occurrence(payment.originalDate);
+		for (const { key: before, ...payment } of engine.between(
+			[{ key: entry, series: saved.series }],
+			FIRST_ISO_DAY,
+			addDays(today, -1),
+			{ by: "dueDate" },
+		)) {
+			const prior = occurrenceAt(engine, before.series, payment.originalDate);
 			if (prior && !prior.cancelled && prior.dueDate === payment.dueDate)
 				continue;
 			earliest ??= payment;
@@ -347,7 +396,10 @@ function previewWindow(
 		first:
 			nextDue(engine, [saved], today)?.occurrence ??
 			earliest ??
-			after.next(today, { by: "dueDate", inclusive: true }),
+			compiledOf(engine, saved.series).next(today, {
+				by: "dueDate",
+				inclusive: true,
+			}),
 		from: earliest?.dueDate ?? today,
 	};
 }
@@ -457,13 +509,14 @@ export function previewEdit(
 	// from either side, then count only payments visible in the ledger.
 	let start = from;
 	let end = to;
-	for (const { series } of [entry, saved]) {
-		for (const { date } of compiledOf(engine, series).between(from, to, {
-			by: "dueDate",
-		})) {
-			if (compareDates(date, start) < 0) start = date;
-			if (compareDates(date, end) > 0) end = date;
-		}
+	for (const { date } of engine.between(
+		[entry, saved].map((key) => ({ key, series: key.series })),
+		from,
+		to,
+		{ by: "dueDate" },
+	)) {
+		if (compareDates(date, start) < 0) start = date;
+		if (compareDates(date, end) > 0) end = date;
 	}
 	const diff = engine.diff(payments(entry), payments(saved), start, end);
 	const visible = (row: EntryOccurrence) =>
@@ -492,12 +545,28 @@ export function previewDates(
 	today: string,
 	count: number,
 ) {
+	if (!Number.isSafeInteger(count) || count < 0)
+		throw new PayruleError("Preview count must be a non-negative integer");
 	const saved = entry && updateEntry(engine, entry, draft, today);
 	const series = saved?.series ?? newSeries(draft.start, draft.plan);
-	const plan = compiledOf(engine, series);
-	return {
-		saved,
-		rule: series.rule ?? null,
-		dates: plan.upcoming(plan.bounds().from, count, { by: "date" }),
-	};
+	const rule = series.rule ?? null;
+	const dates: EntryOccurrence[] = [];
+	if (!count) return { saved, rule, dates };
+	if (saved && !untouched(saved)) {
+		const plan = compiledOf(engine, series);
+		return {
+			saved,
+			rule,
+			dates: plan.upcoming(plan.bounds().from, count, { by: "date" }),
+		};
+	}
+	// Imported schedules can have more than 1,000 years between installments,
+	// beyond the navigation window of upcoming().
+	const plan = uneditedPlan(engine, series, count);
+	for (const original of plan.originals()) {
+		const row = plan.occurrence(original);
+		if (row) dates.push(row);
+		if (dates.length === count) break;
+	}
+	return { saved, rule, dates };
 }

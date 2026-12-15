@@ -229,13 +229,35 @@ export const compiledOf = (engine: Engine<string>, series: EntrySeries) => {
 	return compiled;
 };
 
+// A count may need holidays years after this original. A single payment
+// only depends on how much of that count had been used by its own date.
+export function compiledThrough(
+	engine: Engine<string>,
+	series: EntrySeries,
+	date: string,
+) {
+	const counted = (rule: Rule | null | undefined) =>
+		rule?.byDayType === "businessDay" && rule.count;
+	if (
+		(counted(series.rule) || series.changes?.some((c) => counted(c.rule))) &&
+		(!series.until || compareDates(date, series.until) < 0)
+	)
+		return engine.compile({ ...series, until: date });
+	return compiledOf(engine, series);
+}
+
+export const occurrenceAt = (
+	engine: Engine<string>,
+	series: EntrySeries,
+	date: string,
+) => compiledThrough(engine, series, date).occurrence(date);
+
 export const amountOn = (
 	engine: Engine<string>,
 	entry: Entry,
 	date: string,
 ): number =>
-	compiledOf(engine, entry.series).occurrence(date)?.patch?.amount ??
-	entry.amount;
+	occurrenceAt(engine, entry.series, date)?.patch?.amount ?? entry.amount;
 
 export const withSeries = (entry: Entry, series: EntrySeries): Entry => ({
 	...entry,
@@ -275,7 +297,7 @@ export function protectPast(
 	);
 	for (const old of history) {
 		if (compareDates(old.originalDate, selected) <= 0) continue;
-		const next = compiledOf(engine, series).occurrence(old.originalDate);
+		const next = occurrenceAt(engine, series, old.originalDate);
 		if (
 			!next ||
 			next.cancelled ||
