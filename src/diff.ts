@@ -36,12 +36,13 @@ export function compareSeries<D>(
 
 	// Only rules and anchors can give each version originals the other lacks.
 	// A cutoff alone leaves one schedule a prefix of the other.
-	function pairingStart<P>(a: Series<D, P>, b: Series<D, P>) {
+	function compareSchedules<P>(a: Series<D, P>, b: Series<D, P>) {
+		const different = { scanFrom: undefined, differFrom: -Infinity };
 		if (
 			(a.calendar ?? "default") !== (b.calendar ?? "default") ||
 			toDay(a.start, "start") !== toDay(b.start, "start")
 		)
-			return undefined;
+			return different;
 		const schedule = (s: Series<D, P>) =>
 			(s.changes ?? []).filter((c) => c.rule !== undefined || c.start != null);
 		const left = schedule(a);
@@ -50,8 +51,11 @@ export function compareSeries<D>(
 		// can only trim the same sequence. There is no second side to pair.
 		const pause = (c: Change<D, P>) => c.rule === null;
 		const single = left.every(pause) && right.every(pause);
-		if (!sameRule(a.rule, b.rule, single)) return undefined;
-		if (single) return Infinity;
+		if (!sameRule(a.rule, b.rule)) {
+			if (single && sameRule(a.rule, b.rule, true))
+				return { ...different, scanFrom: Infinity };
+			return different;
+		}
 		let shared = 0;
 		for (const change of left) {
 			const other = right[shared];
@@ -73,11 +77,14 @@ export function compareSeries<D>(
 			return first;
 		};
 		const first = Math.min(edge(left), edge(right));
-		const end = Math.min(
-			optionalDay(a.until) ?? Infinity,
-			optionalDay(b.until) ?? Infinity,
-		);
-		return first > end ? Infinity : first;
+		const aEnd = optionalDay(a.until) ?? Infinity;
+		const bEnd = optionalDay(b.until) ?? Infinity;
+		const end = Math.min(aEnd, bEnd);
+		return {
+			scanFrom: single || first > end ? Infinity : first,
+			// A cutoff can orphan an exception even when nothing needs pairing.
+			differFrom: aEnd === bEnd ? first : Math.min(first, end + 1),
+		};
 	}
 
 	return function diff<P>(
@@ -127,8 +134,14 @@ export function compareSeries<D>(
 			if (!match) result.added.push(o);
 			else result.changed.push({ before: match, after: o });
 		}
-		const orphaned = new Set(old.orphans().map((o) => day(o.date)));
-		result.orphans = now.orphans().filter((o) => !orphaned.has(day(o.date)));
+		const { scanFrom, differFrom } = compareSchedules(before, after);
+		// Shared exceptions on an unchanged schedule can't be new orphans.
+		// Never look up neighbours for removed or already orphaned edits.
+		result.orphans = now[DAYS].orphansWhere(
+			(date) =>
+				!old[DAYS].hasException(date) ||
+				(date >= differFrom && old[DAYS].at(date) !== null),
+		);
 		// The schedule is the same here (marking a payment paid, an amount): nothing to pair,
 		// so the search around the range, a year each way, is skipped.
 		const sorted = () => {
@@ -139,7 +152,6 @@ export function compareSeries<D>(
 			return result;
 		};
 		if (!result.removed.length && !result.added.length) return sorted();
-		const scanFrom = pairingStart(before, after);
 		if (scanFrom === Infinity) return sorted();
 		// What has no counterpart: a new schedule gave the occurrences new original dates.
 		// The first occurrence each side has alone says which way the schedule moved and

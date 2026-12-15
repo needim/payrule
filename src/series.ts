@@ -216,6 +216,8 @@ export interface InternalSeries<D, P> extends CompiledSeries<D, P> {
 			original: EpochDay,
 		): Pick<Occurrence<D, P>, "patch" | "cancelled"> | null;
 		at(original: EpochDay): Found<P> | null;
+		hasException(day: EpochDay): boolean;
+		orphansWhere(include: (day: EpochDay) => boolean): Orphan<D>[];
 		continues: Timeline<P>["continues"];
 		originals: Timeline<P>["originalDays"];
 		tail: Timeline<P>["tail"];
@@ -367,6 +369,20 @@ function seriesView<D, P>(
 			};
 		},
 	};
+	function orphansWhere(include: (day: EpochDay) => boolean) {
+		const result: Orphan<D>[] = [];
+		for (const day of [...exceptions.keys()].sort((a, b) => a - b)) {
+			if (!include(day) || originalSegment(day)) continue;
+			const before = previousOriginalDay(day - 1);
+			const after = nextOriginalDay(day + 1);
+			result.push({
+				date: write(day),
+				before: before === null ? null : write(before),
+				after: after === null ? null : write(after),
+			});
+		}
+		return result;
+	}
 	const compiled: InternalSeries<D, P> = {
 		...methods,
 		[DAYS]: {
@@ -377,6 +393,8 @@ function seriesView<D, P>(
 					: seriesView(timeline, index, target, writer);
 			},
 			collect,
+			hasException: (day) => exceptions.has(day),
+			orphansWhere,
 			searchTo,
 			searchByYear,
 			listedHolidays: calendar.listedHolidays,
@@ -539,18 +557,7 @@ function seriesView<D, P>(
 		},
 
 		orphans() {
-			const result: Orphan<D>[] = [];
-			for (const day of [...exceptions.keys()].sort((a, b) => a - b)) {
-				if (originalSegment(day)) continue;
-				const before = previousOriginalDay(day - 1);
-				const after = nextOriginalDay(day + 1);
-				result.push({
-					date: write(day),
-					before: before === null ? null : write(before),
-					after: after === null ? null : write(after),
-				});
-			}
-			return result;
+			return orphansWhere(() => true);
 		},
 	};
 	return compiled;

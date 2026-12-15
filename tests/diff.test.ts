@@ -29,6 +29,54 @@ describe("diff", () => {
 		});
 	});
 
+	it("only looks up neighbours for newly orphaned exceptions", () => {
+		const local = createEngine({
+			calendars: {
+				default: {
+					holidays(year) {
+						if (year < 2025 || year > 2027)
+							throw new Error("Unneeded year " + year);
+						return [];
+					},
+				},
+			},
+		});
+		const start = "2026-01-05";
+		const plan: Series<string, Bill> = {
+			start,
+			rule: { freq: "daily", byDayType: "businessDay" },
+			exceptions: [{ date: "2031-06-08", patch: { amount: 90 } }],
+		};
+		const plain = { ...plan, exceptions: [] };
+		expect(local.diff(plan, plain, start, start).orphans).toEqual([]);
+		const paid = local.editOccurrence(structuredClone(plan), start, {
+			patch: { paid: true },
+		});
+		const result = local.diff(plan, paid, start, start);
+		expect(result.orphans).toEqual([]);
+		expect(result.changed).toMatchObject([
+			{ after: { originalDate: start, patch: { paid: true } } },
+		]);
+		expect(() => local.diff(plain, plan, start, start)).toThrow(
+			"Unneeded year",
+		);
+	});
+
+	it("keeps new orphans outside the window when a rule is shortened", () => {
+		const before: Series = {
+			...rent,
+			rule: { freq: "monthly", count: 3 },
+			exceptions: [
+				{ date: "2026-01-16", cancelled: true },
+				{ date: "2026-03-15", cancelled: true },
+			],
+		};
+		const after: Series = { ...before, rule: { freq: "monthly", count: 2 } };
+		expect(engine.diff(before, after, rent.start, rent.start).orphans).toEqual([
+			{ date: "2026-03-15", before: "2026-02-15", after: null },
+		]);
+	});
+
 	it.each([false, true])(
 		"compares a cutoff and its removal without consulting other years (reload %s)",
 		(reload) => {
