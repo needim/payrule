@@ -373,6 +373,15 @@ it.each([
 			...bill,
 			series: {
 				...bill.series,
+				changes: [{ from: today, patch: { deferredTo: "2026-04-28" } }],
+			},
+		},
+	],
+	[
+		{
+			...bill,
+			series: {
+				...bill.series,
 				exceptions: [{ date: today, patch: { paidAmount: "12" } }],
 			},
 		},
@@ -408,6 +417,7 @@ it.each([
 	"rejects entries that would corrupt the ledger or crash the editor",
 	(...entries) => {
 		const result = initialState(JSON.stringify({ entries }), today, "en");
+		expect(result.unreadable).toBe(true);
 		expect(result.entries).toEqual(initialState(null, today, "en").entries);
 	},
 );

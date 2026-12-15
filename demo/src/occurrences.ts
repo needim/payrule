@@ -111,7 +111,12 @@ export function cancelOccurrence(
 	if (scope === "one")
 		return withSeries(
 			entry,
-			engine.editOccurrence(entry.series, date, { cancelled: true }),
+			engine.editOccurrence(entry.series, date, {
+				cancelled: true,
+				// A stored restore can leave the old link on a live payment.
+				// A new cancellation must not turn it back into a deferral.
+				...(!exceptionOf(entry, date)?.cancelled && { unset: ["deferredTo"] }),
+			}),
 		);
 	const ended = detachEnded(
 		engine,

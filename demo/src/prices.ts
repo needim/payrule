@@ -14,17 +14,33 @@ import {
 } from "./model.ts";
 
 // Old ledgers can identify an agreed price only through the deferral link.
-// Index the first source once, since a ledger may display many edited rows.
-const sources = new WeakMap<EntrySeries, Map<string, string>>();
-function deferredSource(series: EntrySeries, date: string) {
-	let index = sources.get(series);
+// Index active links per compiled plan. The holiday calendar decides whether
+// a cancelled date still belongs to the schedule.
+const sources = new WeakMap<
+	ReturnType<typeof compiledOf>,
+	Map<string, string>
+>();
+function deferredSource(
+	engine: Engine<string>,
+	series: EntrySeries,
+	date: string,
+) {
+	const plan = compiledOf(engine, series);
+	let index = sources.get(plan);
 	if (!index) {
 		index = new Map<string, string>();
 		for (const e of exceptionsOf(series)) {
 			const to = e.patch?.deferredTo;
-			if (to && e.date < to && !index.has(to)) index.set(to, e.date);
+			if (
+				e.cancelled &&
+				to &&
+				e.date < to &&
+				!index.has(to) &&
+				plan.isOriginal(e.date)
+			)
+				index.set(to, e.date);
 		}
-		sources.set(series, index);
+		sources.set(plan, index);
 	}
 	return index.get(date);
 }
@@ -253,7 +269,7 @@ export function changeAmount(
 		const remember =
 			patch?.deferredAmount === undefined &&
 			patch?.carriedAmount === undefined &&
-			deferredSource(entry.series, date) !== undefined;
+			deferredSource(engine, entry.series, date) !== undefined;
 		return withSeries(
 			entry,
 			engine.editOccurrence(entry.series, date, {
@@ -298,7 +314,7 @@ export function protectedPrice(
 	if (patch?.amount === undefined || patch.paidAmount !== undefined)
 		return undefined;
 	// Older entries store only the link and the amount on the replacement.
-	const source = deferredSource(entry.series, date);
+	const source = deferredSource(engine, entry.series, date);
 	if (!source) return undefined;
 	const amount = amountOn(engine, entry, source);
 	if (

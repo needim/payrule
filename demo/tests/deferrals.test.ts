@@ -264,6 +264,63 @@ describe("each installment has at most one live payment", () => {
 			}
 		}
 	});
+	it.each([true, false])(
+		"only a scheduled cancellation protects a legacy price (cancelled %s)",
+		(cancelled) => {
+			const date = "2026-05-01";
+			const to = "2026-07-01";
+			const entry = loan("firstBusinessDay", date, 4);
+			const exceptions = [
+				{ date: date + "T12:00Z", cancelled: true, patch: { deferredTo: to } },
+				{ date, cancelled },
+				{ date: to, patch: { amount: 1000 } },
+			];
+			const changes = [{ from: "2026-06-01", patch: { amount: 1500 } }];
+			const series = { ...entry.series, changes, exceptions };
+			const saved = only(load({ ...entry, series }));
+			// May 1 is an original only on the plain calendar. Read both with the same series.
+			const plain = makeEngine(false);
+			for (const calendar of [engine, plain, engine, plain]) {
+				const agreed = cancelled && calendar === plain;
+				expect(deferredTo(calendar, saved, date)).toBe(agreed ? to : null);
+				expect(rowOf(calendar, saved, to, today)?.ownAmount).toBe(!agreed);
+				for (const plan of [
+					saved,
+					changeAmount(calendar, saved, to, 700, "one"),
+				]) {
+					const restored = only(load(resetOccurrence(calendar, plan, to)));
+					expect(rowOf(calendar, restored, to, today)).toMatchObject({
+						amount: agreed ? 1000 : 1500,
+						ownAmount: false,
+					});
+				}
+			}
+		},
+	);
+	it("cancelling a restored payment never revives an old link to an independent payment", () => {
+		const entry = loan("monthly", jan, 4);
+		const saved = only(
+			load({
+				...entry,
+				series: {
+					...entry.series,
+					exceptions: [
+						{ date: jan, cancelled: true, patch: { deferredTo: apr } },
+						{ date: "+002026-01-05", cancelled: false },
+					],
+				},
+			}),
+		);
+		const cancelled = only(load(cancelOccurrence(engine, saved, jan, "one")));
+		expect(deferredTo(engine, cancelled, jan)).toBeNull();
+		expect(active(restoreOccurrence(engine, cancelled, jan))).toEqual(
+			active(entry),
+		);
+		const deferred = deferPayment(engine, loan(), jan);
+		expect(
+			deferredTo(engine, cancelOccurrence(engine, deferred, jan, "one"), jan),
+		).toBe(apr);
+	});
 	it("a legacy link protects the price underneath a personal edit or receipt", () => {
 		// Before the price changed there was no need to store the amount twice.
 		const legacy = {

@@ -151,10 +151,13 @@ function validEntry(e: Entry, engine: ReturnType<typeof makeEngine>) {
 		(e.plan.count === null ||
 			(Number.isSafeInteger(e.plan.count) && e.plan.count > 0)) &&
 		engine.issues(e.series).length === 0 &&
-		// Receipts belong to individual payments. An inherited paid flag could
-		// make an open schedule's search for the next unpaid date never finish.
+		// Receipts and deferral links belong to individual payments. Inheriting
+		// them could hide all future unpaid dates or block unrelated restores.
 		(e.series.changes ?? []).every(
-			(change) => validPatch(change) && !change.patch?.paid,
+			(change) =>
+				validPatch(change) &&
+				!change.patch?.paid &&
+				change.patch?.deferredTo === undefined,
 		) &&
 		(e.series.exceptions ?? []).every(validPatch)
 	);
