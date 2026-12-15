@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { assert, expect, it } from "vite-plus/test";
 import { createEngine } from "../../src";
-import { describeComparison } from "./components";
+import { describeComparison, ScheduleEditor } from "./components";
 import { rowMarks } from "./marks";
 import type { PlaygroundState } from "./model";
 import { SCENARIOS } from "./scenarios";
@@ -56,6 +56,30 @@ const text = (html: string) =>
 const month = (html: string, label: string) =>
 	text(html.split(`aria-label="${label}, by entry"`)[1].split("</tr>")[0]);
 
+it("shows the earlier start in the form alongside the previewed payments", () => {
+	const selected = "2026-04-15";
+	const state: PlaygroundState = {
+		data: entry(sample("salary")).data,
+		series: { start: "2026-03-15", rule: { freq: "monthly", count: 4 } },
+	};
+	const prior = fromForm(toForm(selected, { freq: "monthly", count: 3 }));
+	const html = renderToStaticMarkup(
+		<ScheduleEditor
+			start={selected}
+			minStart={selected}
+			rule={{ freq: "monthly", byMonthDay: [1], count: 3 }}
+			payment={null}
+			submitLabel="Apply from #02"
+			onSubmit={() => {}}
+			preview={(value) =>
+				previewSchedule(state, scheduleEdit(value, prior, selected), engine)
+			}
+		/>,
+	);
+	expect(text(html)).toContain("Monthly on the 1st, from 01 Apr 2026, 3 times");
+	expect(text(html)).toContain("Wed 01 Apr 2026");
+});
+
 it.each([{ freq: "none" }, { freq: "daily" }, { grace: 2 }] as const)(
 	"previews the real dates when course fees override the base edit %o",
 	(edit) => {
@@ -75,6 +99,35 @@ it.each([{ freq: "none" }, { freq: "daily" }, { grace: 2 }] as const)(
 		]);
 	},
 );
+
+it("names the original date when a new schedule keeps an already moved payment on the same day", () => {
+	const state: PlaygroundState = {
+		data: entry(sample("salary")).data,
+		series: {
+			start: "2026-01-01",
+			rule: { freq: "monthly", byMonthDay: [15], count: 1 },
+			exceptions: [{ date: "2026-01-15", moveTo: "2026-01-10" }],
+		},
+	};
+	const result = previewSchedule(
+		state,
+		{
+			type: "setSchedule",
+			start: state.series.start,
+			rule: { freq: "monthly", byMonthDay: [10], count: 1 },
+		},
+		engine,
+		18,
+	);
+	expect(result.dates).toEqual([
+		{ original: "2026-01-10", date: "2026-01-10", due: "2026-01-10" },
+	]);
+	assert.isDefined(result.comparison);
+	expect(result.comparison.same).toBe(0);
+	expect(describeComparison(result.comparison, true)).toContain(
+		"original date",
+	);
+});
 
 it("counts changed due dates without counting cancellations, and bounds the comparison on open plans", () => {
 	const state = entry(sample("phone-installments"));

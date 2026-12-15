@@ -564,6 +564,26 @@ for (const [choice, label, count] of [
 	});
 }
 
+void test("an earlier schedule starts on the same day in the preview, ledger and reloaded story", async (t) => {
+	const { page, rows, dialog, apply } = await changeSecondPayment(
+		t,
+		"phone-installments",
+	);
+	await dialog
+		.locator('[data-slot="select-trigger"]')
+		.filter({ hasText: /^15$/ })
+		.click();
+	await page.getByRole("option", { name: "1", exact: true }).click();
+	const boundary = /from 01 Apr 2026/;
+	assert.match(await dialog.locator(".summary").innerText(), boundary);
+	await apply();
+	assert.match(await rows.nth(1).innerText(), /01 Apr 2026/);
+	assert.match(
+		await page.locator('.step[aria-current="step"] .step-detail').innerText(),
+		boundary,
+	);
+});
+
 void test("clearing a due date policy marks its starting row and keeps holiday and weekend dates", async (t) => {
 	const { page, rows, dialog, apply } = await changeSecondPayment(
 		t,

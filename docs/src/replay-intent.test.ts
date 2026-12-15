@@ -45,6 +45,68 @@ async function reopen(steps: Step[]) {
 }
 
 describe("replaying the settings a person edited", () => {
+	it.each([
+		{
+			freq: "monthly",
+			first: "2026-03-15",
+			selected: "2026-04-15",
+			detail: "Monthly on the 1st, from 01 Apr 2026",
+			expected: [
+				["2026-04-01", "2026-04-02", 100],
+				["2026-05-01", "2026-05-02", 800],
+				["2026-06-01", "2026-06-02", 800],
+			],
+		},
+		{
+			freq: "yearly",
+			first: "2026-03-31",
+			selected: "2027-03-31",
+			detail:
+				"Yearly on February 31st (or the month's last day), from 28 Feb 2027",
+			expected: [
+				["2027-02-28", "2027-03-01", 100],
+				["2028-02-29", "2028-03-01", 800],
+				["2029-02-28", "2029-03-01", 800],
+			],
+		},
+	] as const)(
+		"describes the earlier $freq boundary and leaves the later price on its own date",
+		async ({ freq, first, selected, detail, expected }) => {
+			const entry: PlaygroundState = {
+				data: seed().data,
+				series: {
+					start: first,
+					rule: { freq, count: 4, skip: "backward" },
+					changes: [{ from: selected, patch: { amount: 800 } }],
+					exceptions: [{ date: first, moveTo: expected[1][0] }],
+				},
+			};
+			const update = freq === "monthly" ? { monthDay: 1 } : { months: [2] };
+			const op = edit(entry, { ...update, grace: 1 }, selected);
+			const preview = previewSchedule(entry, op, engine);
+			expect(preview.dates).toEqual(
+				expected.map(([date, due]) => ({ original: date, date, due })),
+			);
+			const steps = [step({ type: "create", entry }), step(op)];
+			for (const [, result] of [replay(steps, engine), await reopen(steps)]) {
+				expect(result.skipped).toBeUndefined();
+				expect(result.detail).toBe(`${detail}; due 1 day later`);
+				const plan = engine.compile(result.state.series);
+				expect(plan.occurrence(first)?.date).toBe(expected[1][0]);
+				expect(
+					[...plan.originals()].slice(1).map((day) => {
+						const row = plan.occurrence(day)!;
+						return [
+							row.date,
+							row.dueDate,
+							row.patch?.amount ?? entry.data.amount,
+						];
+					}),
+				).toEqual(expected);
+			}
+		},
+	);
+
 	it.each<{ rule: Rule; update: Partial<ScheduleForm>; expected: string[] }>([
 		{
 			rule: { freq: "monthly", byMonth: [1, 3, 6], byMonthDay: [10] },

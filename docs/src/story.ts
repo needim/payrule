@@ -1,5 +1,6 @@
 import { dayDiff, utc } from "../../shared/dates";
 import { compareDates, ruleDays, seriesDays } from "../../shared/series-days";
+import { termsAt } from "./timeline";
 import {
 	isoDateAdapter,
 	type Engine,
@@ -192,6 +193,7 @@ export interface Replayed {
 	/** Details of a form edit after replaying it on a different schedule. */
 	summary?: string;
 	detail?: string;
+	effectiveFrom?: string;
 }
 
 const formatDay = (iso: string) =>
@@ -434,11 +436,21 @@ function applyStep(
 	}
 	if ("fields" in op && op.fields) {
 		const resolved = resolveSchedule(state, op, engine);
+		const updated = applyResolved(state, resolved, engine);
+		if (resolved.type === "setPayment")
+			return { state: updated, detail: describePayment(resolved.payment) };
+		// An earlier payday can move the boundary back within the period.
+		// The selected original still anchors the rule's default day and interval.
+		const phase =
+			resolved.type === "scheduleFrom" && resolved.start === resolved.date
+				? termsAt(updated.series, resolved.date).phase
+				: undefined;
+		const effectiveFrom =
+			phase?.start === resolved.start ? phase.from : resolved.start;
 		return {
-			state: applyResolved(state, resolved, engine),
-			...(resolved.type === "setPayment"
-				? { detail: describePayment(resolved.payment) }
-				: describeScheduleEdit(resolved)),
+			state: updated,
+			effectiveFrom,
+			...describeScheduleEdit(resolved, effectiveFrom),
 		};
 	}
 	return { state: applyResolved(state, op, engine) };
@@ -555,6 +567,7 @@ export function previewSchedule(
 ): {
 	dates: { original: string; date: string; due: string }[];
 	comparison?: DateComparison;
+	effectiveFrom?: string;
 	error?: string;
 } {
 	try {
@@ -575,8 +588,13 @@ export function previewSchedule(
 			}
 			return dates;
 		};
-		const after = payments(applyOp(state, op, engine));
-		if (!compareLimit) return { dates: after };
+		const updated = applyStep(state, op, engine);
+		const after = payments(updated.state);
+		const preview = {
+			dates: after.slice(0, 3),
+			effectiveFrom: updated.effectiveFrom,
+		};
+		if (!compareLimit) return preview;
 		const before = payments(state);
 		const prior = new Map(
 			before.slice(0, compareLimit).map((p) => [p.original, p]),
@@ -588,7 +606,7 @@ export function previewSchedule(
 				return was?.date === date && was.due === due;
 			}).length;
 		return {
-			dates: after.slice(0, 3),
+			...preview,
 			comparison: {
 				before: before.length,
 				after: after.length,

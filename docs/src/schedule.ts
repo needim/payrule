@@ -342,6 +342,7 @@ export function describe(
 	start: string,
 	rule: Rule | null | undefined,
 	payment?: PaymentPolicy | null,
+	from = start,
 ) {
 	const terms = paymentTerms(payment);
 	const suffix = terms ? `; ${terms}` : "";
@@ -360,7 +361,7 @@ export function describe(
 		const detail = "Not a schedule yet";
 		return { summary: detail, detail };
 	}
-	let detail = `${summary}, from ${formatDate(start)}`;
+	let detail = `${summary}, from ${formatDate(from)}`;
 	if (count) detail += count === 1 ? ", once" : `, ${count} times`;
 	else if (until) detail += `, until ${formatDate(until)}`;
 	return { summary, detail: detail + suffix };
@@ -373,12 +374,15 @@ export function describeEnd(rule: Rule) {
 }
 
 // Replaying a recurrence edit can inherit a different end after an earlier step is removed.
-export function describeScheduleEdit({
-	start,
-	rule,
-	change,
-	payment,
-}: Extract<Op, { type: "setSchedule" | "scheduleFrom" }>) {
+export function describeScheduleEdit(
+	{
+		start,
+		rule,
+		change,
+		payment,
+	}: Extract<Op, { type: "setSchedule" | "scheduleFrom" }>,
+	from = start,
+) {
 	if (change === "end" && rule)
 		return {
 			summary: undefined,
@@ -390,5 +394,6 @@ export function describeScheduleEdit({
 		start,
 		change === "repeat" && rule ? withEnd(rule) : rule,
 		payment,
+		from,
 	);
 }

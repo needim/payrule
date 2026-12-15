@@ -106,8 +106,11 @@ export function describeComparison(
 		return after === 1
 			? "The payment keeps its dates."
 			: `All ${after} payments keep their dates.`;
-	if (before === after && after <= limit)
-		return `${after - same} of ${after} ${noun} ${after - same === 1 ? "changes" : "change"} date or due date.`;
+	if (before === after && after <= limit) {
+		const subject =
+			after === 1 ? "The payment" : `${after - same} of ${after} payments`;
+		return `${subject} ${after - same === 1 ? "has" : "have"} a different original date, payment date or due date.`;
+	}
 	const totals =
 		before === after ? count(after) : `${count(before)} → ${count(after)}`;
 	const scope = before > limit || after > limit ? ` in the first ${limit}` : "";
@@ -134,7 +137,12 @@ export function ScheduleEditor({
 	preview: (
 		value: ScheduleValue,
 		initial: ScheduleValue,
-	) => { dates: PreviewDate[]; error?: string; comparison?: DateComparison };
+	) => {
+		dates: PreviewDate[];
+		error?: string;
+		comparison?: DateComparison;
+		effectiveFrom?: string;
+	};
 	lockStart?: boolean;
 	minStart?: string;
 	note?: ReactNode | ((start: string) => ReactNode);
@@ -168,7 +176,7 @@ export function ScheduleEditor({
 	const invalid = !intervalValid || !countValid || !graceValid;
 	const dirty = invalid || JSON.stringify(result) !== JSON.stringify(saved);
 	const unit = UNIT[form.freq] ?? "";
-	const { dates, error, comparison } =
+	const { dates, error, comparison, effectiveFrom } =
 		!invalid && issues.length === 0 ? preview(result, saved) : { dates: [] };
 	if (error) issues.push(error);
 	const canSubmit = dirty && !invalid && issues.length === 0;
@@ -387,7 +395,10 @@ export function ScheduleEditor({
 				{!invalid && (
 					<p className="summary">
 						{comparison && <span className="muted">Base schedule · </span>}
-						{describe(result.start, result.rule, result.payment).detail}
+						{
+							describe(result.start, result.rule, result.payment, effectiveFrom)
+								.detail
+						}
 					</p>
 				)}
 				{comparison && (
