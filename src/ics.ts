@@ -43,6 +43,12 @@ const text = (value: string): string =>
 		.replace(/[\\;,]/g, (c) => `\\${c}`)
 		.replace(/\r\n?|\n/g, "\\n");
 
+function textProperty(name: string, value: string): string {
+	if (typeof value !== "string")
+		throw new PayruleError(`${name} must be a string`);
+	return `${name}:${text(value)}`;
+}
+
 /**
  * A content line folded at 75 octets (RFC 5545 §3.1): each further line starts with a space,
  * and a character's UTF-8 bytes stay on one line.
@@ -116,12 +122,18 @@ export function formatICS<
 	occurrences: Iterable<IcsOccurrence<K, D, P>>,
 	options: IcsOptions<K, D, P>,
 ): string {
+	if (typeof options?.summary !== "function")
+		throw new PayruleError("summary must be a function");
+	if (options.description != null && typeof options.description !== "function")
+		throw new PayruleError("description must be a function");
 	const adapter = (options.adapter ??
 		isoDateAdapter) as unknown as DateAdapter<D>;
 	const on = options.on ?? "dueDate";
 	if (on !== "dueDate" && on !== "date" && on !== "span")
 		throw new PayruleError("on must be dueDate, date or span");
 	const domain = options.domain ?? "payrule";
+	if (typeof domain !== "string")
+		throw new PayruleError("domain must be a string");
 	const day = dayReader(adapter);
 	const dateOf = (epochDay: number) => icsDate(fromEpochDay(epochDay));
 
@@ -131,11 +143,18 @@ export function formatICS<
 		"PRODID:-//PayRule//payrule//EN",
 		"CALSCALE:GREGORIAN",
 	];
-	if (options.name != null) lines.push(`X-WR-CALNAME:${text(options.name)}`);
+	if (options.name != null)
+		lines.push(textProperty("X-WR-CALNAME", options.name));
 	const stamp = `${dateOf(day(options.stamp, "stamp"))}T000000Z`;
 	const uids = new Set<string>();
 
 	for (const occurrence of occurrences) {
+		const key = occurrence?.key;
+		if (typeof key !== "string" && typeof key !== "number")
+			throw new PayruleError("key must be a string or number");
+		const cancelled = occurrence.cancelled;
+		if (cancelled != null && typeof cancelled !== "boolean")
+			throw new PayruleError("cancelled must be true or false");
 		const date = day(occurrence.date, "date");
 		const due = day(occurrence.dueDate, "dueDate");
 		const [first, last] =
@@ -146,7 +165,7 @@ export function formatICS<
 					: [Math.min(date, due), Math.max(date, due)];
 		// Compare the value the calendar reads. Different line endings escape identically.
 		const uid = text(
-			`${String(occurrence.key)}-${dateOf(day(occurrence.originalDate, "originalDate"))}@${domain}`,
+			`${String(key)}-${dateOf(day(occurrence.originalDate, "originalDate"))}@${domain}`,
 		);
 		if (uids.has(uid))
 			throw new PayruleError(
@@ -162,12 +181,13 @@ export function formatICS<
 			last === LAST_ICS_DAY
 				? `DURATION:P${last - first + 1}D`
 				: `DTEND;VALUE=DATE:${dateOf(last + 1)}`,
-			`SUMMARY:${text(options.summary(occurrence))}`,
+			textProperty("SUMMARY", options.summary(occurrence)),
 		);
 		const description = options.description?.(occurrence);
-		if (description != null) lines.push(`DESCRIPTION:${text(description)}`);
+		if (description != null)
+			lines.push(textProperty("DESCRIPTION", description));
 		lines.push("TRANSP:TRANSPARENT");
-		if (occurrence.cancelled) lines.push("STATUS:CANCELLED");
+		if (cancelled) lines.push("STATUS:CANCELLED");
 		lines.push("END:VEVENT");
 	}
 	lines.push("END:VCALENDAR");

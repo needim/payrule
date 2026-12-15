@@ -20,6 +20,10 @@ const fail = (message: string): never => {
 	throw new PayruleError(message);
 };
 
+// "+1MO" and "1MO" share a spelling. Leave malformed "+MO" for validation.
+const normalizeWeekday = (day: string): WeekdaySpec =>
+	day.replace(/^\+(?=\d)/, "") as WeekdaySpec;
+
 /** A list of integers, as RRULE writes them: "1,15,-1". */
 const integers = (value: string, part: string): number[] =>
 	value.split(",").map((item) => {
@@ -83,9 +87,12 @@ export function parseRRule(text: string): Rule<string> {
 	for (const part of body.split(";")) {
 		if (part === "") continue;
 		const at = part.indexOf("=");
+		// RRULE tokens use ASCII. Unicode case conversion can turn a different
+		// token into a valid name or weekday (e.g. ſA becomes SA).
+		if (at < 1 || at === part.length - 1 || /\P{ASCII}/u.test(part))
+			fail(`Invalid RRULE part: ${part}`);
 		const name = part.slice(0, at).toUpperCase();
 		const value = part.slice(at + 1).toUpperCase();
-		if (at < 1 || value === "") fail(`Invalid RRULE part: ${part}`);
 		if (seen.has(name)) fail(`Duplicate RRULE part: ${name}`);
 		seen.add(name);
 		switch (name) {
@@ -116,10 +123,7 @@ export function parseRRule(text: string): Rule<string> {
 				break;
 			}
 			case "BYDAY":
-				rule.byWeekday = value.split(",").map(
-					// "+1MO" is "1MO"; the rule's own check finds anything else that is wrong.
-					(day) => day.replace(/^\+(?=\d)/, "") as WeekdaySpec,
-				);
+				rule.byWeekday = value.split(",").map(normalizeWeekday);
 				break;
 			case "BYMONTHDAY":
 				rule.byMonthDay = integers(value, name);
@@ -209,7 +213,7 @@ export function formatRRule(rule: Rule<string>): string {
 		],
 		["BYMONTH", list(rule.byMonth)],
 		["BYMONTHDAY", list(rule.byMonthDay)],
-		["BYDAY", list(rule.byWeekday)],
+		["BYDAY", list(rule.byWeekday?.map(normalizeWeekday))],
 		["BYSETPOS", lonePosition(rule) ? null : list(rule.bySetPos)],
 		["COUNT", rule.count],
 		["UNTIL", until?.replaceAll("-", "")],

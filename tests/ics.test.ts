@@ -126,6 +126,49 @@ describe("formatICS", () => {
 		).toThrow(new PayruleError("on must be dueDate, date or span"));
 	});
 
+	it("rejects malformed UID components before converting them to text", () => {
+		const options = { summary: () => "Rent", stamp: "2026-12-11" };
+		const rows = occurrences.slice(0, 1);
+		expect(() => formatICS(rows, { ...options, domain: {} as never })).toThrow(
+			new PayruleError("domain must be a string"),
+		);
+		expect(() =>
+			formatICS(
+				rows.map((row) => ({ ...row, key: {} as never })),
+				options,
+			),
+		).toThrow(new PayruleError("key must be a string or number"));
+	});
+
+	it("refuses a text flag that would cancel an active event", () => {
+		const rows = occurrences.map((row) => ({
+			...row,
+			cancelled: "false" as never,
+		}));
+		expect(() =>
+			formatICS(rows, { summary: () => "Rent", stamp: "2026-12-11" }),
+		).toThrow(new PayruleError("cancelled must be true or false"));
+	});
+
+	it("reports invalid text options and callback results as calendar errors", () => {
+		const options = { summary: () => "Rent", stamp: "2026-12-11" };
+		expect(() =>
+			formatICS([], { ...options, summary: "Rent" as never }),
+		).toThrow(new PayruleError("summary must be a function"));
+		expect(() =>
+			formatICS([], { ...options, description: "Rent" as never }),
+		).toThrow(new PayruleError("description must be a function"));
+		expect(() => formatICS([], { ...options, name: 3 as never })).toThrow(
+			new PayruleError("X-WR-CALNAME must be a string"),
+		);
+		expect(() =>
+			formatICS(occurrences, { ...options, summary: () => undefined as never }),
+		).toThrow(new PayruleError("SUMMARY must be a string"));
+		expect(() =>
+			formatICS(occurrences, { ...options, description: () => 1 as never }),
+		).toThrow(new PayruleError("DESCRIPTION must be a string"));
+	});
+
 	it("keys events by original date, so a moved payment keeps its UID", () => {
 		const moved = engine.editOccurrence(rent, "2027-01-31", {
 			moveTo: "2027-01-25",

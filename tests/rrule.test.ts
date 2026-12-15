@@ -58,6 +58,10 @@ describe("RRULE", () => {
 
 	it("refuses what it can't keep the meaning of", () => {
 		const bad: [string, string][] = [
+			// Unicode uppercasing would turn these into DAILY, -1SA and WKST.
+			["FREQ=DAıLY", "Invalid RRULE part: FREQ=DAıLY"],
+			["FREQ=MONTHLY;BYDAY=-1ſA", "Invalid RRULE part: BYDAY=-1ſA"],
+			["FREQ=WEEKLY;WKﬆ=SU", "Invalid RRULE part: WKﬆ=SU"],
 			[
 				"FREQ=HOURLY",
 				"RRULE frequency HOURLY is not supported: daily is the smallest",
@@ -140,6 +144,21 @@ describe("RRULE", () => {
 				skip: "forward",
 			}),
 		).toBe("FREQ=YEARLY;BYMONTH=3;BYDAY=FR;BYSETPOS=-1;UNTIL=20301231");
+	});
+
+	it("writes signed positive weekdays consistently on the first export and after import", () => {
+		const rule: Rule = {
+			freq: "monthly",
+			byWeekday: ["+1MO", "-1FR"],
+			count: 2,
+		};
+		const text = formatRRule(rule);
+		expect(text).toBe("FREQ=MONTHLY;BYDAY=1MO,-1FR;COUNT=2");
+		const back = parseRRule(text);
+		expect(formatRRule(back)).toBe(text);
+		expect([
+			...engine.compile({ start: "2026-01-01", rule: back }).originals(),
+		]).toEqual(["2026-01-05", "2026-01-30"]);
 	});
 
 	it("selects positions in the whole first week before filtering on the start", () => {
