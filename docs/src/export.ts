@@ -60,8 +60,11 @@ function literal(value: unknown, indent: string): string {
 		const entries = Object.entries(value).filter(([, v]) => v !== undefined);
 		if (entries.length === 0) return "{}";
 		const inner = `${indent}\t`;
-		const key = (k: string) =>
-			/^[A-Za-z_$][\w$]*$/.test(k) ? k : JSON.stringify(k);
+		const key = (k: string) => {
+			// Even quoted, __proto__ sets the prototype in an object literal.
+			if (k === "__proto__") return '["__proto__"]';
+			return /^[A-Za-z_$][\w$]*$/.test(k) ? k : JSON.stringify(k);
+		};
 		return `{\n${entries.map(([k, v]) => `${inner}${key(k)}: ${literal(v, inner)},`).join("\n")}\n${indent}}`;
 	}
 	return JSON.stringify(value);

@@ -10,9 +10,17 @@ import {
 	removeEntry,
 	resumeSeries,
 } from "./model";
-import { applyOp, followingEdit, newStory, type Op, type Step } from "./story";
+import {
+	applyOp,
+	followingEdit,
+	newStory,
+	replay,
+	type Op,
+	type Step,
+} from "./story";
 import { encodeShared, decodeShared } from "./share";
 import { buildRows } from "./support";
+import { termsAt } from "./timeline";
 
 const engine = createEngine();
 const start = "2026-01-01";
@@ -39,6 +47,62 @@ describe("playground exports", () => {
 			expect,
 			it: (_name: string, test: () => void) => test(),
 		});
+
+	it("keeps application values in shared patches when a later payment is marked paid", async () => {
+		const recurring = { amount: 150, ["__proto__"]: { amount: 95 } };
+		const personal = {
+			note: "January",
+			metadata: { tags: [], info: {}, original: null },
+		};
+		const state = {
+			...entry,
+			series: {
+				...entry.series,
+				changes: [{ from: start, patch: recurring }],
+				exceptions: [{ date: start, patch: personal }],
+			},
+		};
+		const link = await decodeShared(
+			await encodeShared({
+				steps: [
+					{ op: { type: "create", entry: state }, text: "Rent" },
+					{
+						op: { type: "paid", date: "2026-02-01", paid: true },
+						text: "Paid",
+					},
+				],
+				selected: 1,
+				weekendDays: [6, 7],
+				useHolidays: false,
+			}),
+		);
+		expect.assert(link);
+		const [, edited] = replay(link.steps, engine);
+		expect(edited.skipped).toBeUndefined();
+		const plan = engine.compile(edited.state.series);
+		expect(plan.occurrence(start)?.patch).toStrictEqual({
+			...recurring,
+			...personal,
+		});
+		expect(plan.occurrence("2026-02-01")?.patch).toStrictEqual({
+			...recurring,
+			paid: true,
+		});
+		expect(termsAt(edited.state.series, start).patch).toStrictEqual(recurring);
+	});
+
+	it("writes a patch field named __proto__ as an own field in generated snippets", () => {
+		const patch = { amount: 150, ["__proto__"]: { amount: 95 } };
+		const state = {
+			...entry,
+			series: { start, exceptions: [{ date: start, patch }] },
+		};
+		const input = exportInput(engine, state, "Rent", {}, 1);
+		expect(run(exportCode(input))).toEqual(
+			engine.compile(state.series).between(start, start),
+		);
+		run(exportTest(input));
+	});
 
 	it.each([0, 1])("does not read an original past the limit of %i", (limit) => {
 		const last = "+999999-12-31";

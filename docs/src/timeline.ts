@@ -1,4 +1,5 @@
 import { orderedChanges } from "../../shared/ordered-changes";
+import { mergePatch } from "../../src/patch";
 import type { Patch, PlaygroundSeries } from "./model";
 
 export type StoredChange = NonNullable<PlaygroundSeries["changes"]>[number];
@@ -16,7 +17,7 @@ export function termsAt(
 	let shift = 0;
 	let shiftFrom: string | undefined;
 	let nextPhase: string | undefined;
-	const patch: Patch = {};
+	let patch: Patch | undefined;
 	for (const change of orderedChanges(series)) {
 		if (change === through) break;
 		if (change.from > date) {
@@ -36,8 +37,17 @@ export function termsAt(
 			shift = change.shift;
 			shiftFrom = change.from;
 		}
-		Object.assign(patch, change.patch);
+		patch = mergePatch(patch, change.patch);
 	}
 	const rule = phase ? phase.rule : series.rule;
-	return { phase, rule, anchor, payment, shift, shiftFrom, nextPhase, patch };
+	return {
+		phase,
+		rule,
+		anchor,
+		payment,
+		shift,
+		shiftFrom,
+		nextPhase,
+		patch: patch ?? {},
+	};
 }

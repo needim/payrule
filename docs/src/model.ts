@@ -1,5 +1,6 @@
 import { termsAt } from "./timeline";
 import { addDays } from "../../shared/dates";
+import { mergePatch } from "../../src/patch";
 import {
 	addMonthsToYearMonth,
 	daysInMonth,
@@ -140,7 +141,9 @@ export function clean<T>(value: T): T {
 			)
 				continue;
 			if (Array.isArray(v) && v.length === 0) continue;
-			const cleaned = clean(v);
+			// A patch can carry application data. Its nulls and empty collections
+			// are values and must survive edits to other payments.
+			const cleaned = key === "patch" ? mergePatch(undefined, v) : clean(v);
 			if (
 				cleaned &&
 				typeof cleaned === "object" &&
