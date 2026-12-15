@@ -1,5 +1,5 @@
 import { createEngine, type Engine } from "../../src";
-import { dayDiff, utc } from "../../shared/dates";
+import { addDays, dayDiff, utc } from "../../shared/dates";
 import type { Patch } from "./model";
 import {
 	bindPayments,
@@ -90,10 +90,13 @@ const isPaymentDate = (v: unknown): v is string => {
 	);
 };
 const optionalDate = (v: unknown) => v == null || isDate(v);
-// A following edit stores the difference between two ledger dates.
+// A following move can start on a generated payment beyond year 9999.
+// For longer deltas, check the original displayed day against the same range.
 const maxShift = dayDiff("0000-01-01", "9999-12-31");
-const validShift = (days: number) =>
-	Number.isInteger(days) && Math.abs(days) <= maxShift;
+const validShift = (days: number, target?: string) =>
+	Number.isSafeInteger(days) &&
+	(Math.abs(days) <= maxShift ||
+		(target !== undefined && isPaymentDate(addDays(storyDay(target), -days))));
 
 const validPatch = (p: Patch) =>
 	p !== null &&
@@ -169,7 +172,7 @@ function validOp(op: Op, engine: Engine<string>): boolean {
 				(op.moveTo === undefined || isDate(op.moveTo)) &&
 				(op.type !== "editFollowing" ||
 					op.days === undefined ||
-					validShift(op.days))
+					validShift(op.days, op.moveTo))
 			);
 		case "editAll":
 			return validPatch(op.patch) && typeof op.overwrite === "boolean";

@@ -1,7 +1,13 @@
 import { expect, it } from "vite-plus/test";
 import { createEngine } from "../../src";
 import { deferCheck, initialState, scheduleAt } from "./model";
-import { bindPayments, newStory, replay, type Step } from "./story";
+import {
+	bindPayments,
+	followingEdit,
+	newStory,
+	replay,
+	type Step,
+} from "./story";
 import { buildRows, calendarSpec } from "./support";
 import { SCENARIOS } from "./scenarios";
 import { decodeShared, encodeShared, type Shared } from "./share";
@@ -414,6 +420,65 @@ it("restores an expanded ledger without trusting an arbitrary row count from the
 	expect(
 		(await decodeShared(plain({ ...sample, limit: 1_000_000 })))?.limit,
 	).toBe(1_002);
+});
+
+it("keeps a selected move and its exact due date when the following shift reaches year 10000", async () => {
+	const date = "9999-12-31";
+	const current = "9999-12-28";
+	const entry = {
+		data: initialState.data,
+		series: {
+			start: date,
+			rule: { freq: "daily" as const, count: 2 },
+			exceptions: [{ date, moveTo: current, dueDate: "9999-12-29" }],
+		},
+	};
+	const steps: Step[] = [
+		{ op: { type: "create", entry }, text: "Create" },
+		{
+			op: followingEdit(date, { amount: 110 }, current, "9999-12-30"),
+			text: "Shift",
+		},
+	];
+	const link = await decodeShared(
+		await encodeShared({ ...sample, steps, selected: 1 }),
+	);
+	expect.assert(link);
+	const engine = createEngine();
+	const [, result] = replay(link.steps, engine);
+	expect(result.skipped).toBeUndefined();
+	const plan = engine.compile(result.state.series);
+	expect(plan.occurrence(date)).toMatchObject({
+		date: "9999-12-30",
+		dueDate: "9999-12-29",
+		patch: { amount: 110 },
+	});
+	expect(plan.occurrence("+010000-01-01")).toMatchObject({
+		date: "+010000-01-03",
+		patch: { amount: 110 },
+	});
+});
+
+it("reopens a following move from year 10000 to the first ledger day", async () => {
+	const date = "+010000-01-01";
+	const entry = {
+		data: initialState.data,
+		series: { start: "9999-12-31", rule: { freq: "daily" as const, count: 3 } },
+	};
+	const steps: Step[] = [
+		{ op: { type: "create", entry }, text: "Create" },
+		{ op: followingEdit(date, {}, date, "0000-01-01"), text: "Shift" },
+	];
+	const link = await decodeShared(
+		await encodeShared({ ...sample, steps, selected: 1 }),
+	);
+	expect.assert(link);
+	const engine = createEngine();
+	const [, result] = replay(link.steps, engine);
+	expect(result.skipped).toBeUndefined();
+	const plan = engine.compile(result.state.series);
+	expect(plan.occurrence(date)?.date).toBe("0000-01-01");
+	expect(plan.occurrence("+010000-01-02")?.date).toBe("0000-01-02");
 });
 
 it.each([

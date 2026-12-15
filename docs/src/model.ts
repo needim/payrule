@@ -1,4 +1,5 @@
 import { termsAt } from "./timeline";
+import { epochDay } from "./date-labels";
 import { addDays } from "../../shared/dates";
 import { compareDates, hasDueOnOrAfter } from "../../shared/series-days";
 import { mergePatch } from "../../src/patch";
@@ -198,7 +199,8 @@ function addChange(
 }
 
 function moveAt(state: PlaygroundState, original: string, target: string) {
-	return target === addDays(original, termsAt(state.series, original).shift)
+	return epochDay(target) ===
+		epochDay(original) + termsAt(state.series, original).shift
 		? null
 		: target;
 }
@@ -247,8 +249,9 @@ export function editFollowing(
 		days === undefined
 			? undefined
 			: termsAt(state.series, original).shift + days;
-	// Earlier edits can change the starting point of a saved delta.
-	if (shift !== undefined && addDays(original, shift).length !== 10)
+	// The selected payment has its own target. Only a relative edit depends
+	// on where an earlier step left this payment's shift.
+	if (shift !== undefined && (target ?? addDays(original, shift)).length !== 10)
 		throw new Error("The shifted payment is outside the ledger's date range.");
 	const next = addChange(engine, state, {
 		from: original,
