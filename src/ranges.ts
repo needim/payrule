@@ -1,4 +1,10 @@
-import { dueDay, dueOffsets, dueWindow, MAX_RUN } from "./business";
+import {
+	closedWindow,
+	dueDay,
+	dueOffsets,
+	dueWindow,
+	MAX_RUN,
+} from "./business";
 import { type EpochDay, fromEpochDay, toEpochDay } from "./calendar";
 import { uniqueOriginals } from "./invariants";
 import { boundary } from "./search";
@@ -29,6 +35,24 @@ export function includesOriginal(
 
 type Selection = number | "last" | readonly OriginalRange[];
 
+interface BusinessReminder {
+	lo: EpochDay;
+	hi: EpochDay;
+	before: number;
+}
+
+// A positive business-day grace ends on an open day. Counting back from
+// there cancels the same number of grace days. When no grace remains, the
+// starting point is the last open day on or before the payment date.
+function reminderDates<P>(segment: Segment<P>, reminder: BusinessReminder) {
+	const { grace, graceUnit } = segment.policy;
+	if (!grace || graceUnit !== "businessDays") return;
+	const net = grace - reminder.before;
+	return net > 0
+		? { first: reminder.lo - net * MAX_RUN, last: reminder.hi - net }
+		: { first: reminder.lo - net, last: reminder.hi + (1 - net) * MAX_RUN - 1 };
+}
+
 export interface RangeIndex<P> {
 	collect: (
 		lo: EpochDay,
@@ -36,13 +60,14 @@ export interface RangeIndex<P> {
 		byDue: boolean,
 		includeCancelled?: boolean,
 		selection?: Selection,
+		reminder?: BusinessReminder,
 	) => Found<P>[];
 
 	mayHaveRelocation: (day: EpochDay) => boolean;
 	searchFrom: EpochDay;
 	searchTo: EpochDay;
 	mayHaveLaterPayment: (
-		after: EpochDay,
+		reminder: BusinessReminder,
 		through: EpochDay,
 		canRemind: (due: EpochDay) => boolean,
 	) => boolean;
@@ -138,6 +163,12 @@ export function indexRanges<P>({
 		}
 		return index;
 	};
+	// A move still uses the policy. An explicit due date bypasses it.
+	const outsideReminder = (p: Placement<P>, reminder: BusinessReminder) => {
+		const source = p.applyPolicy && segments[firstSegment(p.original)];
+		const dates = source && reminderDates(source, reminder);
+		return dates && (p.day < dates.first || p.day > dates.last);
+	};
 	// The index spans every segment's policy. Rule membership can load
 	// holidays for a faraway original, so check its own policy first.
 	const placementWindow = (p: Placement<P>, lo: EpochDay, hi: EpochDay) => {
@@ -167,17 +198,7 @@ export function indexRanges<P>({
 		const offsets = dueOffsets(policy);
 		lo = Math.max(lo, from - offsets.last);
 		hi = Math.min(hi, to - offsets.first);
-		// Leave longer closures to the normal bounded roll search.
-		if (hi - lo + 1 >= MAX_RUN) return false;
-		try {
-			for (let day = lo; day <= hi; day++)
-				if (calendar.isBusinessDay(day)) return false;
-			return true;
-		} catch {
-			// The original can still be an orphan. Let a real match require
-			// the target year's holidays, as in the ordinary roll search.
-			return false;
-		}
+		return closedWindow(lo, hi, calendar);
 	}
 	const resolvePlacement = (
 		p: Placement<P>,
@@ -287,13 +308,14 @@ export function indexRanges<P>({
 	// Resolve the count up to the cutoff before looking for later weekdays.
 	// Otherwise an exhausted schedule can send the search into another year.
 	function mayHaveLaterPayment(
-		after: EpochDay,
+		reminder: BusinessReminder,
 		through: EpochDay,
 		canRemind: (due: EpochDay) => boolean,
 	) {
 		// A reminder counts backwards excluding the due date. Even the
 		// first weekday of January needs only last year's holidays if the
 		// payment itself can be placed without consulting the calendar.
+		const after = reminder.hi;
 		let cutoff = after;
 		if (calendar.hasHolidayProvider) {
 			cutoff = toEpochDay(fromEpochDay(after).year + 1, 1, 1);
@@ -307,15 +329,18 @@ export function indexRanges<P>({
 		for (let i = firstSegment(after + 1 + earliestOffset); ; i++) {
 			const segment = segments[i];
 			if (!segment || segment.from > through + latestOffset) break;
+			const dates = reminderDates(segment, reminder);
 			const first = Math.max(
 				(segment.businessDays ? after : checkAfter(segment)) + 1,
 				segment.from + segment.shift,
+				dates?.first ?? -Infinity,
 			);
 			// Only a policy that can roll back extends the search past
 			// the last possible due date.
 			const last = Math.min(
 				dueWindow(after, through, segment.policy, calendar).last,
 				segment.to + segment.shift,
+				dates?.last ?? Infinity,
 			);
 			if (first > last) continue;
 			resolveCountThrough(segment, after - segment.shift);
@@ -331,6 +356,7 @@ export function indexRanges<P>({
 			if (!p || p.day > through + latestMove) return false;
 			if (p.cancelled || p.hit === null) continue;
 			if (p.day > placementWindow(p, after, through).last) continue;
+			if (outsideReminder(p, reminder)) continue;
 			// A stored move may be past a count or on an impossible weekday.
 			// For a possible original in another year, postpone membership
 			// until the reminder window proves the date is relevant.
@@ -385,6 +411,7 @@ export function indexRanges<P>({
 		byDue: boolean,
 		includeCancelled = false,
 		selection: Selection = Number.POSITIVE_INFINITY,
+		reminder?: BusinessReminder,
 	): Found<P>[] => {
 		const found: Found<P>[] = [];
 		const request = typeof selection === "object" ? Infinity : selection;
@@ -393,6 +420,21 @@ export function indexRanges<P>({
 		const limit = request === "last" ? (backward ? 1 : Infinity) : request;
 		const low = byDue ? lo + earliestMove : lo;
 		const high = byDue ? hi + latestMove : hi;
+		// Only probe the reminder window once a candidate needs its year.
+		// A closure excludes every payment, even with grace into next year.
+		let closed: boolean | undefined;
+		function closedForReminder(date: EpochDay) {
+			if (closed !== undefined) return closed;
+			if (
+				!reminder ||
+				!calendar.hasHolidayProvider ||
+				fromEpochDay(date).year !== fromEpochDay(reminder.hi).year
+			)
+				return false;
+			closed = closedWindow(reminder.lo, reminder.hi, calendar);
+			return closed;
+		}
+
 		// Once a search narrows to a single day, only original order
 		// breaks ties. Interleave moves with the ordinary dates so a
 		// losing tie never has to load another holiday year.
@@ -440,6 +482,8 @@ export function indexRanges<P>({
 				const p = index[k] as Placement<P>;
 				if (p.day > high) break;
 				if (p.cancelled && !includeCancelled) continue;
+				if (reminder && outsideReminder(p, reminder)) continue;
+				if (p.applyPolicy && closedForReminder(p.day)) continue;
 				if (
 					typeof selection === "object" &&
 					!includesOriginal(selection, p.original)
@@ -483,6 +527,11 @@ export function indexRanges<P>({
 					: { first: lo, last: hi };
 				window.first = Math.max(window.first, min + segment.shift);
 				window.last = Math.min(window.last, max + segment.shift);
+				const dates = reminder && reminderDates(segment, reminder);
+				if (dates) {
+					window.first = Math.max(window.first, dates.first);
+					window.last = Math.min(window.last, dates.last);
+				}
 				if (
 					window.first > window.last ||
 					segment.to < window.first - segment.shift ||
@@ -509,6 +558,7 @@ export function indexRanges<P>({
 					).next();
 					if (candidate.done) continue;
 					const from = candidate.value + segment.shift;
+					if (dates && closedForReminder(from)) continue;
 					// A weekday in the probe may be past a deferred business-day
 					// count. Establish that end before asking about distant rolls.
 					const grace = segment.policy.grace ?? 0;
@@ -555,6 +605,7 @@ export function indexRanges<P>({
 						: limit;
 				for (const original of originals) {
 					const date = original + segment.shift;
+					if (dates && closedForReminder(date)) break;
 					const day = needsPolicy
 						? dueDay(date, segment.policy, calendar, lo, hi)
 						: date;

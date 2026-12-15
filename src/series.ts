@@ -390,9 +390,13 @@ function seriesView<D, P>(
 							const { first, last } = plan.window(lo, hi, before, due, due);
 							return first <= due && due <= last;
 						};
+						const reminder = business ? { lo, hi, before } : undefined;
+						const dues = (first: EpochDay, last: EpochDay) =>
+							collect(first, last, true, false, Infinity, reminder);
 						const candidates =
-							business && !index.mayHaveLaterPayment(hi, through, canRemind)
-								? collect(lo + before, through, true)
+							reminder &&
+							!index.mayHaveLaterPayment(reminder, through, canRemind)
+								? dues(lo + before, through)
 								: null;
 						if (candidates?.length === 0) continue;
 						const { first, last } = plan.window(
@@ -403,7 +407,7 @@ function seriesView<D, P>(
 							candidates?.at(-1)?.day ?? searchTo,
 						);
 						if (first > last) continue;
-						for (const hit of candidates ?? collect(first, last, true)) {
+						for (const hit of candidates ?? dues(first, last)) {
 							if (hit.day < first || hit.day > last) continue;
 							const day = plan.day(hit.day, before);
 							found.push({ day, hit, before });

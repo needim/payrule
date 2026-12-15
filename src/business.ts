@@ -408,6 +408,24 @@ export function addBusinessDays(
 	return day;
 }
 
+// A short closure can exclude a roll or reminder before it requires
+// another year's holidays. A failed probe proves nothing. The ordinary
+// search will still report a missing year if a real payment needs it.
+export function closedWindow(
+	lo: EpochDay,
+	hi: EpochDay,
+	calendar: BusinessCalendar,
+): boolean {
+	if (!calendar.hasHolidayProvider || hi - lo + 1 >= MAX_RUN) return false;
+	try {
+		for (let day = lo; day <= hi; day++)
+			if (calendar.isBusinessDay(day)) return false;
+		return true;
+	} catch {
+		return false;
+	}
+}
+
 /** Find the input days in [from, to] that can reach [lo, hi] after a positive
  * business-day offset. For reminders we walk the same intervals in reverse. */
 function businessWindow(
@@ -493,6 +511,14 @@ export function prepareReminders(
 			unit === "days" ? due - n : addBusinessDays(due, -n, calendar),
 		window(lo, hi, n, from, to) {
 			if (unit === "days" || !n) return { first: lo + n, last: hi + n };
+			// When even the first due is beyond the window, businessWindow
+			// starts at that due and walks back towards the reminder.
+			if (
+				from > hi + n &&
+				from <= hi + n * MAX_RUN &&
+				closedWindow(lo, hi, calendar)
+			)
+				return { first: 1, last: 0 };
 			const { first, last } = businessWindow(-hi, -lo, -to, -from, n, (day) =>
 				calendar.isBusinessDay(-day),
 			);

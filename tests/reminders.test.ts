@@ -17,6 +17,89 @@ const holiday = "2026-10-29";
 describe("reminders counted back from the final due date", () => {
 	const engine = createEngine({ calendars: { tr: { holidays: [holiday] } } });
 
+	it.each(["ordinary", "move", "shift"] as const)(
+		"limits a business-day reminder by the remaining grace (%s)",
+		(kind) => {
+			const day = "2026-12-31";
+			const start = kind === "ordinary" ? day : "2026-12-30";
+			const series: Series = {
+				start,
+				payment: { grace: 2, graceUnit: "businessDays" },
+				...(kind === "move" && { exceptions: [{ date: start, moveTo: day }] }),
+				...(kind === "shift" && { changes: [{ from: start, shift: 1 }] }),
+			};
+			const local = createEngine({
+				calendars: {
+					default: {
+						holidays(year) {
+							if (year > 2027) throw new Error("Missing holidays " + year);
+							return [];
+						},
+					},
+				},
+			});
+			const plan = local.compile(series);
+			// Two open days after Thursday is Monday. One day before is
+			// Friday, three before is Wednesday. Neither can be Thursday.
+			const options = { unit: "businessDays", before: [1, 3] } as const;
+			for (const input of [series, plan, plan]) {
+				expect(
+					local.remindersBetween(
+						[{ key: 1, series: input }],
+						day,
+						day,
+						options,
+					),
+				).toEqual([]);
+			}
+			expect(() =>
+				plan.reminders({ ...options, before: [2] }).between(day, day),
+			).toThrow("Missing holidays 2028");
+			const full = engine
+				.compile(series)
+				.reminders({ ...options, before: [1, 2, 3] });
+			expect(
+				full
+					.between("2026-12-30", "2027-01-01")
+					.map((o) => [o.reminderDate, o.dueDate]),
+			).toEqual([
+				["2026-12-30", "2027-01-04"],
+				[day, "2027-01-04"],
+				["2027-01-01", "2027-01-04"],
+			]);
+		},
+	);
+
+	it("keeps an exact due date while excluding later business-day grace", () => {
+		const start = "2026-12-31";
+		const local = createEngine({
+			calendars: {
+				default: {
+					holidays(year) {
+						if (year > 2027) throw new Error("Missing holidays " + year);
+						return [];
+					},
+				},
+			},
+		});
+		const series: Series = {
+			start,
+			rule: { freq: "daily" },
+			payment: { grace: 2, graceUnit: "businessDays" },
+			exceptions: [{ date: "2027-01-02", dueDate: "2027-01-01" }],
+		};
+		const schedule = local
+			.compile(series)
+			.reminders({ unit: "businessDays", before: [1] });
+		expect(schedule.between(start, start)).toMatchObject([
+			{
+				originalDate: "2027-01-02",
+				reminderDate: start,
+				dueDate: "2027-01-01",
+			},
+		]);
+	});
+
 	it.each([
 		["2026-12-31", "2027-01-01", 1],
 		["2026-12-24", "2027-01-01", 6],
@@ -234,6 +317,48 @@ describe("reminders counted back from the final due date", () => {
 		expect(() => schedule.between(friday, "2027-01-02")).toThrow(
 			"Unavailable year 2028",
 		);
+	});
+
+	it("checks a closed reminder window before following business-day grace into January", () => {
+		const start = "2026-12-30";
+		const day = "2026-12-31";
+		const local = createEngine({
+			calendars: {
+				default: {
+					holidays(year) {
+						if (year > 2027) throw new Error("Missing holidays " + year);
+						return year === 2026 ? [day] : [];
+					},
+				},
+			},
+		});
+		for (const moveTo of [undefined, day]) {
+			const plan = local.compile({
+				start,
+				payment: { grace: 2, graceUnit: "businessDays" },
+				...(moveTo && { exceptions: [{ date: start, moveTo }] }),
+			});
+			const schedule = plan.reminders({ before: [1, 2], unit: "businessDays" });
+			expect(schedule.between(day, day)).toEqual([]);
+			// Counting back the whole grace period lands on Wednesday.
+			expect(() => schedule.between(start, day)).toThrow(
+				"Missing holidays 2028",
+			);
+			expect(schedule.between(day, day)).toEqual([]);
+		}
+		const earlier = local
+			.compile({
+				start: "2026-12-29",
+				payment: { grace: 3, graceUnit: "businessDays" },
+			})
+			.reminders({ before: [1], unit: "businessDays" });
+		expect(earlier.between(day, day)).toEqual([]);
+		const later = local.compile({ start: "2027-01-08" }).reminders({
+			before: [1],
+			unit: "businessDays",
+		});
+		expect(later.between(day, day)).toEqual([]);
+		expect(() => later.between(start, day)).toThrow("Missing holidays 2028");
 	});
 
 	it("does not walk into January for reminders during a year-end closure", () => {
