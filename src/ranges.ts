@@ -23,7 +23,7 @@ export interface RangeIndex<P> {
 
 	searchFrom: EpochDay;
 	searchTo: EpochDay;
-	lastDate: EpochDay;
+	mayHaveLaterPayment: (after: EpochDay, through: EpochDay) => boolean;
 	bounds: () => { from: EpochDay; to: EpochDay };
 }
 
@@ -53,7 +53,6 @@ export function indexRanges<P>({
 	// at the far end could fail before the first window has even been read.
 	let searchFrom = Number.POSITIVE_INFINITY;
 	let searchTo = Number.NEGATIVE_INFINITY;
-	let lastDate = Number.NEGATIVE_INFINITY;
 
 	for (const segment of segments) {
 		const offsets = dueWindow(0, 0, segment.policy);
@@ -66,7 +65,6 @@ export function indexRanges<P>({
 		if (segment.single !== null || segment.rule) {
 			const end =
 				Math.min(segment.to, segment.single ?? segment.to) + segment.shift;
-			lastDate = Math.max(lastDate, end);
 			searchTo = Math.max(searchTo, end - offsets.first);
 		}
 		earliestOffset = Math.min(earliestOffset, offsets.first - segment.shift);
@@ -84,7 +82,6 @@ export function indexRanges<P>({
 
 	for (const [, e] of placing) {
 		if (e.moveTo !== null) {
-			lastDate = Math.max(lastDate, e.moveTo);
 			searchFrom = Math.min(searchFrom, e.moveTo - latestMove);
 			searchTo = Math.max(searchTo, e.moveTo - earliestMove);
 		}
@@ -195,6 +192,37 @@ export function indexRanges<P>({
 			)
 				continue;
 			yield original;
+		}
+	}
+
+	// A distant end, cancelled installment or exact due date can leave a gap
+	// with no payments to roll. Look only as far as this reminder could reach.
+	// Don't read holidays just to decide which side to search from.
+	function mayHaveLaterPayment(after: EpochDay, through: EpochDay) {
+		for (let i = firstSegment(after + 1 + earliestOffset); ; i++) {
+			const segment = segments[i];
+			if (!segment || segment.from > through + latestOffset) break;
+			const first = Math.max(after + 1, segment.from + segment.shift);
+			const last = Math.min(through, segment.to + segment.shift);
+			if (first > last) continue;
+			if (
+				segment.businessDays ||
+				!ordinary(segment, first, last, true, false).next().done
+			)
+				return true;
+		}
+		const moves = placedIndex(true);
+		for (let i = boundary(moves, (p) => p.day <= after); ; i++) {
+			const p = moves[i];
+			if (!p || p.day > through) return false;
+			if (p.cancelled || p.hit === null) continue;
+			// An exact due date needs no roll. Membership of a business-day
+			// rule can itself need the provider, so keep that lookup lazy.
+			if (
+				segments[firstSegment(p.original)]?.businessDays ||
+				(p.applyPolicy && originalSegment(p.original))
+			)
+				return true;
 		}
 	}
 
@@ -370,5 +398,5 @@ export function indexRanges<P>({
 		cached = { from, to: Math.max(from, to) };
 		return cached;
 	};
-	return { collect, searchFrom, searchTo, lastDate, bounds };
+	return { collect, searchFrom, searchTo, mayHaveLaterPayment, bounds };
 }

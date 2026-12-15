@@ -218,6 +218,51 @@ describe("reminders counted back from the final due date", () => {
 		expect(asked).toEqual([2025, 2026, 2027]);
 	});
 
+	it("skips gaps in a schedule when only earlier payments can still have reminders", () => {
+		const start = "2026-01-01";
+		const date = "2040-01-01";
+		const rule = { freq: "yearly", count: 2, interval: 14 } as const;
+		const cases: Series[] = [
+			{ start, rule, exceptions: [{ date, cancelled: true }] },
+			{ start, rule, exceptions: [{ date, dueDate: start }] },
+			{ start, rule, exceptions: [{ date, moveTo: start }] },
+			{ start, exceptions: [{ date, moveTo: date }] },
+			{ start, rule: { freq: "yearly", interval: 100, until: date } },
+			{ start, until: start, changes: [{ from: date, rule }] },
+		];
+		for (const series of cases) {
+			const engine = createEngine({
+				calendars: {
+					default: {
+						holidays(year) {
+							if (year < 2025 || year > 2027)
+								throw new Error("Unused calendar year " + year);
+							return [];
+						},
+					},
+				},
+			});
+			const plan = engine.compile({
+				...series,
+				payment: { grace: 90, graceUnit: "businessDays" },
+			});
+			const reminders = plan.reminders({
+				before: [7, 2],
+				unit: "businessDays",
+			});
+			for (let i = 0; i < 2; i++) {
+				expect(reminders.between("2035-01-01", "2035-01-31")).toEqual([]);
+				expect(
+					reminders
+						.between("2026-05-05", "2026-05-05")
+						.map((r) => r.originalDate),
+				).toEqual(
+					series.exceptions?.[0]?.moveTo === start ? [start, date] : [start],
+				);
+			}
+		}
+	});
+
 	it("visits only the years around the requested reminders on an unbounded series", () => {
 		const years = new Set<number>();
 		const engine = createEngine({

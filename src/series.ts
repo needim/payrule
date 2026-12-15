@@ -313,12 +313,15 @@ function seriesView<D, P>(
 					if (lo > hi) return [];
 					const found: { day: EpochDay; hit: Found<P>; before: number }[] = [];
 					for (const before of plan.before) {
-						// Beyond the final payment date a long grace period can
-						// overstate the range of dues by centuries. Bound the
-						// reminder search with the actual remaining dues.
+						// During a gap or after the final payment, a long grace
+						// period can overstate the range of dues by centuries.
+						// Bound the search with the actual remaining dues.
+						const through = hi + before * MAX_RUN;
 						const candidates =
-							plan.unit === "businessDays" && before && hi >= index.lastDate
-								? collect(lo + before, hi + before * MAX_RUN, true)
+							plan.unit === "businessDays" &&
+							before &&
+							!index.mayHaveLaterPayment(hi, through + MAX_RUN - 1)
+								? collect(lo + before, through, true)
 								: null;
 						if (candidates?.length === 0) continue;
 						const { first, last } = plan.window(
