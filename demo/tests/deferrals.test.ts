@@ -1965,4 +1965,54 @@ describe("a schedule change preserves a loan with or without deferrals", () => {
 			"2026-05-01",
 		);
 	});
+
+	it("a paid replacement keeps its individual discount when a holiday moves it past its price change", () => {
+		const plain = makeEngine(false);
+		const source = "2026-02-02";
+		const friday = "2026-05-01";
+		const monday = "2026-05-04";
+		const entry = loan("firstBusinessDay", "2026-02-01", 4);
+		// Older ledgers stored only the link and the price. The discount on
+		// the new rate happens to equal the original February installment.
+		const series = {
+			...entry.series,
+			changes: [{ from: friday, patch: { amount: 1500 } }],
+			exceptions: [
+				{ date: source, cancelled: true, patch: { deferredTo: friday } },
+				{ date: friday, patch: { amount: 1000, paid: true } },
+			],
+		};
+		const state = initialState(
+			JSON.stringify({ entries: [{ ...entry, series }], holidays: false }),
+			today,
+			"en",
+		);
+		const before = only(state);
+		expect(rowOf(plain, before, friday, today)?.ownAmount).toBe(true);
+		const switched = reduce(state, { type: "holidays", on: true });
+		expect(switched.holidays).toBe(true);
+		const saved = only(load(only(switched)));
+		expect(deferredTo(engine, saved, source)).toBe(monday);
+		expect(totals(monthRows(engine, [saved], "2026-05", today))).toMatchObject({
+			expense: 1000,
+			spent: 1000,
+		});
+		for (const reset of [
+			resetOccurrence(engine, saved, monday),
+			changeCalendar(plain, engine, resetOccurrence(plain, before, friday)),
+		]) {
+			expect(active(only(load(reset)))).toEqual([
+				["2026-03-02", 1000, false],
+				["2026-04-01", 1000, false],
+				[monday, 1500, false],
+			]);
+		}
+		expect(
+			canResetOccurrence(
+				engine,
+				markPaid(engine, saved, monday, false),
+				monday,
+			),
+		).toBe(true);
+	});
 });

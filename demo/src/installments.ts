@@ -16,7 +16,7 @@ import {
 } from "./model.ts";
 import {
 	CARRIED_FIELDS,
-	protectedPrice,
+	deferredPriceToStore,
 	withoutCarriedPrice,
 } from "./prices.ts";
 import { detachEnded } from "./occurrences.ts";
@@ -181,15 +181,13 @@ function moveHistory(
 		const to = e.patch?.deferredTo;
 		const target = to && pairs.get(to);
 		const prior = records.get(date);
-		// Old ledgers only store an amount and a link. Resolve the protected
-		// price before moving those links or changing the underlying rates.
+		// Resolve both agreed prices and personal discounts before moving
+		// a legacy replacement away from the date of its price change.
 		const legacy =
 			replacements.has(e.date) &&
 			e.patch?.amount !== undefined &&
-			e.patch.deferredAmount === undefined &&
-			e.patch.carriedAmount === undefined &&
 			e.patch.paidAmount === undefined
-				? protectedPrice(beforeEngine, entry, e.date)
+				? deferredPriceToStore(beforeEngine, entry, e.date)
 				: undefined;
 		// A paid subscription moved across a raise has a receipt over a dated
 		// rate. Keep the receipt separate so the calendar carries the rate
