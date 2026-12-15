@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vite-plus/test";
 import {
 	draftOf,
+	nextPayment,
 	previewDates,
 	previewEdit,
 	updateEntry,
@@ -426,7 +427,7 @@ describe("reading", () => {
 				exceptions: [
 					{ date: "2026-12-15", moveTo: "2028-02-01" },
 					{ date: "+002026-12-15", ...inactive },
-					{ date: "2026-12-22", dueDate: "3999-11-20" },
+					{ date: "2026-12-22", dueDate: "2099-11-20" },
 				],
 			};
 			const state = initialState(
@@ -436,7 +437,7 @@ describe("reading", () => {
 			);
 			expect(nextDue(limited, state.entries, today)).toMatchObject({
 				id: "weekly:2026-12-22",
-				occurrence: { dueDate: "3999-11-20" },
+				occurrence: { dueDate: "2099-11-20" },
 			});
 			expect(years).toEqual([]);
 		},
@@ -495,7 +496,7 @@ describe("reading", () => {
 			calendars: {
 				tr: {
 					holidays(year) {
-						if (year > 4100) throw new Error("Missing year " + year);
+						if (year > 2500) throw new Error("Missing year " + year);
 						return [];
 					},
 				},
@@ -509,17 +510,17 @@ describe("reading", () => {
 		const series = {
 			...bill.series,
 			changes: [
-				{ from: "2026-02-02", shift: 5 * 146097, patch: { amount: 1250 } },
-				{ from: day, shift: 10 * 146097 },
+				{ from: "2026-02-02", shift: 146097, patch: { amount: 1250 } },
+				{ from: day, shift: 2 * 146097 },
 			],
 		};
 		const shifted = { ...bill, series };
 		const entries = [shifted];
 		expect(nextDue(limited, entries, day)).toMatchObject({
 			amount: 1250,
-			occurrence: { originalDate: "2026-02-02", dueDate: "4026-02-02" },
+			occurrence: { originalDate: "2026-02-02", dueDate: "2426-02-02" },
 		});
-		expect(forecast(limited, entries, "4026-02", 1, day)[0]).toMatchObject({
+		expect(forecast(limited, entries, "2426-02", 1, day)[0]).toMatchObject({
 			expense: 1250,
 			spent: 0,
 			net: -1250,
@@ -533,7 +534,7 @@ describe("reading", () => {
 		).toThrow(/Missing year/);
 	});
 
-	test("a later business-day count waits until the nearer payment is paid", () => {
+	test("the next payment skips holiday lookups beyond the upcoming window", () => {
 		const years: number[] = [];
 		const limited = createEngine({
 			calendars: {
@@ -569,26 +570,40 @@ describe("reading", () => {
 				],
 			},
 		};
-		expect(nextDue(limited, [entry], day)?.occurrence.dueDate).toBe(
+		expect(nextDue(limited, [entry], day)).toBeNull();
+		expect(years).toEqual([]);
+		expect(nextDue(limited, [entry], "4026-01-01")?.occurrence.dueDate).toBe(
 			"4026-01-02",
 		);
 		expect(years).toEqual([4025, 4026, 4027]);
-		expect(() =>
-			nextDue(limited, [markPaid(engine, entry, day, true)], day),
-		).toThrow("Missing year 6025");
+		const paid = markPaid(engine, entry, day, true);
+		expect(nextDue(limited, [paid], "4026-01-01")).toBeNull();
+		expect(() => nextDue(limited, [paid], "6026-01-01")).toThrow(
+			"Missing year 6025",
+		);
 	});
 
-	test("a past original can be shifted beyond the upcoming search window", () => {
+	test("a loan remains editable when its due is beyond the 1,000-year preview", () => {
 		// Four hundred Gregorian years are 146097 days. Five cycles preserve April 1.
 		const start = "2020-04-01";
-		const entry = once("shifted", start, 500, "expense");
+		const entry = createEntry("shifted", {
+			...rent,
+			start,
+			plan: { repeat: "monthly", roll: "none", count: 1 },
+		});
 		const series = {
 			...entry.series,
 			changes: [{ from: start, shift: 5 * 146097 }],
 		};
-		expect(
-			nextDue(engine, [{ ...entry, series }], today)?.occurrence.dueDate,
-		).toBe("4020-04-01");
+		const shifted = { ...entry, series };
+		const draft = { ...draftOf(engine, shifted, today), name: "Renamed" };
+		const { first, saved } = previewEdit(engine, shifted, draft, today);
+		expect(first).toBeNull();
+		expect(saved.name).toBe("Renamed");
+		expect(nextPayment(engine, saved, today)).toBe(start);
+		expect(nextDue(engine, [saved], "4020-01-01")?.occurrence.dueDate).toBe(
+			"4020-04-01",
+		);
 	});
 
 	test("an exact distant due does not need holidays for earlier overdue and later moves", () => {
@@ -596,7 +611,7 @@ describe("reading", () => {
 			calendars: {
 				tr: {
 					holidays(year) {
-						if (year < 2025 || year > 4001)
+						if (year < 2025 || year > 2101)
 							throw new Error("Missing holiday year " + year);
 						return [];
 					},
@@ -611,32 +626,32 @@ describe("reading", () => {
 		const series = {
 			...entry.series,
 			changes: [
-				{ from: "4999-12-15", rule: { freq: "weekly" as const, count: 1 } },
+				{ from: "2199-12-15", rule: { freq: "weekly" as const, count: 1 } },
 			],
 			exceptions: [
 				{ date: "2026-12-15", moveTo: "1899-12-01" },
-				{ date: "2026-12-22", moveTo: "4999-12-01" },
-				{ date: "2026-12-29", dueDate: "3999-12-01" },
+				{ date: "2026-12-22", moveTo: "2199-12-01" },
+				{ date: "2026-12-29", dueDate: "2099-12-01" },
 			],
 		};
 		expect(
 			nextDue(limited, [{ ...entry, series }], today)?.occurrence.dueDate,
-		).toBe("3999-12-01");
+		).toBe("2099-12-01");
 	});
 
 	test("a later phase may have the first distant due date", () => {
-		const start = "3999-12-15";
+		const start = "2099-12-15";
 		const entry = createEntry("weekly", {
 			...rent,
 			start,
 			plan: { repeat: "weekly", roll: "none", count: 2 },
 		});
-		const series = engine.editFollowing(entry.series, "3999-12-22", {
+		const series = engine.editFollowing(entry.series, "2099-12-22", {
 			shift: -10,
 		});
 		expect(
 			nextDue(engine, [{ ...entry, series }], today)?.occurrence.dueDate,
-		).toBe("3999-12-12");
+		).toBe("2099-12-12");
 	});
 
 	test("the nearest distant payment bounds the holiday search across all entries", () => {
@@ -644,15 +659,15 @@ describe("reading", () => {
 			calendars: {
 				tr: {
 					holidays(year) {
-						if (year > 4001) throw new Error("Missing holiday year " + year);
+						if (year > 2101) throw new Error("Missing holiday year " + year);
 						return [];
 					},
 				},
 			},
 		});
 		const day = "2026-12-15";
-		const near = "3999-12-01";
-		const far = "4999-12-01";
+		const near = "2099-12-01";
+		const far = "2199-12-01";
 		const bill = (name: string, start: string, moveTo?: string) => {
 			const entry = once(name, start, 500, "expense");
 			return {
@@ -700,16 +715,18 @@ describe("reading", () => {
 			"one",
 		);
 		const entries = [moved, paid, stopped, bill];
-		expect(nextDue(engine, entries, today)).toMatchObject({
+		expect(nextDue(engine, entries, today)).toBeNull();
+		const from = "3999-01-01";
+		expect(nextDue(engine, entries, from)).toMatchObject({
 			id: "exact:2026-12-15",
 			occurrence: { dueDate: "3999-11-20" },
 		});
 		const settled = markPaid(engine, bill, date, true);
-		expect(nextDue(engine, [moved, paid, stopped, settled], today)?.id).toBe(
+		expect(nextDue(engine, [moved, paid, stopped, settled], from)?.id).toBe(
 			"moved:2026-12-15",
 		);
 		const earlier = once("earlier", "3999-10-01", 400, "income");
-		expect(nextDue(engine, [...entries, earlier], today)?.id).toBe(
+		expect(nextDue(engine, [...entries, earlier], from)?.id).toBe(
 			"earlier:3999-10-01",
 		);
 		expect(

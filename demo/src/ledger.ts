@@ -329,43 +329,8 @@ export function daysUntil(
 		: { count: dayDiff(today, dueDate), unit: "days" };
 }
 
-// Within a constant shift, ordinary payments stay in original order.
-// A move or exact due date has its own candidate.
-function* ordinaryDates(
-	engine: Engine<string>,
-	entry: Entry,
-	series: Entry["series"],
-	today: string,
-	{ from, shift }: { from: string; shift: number },
-	until?: string,
-) {
-	if (compareDates(from, today) < 0) {
-		if (shift <= 0) from = today;
-		else if (dayDiff(from, today) > shift) from = addDays(today, -shift);
-	}
-	if (until && compareDates(from, until) >= 0) return;
-	// Even asking for the first original can step into the next rule if
-	// this phase is exhausted. Pause there before visiting its calendar.
-	const plan = until
-		? engine.compile({
-				...series,
-				changes: [
-					...(series.changes ?? []).filter(
-						(c) => compareDates(c.from, until) < 0,
-					),
-					{ from: until, rule: null },
-				],
-			})
-		: compiledOf(engine, series);
-	for (const original of plan.originals(from)) {
-		const edit = exceptionOf(entry, original);
-		if (edit?.moveTo || edit?.dueDate || edit?.cancelled || edit?.patch?.paid)
-			continue;
-		const date = shift ? plan.occurrence(original)?.date : original;
-		if (date && compareDates(date, today) >= 0) yield { original, date };
-	}
-}
-
+// The ledger indicator and edit preview use upcoming's 1,000-year window.
+// The form uses nextPayment to check whether the entry has ended.
 export function nextDue(
 	engine: Engine<string>,
 	entries: readonly Entry[],
@@ -374,81 +339,9 @@ export function nextDue(
 	// upcoming breaks ties in input order. Use the ledger's name order.
 	const plans = [...entries].sort(byName).map(outstanding);
 	const [due] = engine.upcoming(plans, today, 1, { by: "dueDate" });
-	if (due) {
-		const { key, ...occurrence } = due;
-		return toRow(engine, key, occurrence, today);
-	}
-
-	// A move or a sparse schedule can be beyond upcoming's search horizon.
-	// One active due bounds the search across every entry. Try nearer dates
-	// first so a later payment need not load another year's holidays.
-	const candidates: { date: string; due: () => string | undefined }[] = [];
-	for (const { key: entry, series } of plans) {
-		const dueOf = (date: string) => occurrenceAt(engine, series, date)?.dueDate;
-		for (const edit of exceptionsOf(series)) {
-			const date = edit.dueDate ?? edit.moveTo;
-			if (edit.cancelled || !date || compareDates(date, today) < 0) continue;
-			candidates.push({ date, due: () => dueOf(edit.date) });
-		}
-		const changes = orderedChanges(series);
-		let shift = 0;
-		let needsCalendar = series.rule?.byDayType === "businessDay";
-		const phases = [{ from: series.start, shift, needsCalendar }];
-		for (const change of changes) {
-			if (change.shift == null && change.rule?.byDayType !== "businessDay")
-				continue;
-			shift = change.shift ?? shift;
-			// Compiling a later phase also counts its predecessors.
-			needsCalendar ||= change.rule?.byDayType === "businessDay";
-			phases.push({ from: change.from, shift, needsCalendar });
-		}
-		// Compare shifted dates before asking for holidays. A later original
-		// can start a different shift and come due thousands of days sooner.
-		const unrolled = phases.some((phase) => phase.shift)
-			? {
-					...series,
-					payment: null,
-					changes: changes.map((change) => ({ ...change, payment: null })),
-				}
-			: series;
-		for (const [i, phase] of phases.entries()) {
-			const until = phases[i + 1]?.from;
-			if (phase.from === until) continue;
-			const dates = ordinaryDates(engine, entry, unrolled, today, phase, until);
-			// Counting a business-day phase can itself require a future
-			// calendar. Defer that walk until we need its first candidate.
-			const first = phase.needsCalendar ? undefined : dates.next();
-			if (first?.done) continue;
-			candidates.push({
-				date: first
-					? first.value.date
-					: phase.shift
-						? addDays(phase.from, phase.shift)
-						: phase.from,
-				due() {
-					let step = first ?? dates.next();
-					while (!step.done) {
-						const due = dueOf(step.value.original);
-						if (due && compareDates(due, today) >= 0) return due;
-						step = dates.next();
-					}
-				},
-			});
-		}
-	}
-	for (const candidate of candidates.sort((a, b) =>
-		compareDates(a.date, b.date),
-	)) {
-		const to = candidate.due();
-		if (!to || compareDates(to, today) < 0) continue;
-		// A later phase or move can still put a payment before this bound.
-		const [next] = engine.between(plans, today, to, { by: "dueDate" });
-		if (next) {
-			const { key, ...occurrence } = next;
-			return toRow(engine, key, occurrence, today);
-		}
-	}
-	return null;
+	if (!due) return null;
+	const { key, ...occurrence } = due;
+	return toRow(engine, key, occurrence, today);
 }
 
 // Individual amounts fit in a number. A total may need bigint all the way to Intl.
