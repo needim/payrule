@@ -39,7 +39,7 @@ createEngine({ adapter: localDateAdapter }); // Date at local midnight (date-fns
 
 PayRule counts in the ISO (Gregorian) calendar. A `Temporal.PlainDate` in another calendar is read as the same day, and the dates that come back are ISO-calendar ones.
 
-The ISO adapter accepts four-digit years and signed six-digit years. For example, `"+002026-01-31"` and `"2026-01-31"` identify the same day. A result outside years −999999 through +999999 throws a `PayruleError`. The UTC adapter throws the same error when a result falls outside the range of JavaScript's `Date`.
+The ISO adapter accepts four-digit years and signed six-digit years. For example, `"+002026-01-31"` and `"2026-01-31"` identify the same day. Year zero accepts `0000` and `+000000`. The spelling `-000000` is invalid. A result outside years −999999 through +999999 throws a `PayruleError`. The UTC adapter throws the same error when a result falls outside the range of JavaScript's `Date`.
 
 After a date, the ISO adapter accepts `T` followed by `HH:mm` or `HHmm`, optionally with seconds and fractional seconds. You can append `Z` or an offset such as `+03`, `+0300` or `+03:00`. PayRule checks the time and offset and keeps the calendar day as written. A malformed suffix such as `Tgarbage` makes the whole date invalid, including when it is the key of an exception.
 

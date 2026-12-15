@@ -13,6 +13,102 @@ import {
 } from "../src";
 import { MAX_CIVIL_YEAR } from "../src/calendar";
 
+describe("adapters with gaps", () => {
+	const weekdays = createEngine({
+		adapter: {
+			...isoDateAdapter,
+			fromParts(parts) {
+				const iso = isoDateAdapter.fromParts(parts);
+				if (Temporal.PlainDate.from(iso).dayOfWeek > 5)
+					throw new RangeError("weekend " + iso);
+				return iso;
+			},
+		},
+	});
+	it("checks only actual replacements when the previous payment was on a Friday", () => {
+		const plan = {
+			start: "2026-01-02",
+			rule: { freq: "monthly", byMonthDay: [2, 5], count: 2 },
+		} as const;
+		const replace = (day: number) =>
+			weekdays.rescheduleFrom(plan, "2026-01-05", {
+				freq: "monthly",
+				byMonthDay: [2, day],
+			});
+		expect([...weekdays.compile(replace(6)).originals()]).toEqual([
+			"2026-01-02",
+			"2026-01-06",
+		]);
+		expect(() => replace(3)).toThrow("weekend 2026-01-03");
+	});
+	it("keeps an existing limit before a missing Sunday", () => {
+		const ended = {
+			start: "2026-01-05",
+			until: "2026-01-02",
+			rule: { freq: "monthly" },
+		} as const;
+		expect(weekdays.endBefore(ended, ended.start)).toEqual(ended);
+	});
+	it("allows a wrapped series to cross a weekend between search windows", () => {
+		const start = "2026-01-02";
+		const plan = weekdays.compile({
+			start: "2026-03-06",
+			rule: { freq: "daily", byDayType: "weekday", count: 2 },
+		});
+		const items = [{ key: 1, series: { between: plan.between.bind(plan) } }];
+		expect(weekdays.upcoming(items, start, 2).map((o) => o.date)).toEqual([
+			"2026-03-06",
+			"2026-03-09",
+		]);
+		const invalid = weekdays.compile({
+			start: "2026-03-06",
+			rule: { freq: "daily", count: 2 },
+		});
+		expect(() =>
+			weekdays.upcoming(
+				[{ key: 1, series: { between: invalid.between.bind(invalid) } }],
+				start,
+				2,
+			),
+		).toThrow("weekend 2026-03-07");
+	});
+	it("keeps a real due date inside an unused weekend bound", () => {
+		const start = "2026-01-05";
+		const plan = weekdays.compile({
+			start,
+			changes: [{ from: start, shift: 6 }],
+			exceptions: [
+				{ date: start, moveTo: start, dueDate: "2026-01-09", cancelled: true },
+			],
+		});
+		expect(plan.bounds()).toEqual({ from: start, to: "2026-01-09" });
+	});
+	it.each([
+		["2026-01-01", -2],
+		["2026-01-31", 2],
+	] as const)(
+		"ignores a displaced shift past a custom limit at %s",
+		(start, shift) => {
+			const january = createEngine({
+				adapter: {
+					...isoDateAdapter,
+					fromParts(parts) {
+						if (parts.month !== 1) throw new RangeError("outside January");
+						return isoDateAdapter.fromParts(parts);
+					},
+				},
+			});
+			const plan = { start, changes: [{ from: start, shift }] };
+			const moved = january.compile({
+				...plan,
+				exceptions: [{ date: start, moveTo: start }],
+			});
+			expect(moved.bounds()).toEqual({ from: start, to: start });
+			expect(() => january.compile(plan).bounds()).toThrow("outside January");
+		},
+	);
+});
+
 describe("isoDateAdapter", () => {
 	it("formats a shared original, payment and due date only once", () => {
 		let writes = 0;
@@ -99,6 +195,21 @@ describe("isoDateAdapter", () => {
 		expect(isoDateAdapter.fromParts({ year: 5, month: 1, day: 1 })).toBe(
 			"0005-01-01",
 		);
+	});
+
+	it("does not let a negative zero year cancel a payment in year zero", () => {
+		const engine = createEngine();
+		const start = "0000-01-01";
+		const date = "-000000-01-01";
+		expect(() => Temporal.PlainDate.from(date)).toThrow(RangeError);
+		const series = { start, exceptions: [{ date, cancelled: true }] };
+		expect(engine.issues(series)).toMatchObject([
+			{ path: "exceptions[0].date", code: "date" },
+		]);
+		expect(() => engine.compile(series)).toThrow(PayruleError);
+		expect(
+			engine.compile({ start }).occurrence("+000000-01-01")?.originalDate,
+		).toBe(start);
 	});
 
 	it.each(["0000-01-15", "9999-01-15"])(

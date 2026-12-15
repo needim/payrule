@@ -161,8 +161,27 @@ export function queries<D>(
 				const last = skippedLocalDay(adapter, hi) ? hi + 1 : Math.min(hi, max);
 				const probe = limit !== Infinity && lo !== hi;
 				const write = probe ? probeWriter(dateOf) : dateOf;
-				const from = write(first);
-				const to = write(last);
+				// Once narrowed to a single day, a custom adapter can still
+				// have a gap such as a weekend. Ask across it, preserving errors
+				// from the actual payments and from the caller's filter.
+				const edge = (day: EpochDay, direction: number) => {
+					try {
+						return write(day);
+					} catch (error) {
+						if (limit === Infinity || probe) throw error;
+						// Stop within a week so a hard range limit still fails.
+						for (let i = 1; i < 7; i++) {
+							try {
+								return write(day + direction * i);
+							} catch {
+								// Try the next day on this side.
+							}
+						}
+						throw error;
+					}
+				};
+				const from = edge(first, -1);
+				const to = edge(last, 1);
 				const read = () => {
 					if (!probe) return series.between(from, to, options);
 					const range = copyFields(options ?? {}, ["by", "includeCancelled"]);

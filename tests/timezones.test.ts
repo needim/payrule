@@ -161,6 +161,27 @@ describe("the skipped day in Pacific/Apia", () => {
 		process.env.TZ = "Pacific/Apia";
 	});
 
+	it("keeps an earlier cutoff when a repeated end would land on the skipped day", () => {
+		const e = createEngine({ adapter: localDateAdapter });
+		const start = new Date(2011, 11, 29);
+		const last = new Date(2011, 11, 31);
+		const series: Series<Date> = {
+			start,
+			until: start,
+			rule: { freq: "daily" },
+		};
+		const ended = e.endBefore(series, last);
+		expect(ended).toEqual(series);
+		expect([...e.compile(ended).originals()]).toEqual([start]);
+		// The missing date is still an error when it would be a real payment.
+		expect(() => e.endBefore({ ...series, until: last }, last)).toThrow(
+			/2011-12-30/,
+		);
+		expect(() =>
+			e.endBefore({ ...series, rule: { freq: "weekly" } }, last),
+		).toThrow(/not an original date/);
+	});
+
 	it("keeps skipped days out of edit boundaries without dropping actual dates", () => {
 		const e = createEngine({ adapter: localDateAdapter });
 		const start = new Date(2011, 11, 29),

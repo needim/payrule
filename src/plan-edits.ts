@@ -235,12 +235,11 @@ export function planEdits<D>(context: EditContext<D>): Edits<D> {
 				end < day ? { ...copySeries(series), until: originalDate } : series,
 			);
 			requireOriginal(plan, originalDate);
-			const before = plan.previousOriginal(originalDate);
+			const before = plan[DAYS].previousOriginalDay(day - 1);
 			// Nothing before it: the series ends before it starts.
-			const until =
-				before ?? dateOf(context.skipped(day - 1) ? day - 2 : day - 1);
+			const until = before ?? (context.skipped(day - 1) ? day - 2 : day - 1);
 			const ended = copySeries(series);
-			if (end >= toDay(until, "until")) ended.until = until;
+			if (end >= until) ended.until = dateOf(until);
 			return ended;
 		},
 

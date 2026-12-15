@@ -10,9 +10,13 @@ import {
 } from "./records";
 import { compileRule, type Rule } from "./rule";
 import { DAYS, type InternalSeries } from "./series";
+import type { Timeline } from "./timeline";
 
 export interface ScheduleContext<D> {
 	compile: <P>(series: Series<D, P>) => InternalSeries<D, P>;
+	probe: (
+		series: Series<EpochDay>,
+	) => Pick<Timeline<unknown>, "nextOriginalDay" | "originalDays">;
 	toDay: ReadDay<D>;
 	dateOf: (day: EpochDay) => D;
 	skipped: (day: EpochDay) => boolean;
@@ -49,7 +53,7 @@ function takeOriginals(
 // Compute the replacement and its displaced boundaries against the unedited series.
 // The caller applies the dated terms and verifies the counts on the final plan.
 export function placeSchedule<D, P>(
-	{ compile, toDay, dateOf, copy, skipped }: ScheduleContext<D>,
+	{ compile, probe, toDay, dateOf, copy, skipped }: ScheduleContext<D>,
 	series: Series<D, P>,
 	compiled: InternalSeries<D, P>,
 	changes: Change<D, P>[],
@@ -117,24 +121,29 @@ export function placeSchedule<D, P>(
 		(c): c is typeof c & { start: D } =>
 			c.rule === undefined && c.start != null && toDay(c.from, "from") > day,
 	);
-	// A local time zone can skip the lower bound. Search from the previous
-	// day exclusively so a real occurrence on the missing day still throws.
-	const gap = skipped(lower);
-	const probeStart = dateOf(gap ? lower - 1 : lower);
-	const probe = compile({
-		start: probeStart,
+	// The search boundary may not exist in the adapter. Only the actual
+	// replacement and the dates stored on the edited series need writing.
+	const placement = probe({
+		start: lower,
 		calendar: series.calendar ?? null,
 		changes: [
 			{
-				from: probeStart,
-				rule: { ...next, count: null, until: rule.until ?? null },
-				start: originalDate,
+				from: lower,
+				rule: {
+					...next,
+					count: null,
+					until: rule.until == null ? null : toDay(rule.until, "until"),
+				},
+				start: day,
 			},
-			...anchors,
+			...anchors.map((c) => ({
+				from: toDay(c.from, "from"),
+				start: toDay(c.start, "start"),
+			})),
 		],
 	});
-	const first = probe.nextOriginal(probeStart, { inclusive: !gap });
-	const firstDay = first === null ? null : toDay(first, "date");
+	const firstDay = placement.nextOriginalDay(lower);
+	const first = firstDay === null ? null : dateOf(firstDay);
 	const from =
 		first !== null && firstDay !== null && firstDay < day
 			? first
@@ -153,7 +162,7 @@ export function placeSchedule<D, P>(
 		firstDay !== null &&
 		next.count != null &&
 		(later.length > 0 || series.until != null)
-			? takeOriginals(probe[DAYS].originals(firstDay), next.count, day).last
+			? takeOriginals(placement.originalDays(firstDay), next.count, day).last
 			: (firstDay ?? day);
 	const { reach, retained, pushed } = pushPhases(
 		series,

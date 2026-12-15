@@ -13,6 +13,7 @@ import { planEdits } from "./plan-edits";
 import { queries } from "./queries";
 import type { Series } from "./records";
 import { compileSeries } from "./series";
+import { compileTimeline } from "./timeline";
 import { inspectSeries } from "./validate";
 
 /**
@@ -86,6 +87,7 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 		diff: compareSeries(select, toDay),
 		...planEdits({
 			compile,
+			probe: (series) => compileTimeline(series, calendars, (day) => day),
 			select,
 			toDay,
 			dateOf,

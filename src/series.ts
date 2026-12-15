@@ -525,9 +525,27 @@ function seriesView<D, P>(
 				!occupied(to, to)
 			)
 				to++;
+			// Custom adapters can have tighter limits. If an empty edge
+			// cannot be written, find the nearest occupied day or the start.
+			const writeEdge = (day: EpochDay) => {
+				try {
+					return write(day);
+				} catch (error) {
+					if (occupied(day, day)) throw error;
+					let inside = start;
+					let outside = day;
+					while (Math.abs(inside - outside) > 1) {
+						const mid = outside + Math.trunc((inside - outside) / 2);
+						if (occupied(Math.min(outside, mid), Math.max(outside, mid)))
+							inside = mid;
+						else outside = mid;
+					}
+					return write(inside);
+				}
+			};
 			return {
-				from: write(from),
-				to: Number.isFinite(to) ? write(Math.max(from, to)) : null,
+				from: writeEdge(from),
+				to: Number.isFinite(to) ? writeEdge(Math.max(from, to)) : null,
 			};
 		},
 

@@ -47,7 +47,11 @@ const ISO_TIME =
 /** A description can omit an invalid start. The adapter reports it instead. */
 export function isoParts(date: unknown): CivilDate | null {
 	const match = typeof date === "string" ? ISO_DATE.exec(date) : null;
-	if (!match || (match[4] !== undefined && !ISO_TIME.test(match[4])))
+	if (
+		!match ||
+		match[1] === "-000000" ||
+		(match[4] !== undefined && !ISO_TIME.test(match[4]))
+	)
 		return null;
 	const year = Number(match[1]);
 	const month = Number(match[2]);
@@ -75,7 +79,8 @@ export function isoYear(year: number): string {
  * A trailing time like `T10:00:00Z` is validated and ignored, including its
  * offset. Use `HH:mm` or `HHmm`, optionally with seconds, fractional seconds
  * and a zone (`Z`, `±HH`, `±HHMM` or `±HH:MM`).
- * Extended years like `"+012024-01-31"` are supported. Output is `YYYY-MM-DD`
+ * Extended years like `"+012024-01-31"` are supported. Year zero is written
+ * `0000` or `+000000`. The spelling `-000000` is invalid. Output is `YYYY-MM-DD`
  * with signed six-digit years outside 0000–9999. Years outside the range
  * −999999 to +999999 throw a `PayruleError`.
  */
