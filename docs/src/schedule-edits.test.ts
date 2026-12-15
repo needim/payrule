@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import { createEngine } from "../../src";
+import { derive } from "./explain";
 import {
 	canUndoOccurrence,
 	deferCheck,
@@ -25,7 +26,7 @@ import {
 	scheduleEdit,
 	type Step,
 } from "./story";
-import { calendarSpec } from "./support";
+import { buildRows, calendarSpec } from "./support";
 
 const engine = createEngine({
 	calendars: { default: calendarSpec([6, 7], true) },
@@ -873,6 +874,71 @@ describe("following schedule choices survive preview, submission and sharing", (
 		]);
 		expect(deferCheck(engine, saved, date)).toBe("blocked");
 		expect(deferCheck(engine, saved, "2026-04-16")).toBe("once");
+	});
+
+	it("explains the anchor and effective date separately for a recurring phase", () => {
+		const state: PlaygroundState = {
+			data: initialState.data,
+			series: {
+				start: "2026-03-17",
+				changes: [
+					{
+						from: "2026-03-18",
+						start: "2026-03-17",
+						rule: { freq: "monthly", count: 2 },
+					},
+				],
+			},
+		};
+		const { rows } = buildRows(state, engine.compile(state.series), 2);
+		expect(derive(rows[1], state, engine)[0]).toEqual({
+			label: "Rule",
+			date: "2026-04-17",
+			why: "Monthly on the 17th, from 18 Mar 2026 on",
+		});
+	});
+
+	it("explains the pushed one-off date separately from its move and holiday roll", async () => {
+		const start = "2026-03-17";
+		const entry: PlaygroundState = {
+			data: initialState.data,
+			series: {
+				start,
+				rule: { freq: "monthly", count: 6 },
+				payment: { roll: "following" },
+			},
+		};
+		const once = scheduleStep(entry, { freq: "none" }, "2026-04-17");
+		const extend = scheduleStep(apply(entry, once.op), { count: 2 }, start);
+		const date = "2026-04-18";
+		const story: Step[] = [
+			{ op: { type: "create", entry }, text: "Create" },
+			once,
+			extend,
+			{
+				op: { type: "editOnly", date, patch: {}, moveTo: "2026-04-23" },
+				text: "Move",
+			},
+		];
+		const explain = (state: PlaygroundState) => {
+			const { rows } = buildRows(state, engine.compile(state.series), 3);
+			return derive(rows[2], state, engine);
+		};
+		for (const results of [replay(story, engine), await reopenSteps(story)]) {
+			expect(results.filter((step) => step.skipped)).toEqual([]);
+			const pushed = explain(results[2].state);
+			expect(pushed[0]).toEqual({
+				label: "Rule",
+				date,
+				why: "Once, on 18 Apr 2026",
+			});
+			expect(pushed.at(-1)?.date).toBe("2026-04-20");
+			const moved = explain(results[3].state);
+			expect(moved[0]).toEqual(pushed[0]);
+			expect(moved[1]).toMatchObject({ label: "Moved", date: "2026-04-23" });
+			expect(moved[2]).toMatchObject({ label: "Rolled", date: "2026-04-24" });
+			expect(moved[2].why).toContain("National Sovereignty and Children's Day");
+		}
 	});
 });
 

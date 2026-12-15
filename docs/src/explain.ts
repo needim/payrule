@@ -3,7 +3,7 @@ import { compareDates } from "../../shared/series-days";
 import { isoDateAdapter, type Calendar, type Engine } from "../../src";
 import { adapterRange } from "../../src/adapters";
 import type { PlaygroundState } from "./model";
-import { dayUnit, describe } from "./schedule";
+import { dayUnit, describe, describePhase } from "./schedule";
 import { epochDay, formatDate, weekdayLabel } from "./date-labels";
 import { holidayName, type Row } from "./support";
 
@@ -56,11 +56,12 @@ export function derive(
 		series,
 		row.original,
 	);
-	const ruleFrom = phase?.from;
 	steps.push({
 		label: "Rule",
 		date: row.original,
-		why: `${describe(anchor, rule).summary}${ruleFrom ? `, from ${formatDate(ruleFrom)} on` : ""}`,
+		why: phase
+			? describePhase(phase, anchor).detail
+			: describe(anchor, rule).summary,
 	});
 
 	// Docs examples may store parts of one edit in several records. The

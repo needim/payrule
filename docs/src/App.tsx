@@ -66,7 +66,12 @@ import {
 	patchesTouching,
 	scheduleAt,
 } from "./model";
-import { describe, describePayment, describeScheduleEdit } from "./schedule";
+import {
+	describe,
+	describePayment,
+	describePhase,
+	describeScheduleEdit,
+} from "./schedule";
 import {
 	type Scope,
 	bindPayments,
@@ -187,15 +192,15 @@ function startNotice(
 	).length;
 	if (!removed.length && !paid) return null;
 	const terms = removed.slice(0, 3).map((change) => {
+		const phase = change.rule && describePhase(change);
 		const parts = [
 			change.patch?.amount != null &&
 				`the ${formatMoney(change.patch.amount)} rate`,
 			change.rule !== undefined &&
-				(change.rule
-					? `the “${describe(change.start ?? change.from, change.rule).summary}” schedule`
-					: "the pause"),
+				(phase ? `the “${phase.summary}” schedule` : "the pause"),
 		].filter(Boolean);
-		return `${parts.join(" and ") || "the change"} from ${formatDate(change.from)}`;
+		const label = parts.join(" and ") || "the change";
+		return phase?.once ? label : `${label} from ${formatDate(change.from)}`;
 	});
 	if (removed.length > terms.length)
 		terms.push(`${removed.length - terms.length} more changes`);

@@ -10,6 +10,7 @@ import {
 } from "../../src";
 import { isOneOffRule, withEnd } from "./model";
 import type { Op } from "./story";
+import type { StoredChange } from "./timeline";
 
 export const POSITIONS: { value: number; label: string }[] = [
 	{ value: 1, label: "first" },
@@ -392,6 +393,20 @@ export function describeEnd(rule: Rule) {
 	if (rule.count != null)
 		return `${rule.count} payment${rule.count === 1 ? "" : "s"}`;
 	return rule.until ? `Until ${formatDate(rule.until)}` : "No end date";
+}
+
+// Extending the preceding schedule can push a phase past its anchor.
+// Recurrences still use the anchor, but Once happens on the new boundary.
+export function describePhase(
+	change: StoredChange,
+	anchor = change.start ?? change.from,
+) {
+	const once = !!change.rule && isOneOffRule(change.rule);
+	const { summary } = describe(once ? change.from : anchor, change.rule);
+	const detail = once
+		? summary
+		: `${summary}, from ${formatDate(change.from)} on`;
+	return { summary, detail, once };
 }
 
 // Replaying a recurrence edit can inherit a different end after an earlier step is removed.
