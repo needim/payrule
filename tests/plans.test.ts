@@ -137,6 +137,87 @@ describe("deferOccurrence", () => {
 });
 
 describe("engine.upcoming", () => {
+	it("still reports a blocked roll through a filtered range", () => {
+		const start = "2026-01-01";
+		const holidays = Array.from({ length: 366 }, (_, i) =>
+			new Date(Date.UTC(2026, 0, i + 1)).toISOString().slice(0, 10),
+		);
+		const bank = createEngine({ calendars: { default: { holidays } } });
+		const payment = bank.compile({ start, payment: { roll: "following" } });
+		const items = [{ key: "bill", series: { between: payment.between } }];
+		expect(() => engine.upcoming(items, start, 1)).toThrow(
+			"No business day within 366 days of 2026-01-01",
+		);
+	});
+
+	it("keeps a filter's fallback out of the result while narrowing a calendar read", () => {
+		const start = "2026-12-01";
+		const bank = createEngine({
+			calendars: { default: { holidays: () => [] } },
+		});
+		const payment = bank.compile({ start, payment: { roll: "following" } });
+		const fallback = engine.compile({ start: "2026-12-02" });
+		const between: typeof payment.between = (from, to) => {
+			try {
+				return payment.between(from, to);
+			} catch {
+				return fallback.between(from, to);
+			}
+		};
+		const rows = engine.upcoming(
+			[{ key: "bill", series: { between } }],
+			start,
+			1,
+		);
+		expect(rows.map((row) => row.date)).toEqual([start]);
+	});
+
+	it.each(["date", "dueDate"] as const)(
+		"narrows a filtered %s query when the app rebuilds its range options",
+		(by) => {
+			const start = "2026-12-01";
+			const last = "2026-12-31";
+			const series: Series = {
+				start,
+				rule: { freq: "daily" },
+				payment: { roll: by === "date" ? "following" : "preceding" },
+				exceptions: [{ date: start, patch: { paid: true } }],
+			};
+			for (const keyed of [true, false]) {
+				const local = createEngine({
+					calendars: {
+						default: {
+							holidays(year) {
+								if (year > 2027) throw new Error("Missing holidays " + year);
+								return by === "date" && year === 2026 ? [last] : [];
+							},
+						},
+					},
+				});
+				const plan = local.compile(series);
+				const between: typeof plan.between = (from, to, options) => {
+					// An app can omit the defaults or copy the query into a new object.
+					const range = by === "date" ? undefined : { ...options };
+					const rows = keyed
+						? local.between([{ key: 1, series }], from, to, range)
+						: plan.between(from, to, range);
+					return rows.filter((o) => !o.patch?.paid);
+				};
+				const items = [{ key: "open", series: { between } }];
+				expect(
+					engine.upcoming(items, start, 2, { by }).map((o) => o.originalDate),
+				).toEqual(["2026-12-02", "2026-12-03"]);
+				// A full read still needs to resolve the roll at the year boundary.
+				expect(() => between(start, last, { by })).toThrow(
+					"Missing holidays 2028",
+				);
+				expect(() => engine.upcoming(items, last, 1, { by })).toThrow(
+					"Missing holidays 2028",
+				);
+			}
+		},
+	);
+
 	const rent: Series = { start: "2026-01-01", rule: { freq: "monthly" } };
 	const gym: Series = {
 		start: "2026-01-10",

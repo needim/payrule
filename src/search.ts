@@ -80,9 +80,46 @@ export function probeWriter<D>(
 /** A roll or substitute failed for one of the dates in a search window. */
 export class CalendarSearchError extends PayruleError {}
 
-// A caller can wrap between() to filter payments. Recognize the forwarded
-// query only during that call, without adding fields to the public options.
-export const probing: WeakSet<object> = new WeakSet();
+// A filter can forward the options, copy them, or leave out the defaults.
+// Recognize the same civil window while the synchronous filter is running.
+interface Probe {
+	lo: EpochDay;
+	hi: EpochDay;
+	options: object;
+	retry: boolean;
+}
+let current: Probe | undefined;
+
+export function probing(
+	lo: EpochDay,
+	hi: EpochDay,
+	options?: object,
+): Probe | undefined {
+	if (
+		current &&
+		(current.options === options || (current.lo === lo && current.hi === hi))
+	)
+		return current;
+	return undefined;
+}
+
+export function probeRange<T>(
+	lo: EpochDay,
+	hi: EpochDay,
+	options: object,
+	read: () => T,
+): T {
+	const previous = current;
+	const probe = { lo, hi, options, retry: false };
+	current = probe;
+	try {
+		const rows = read();
+		if (probe.retry) throw NARROW_WINDOW;
+		return rows;
+	} finally {
+		current = previous;
+	}
+}
 
 export function searchRows<T>(
 	first: EpochDay,

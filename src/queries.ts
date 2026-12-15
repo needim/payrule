@@ -11,6 +11,7 @@ import { copyFields, type Series } from "./records";
 import {
 	checkCount,
 	MAX_SEARCH_DAYS,
+	probeRange,
 	probeWriter,
 	probing,
 	searchRows,
@@ -134,7 +135,7 @@ export function queries<D>(
 		// An application's filter can forward upcoming's tentative window
 		// through engine.between. Let the series handle the probe so holiday
 		// lookups and date conversion can still narrow to the needed rows.
-		const forwarded = limit === Infinity && options && probing.has(options);
+		const forwarded = limit === Infinity && probing(lo, hi, options);
 		let onFirstDay = 0;
 		const add = (day: EpochDay, build: () => Occurrence<D, P>, key: K) => {
 			if (day === lo) onFirstDay++;
@@ -178,12 +179,9 @@ export function queries<D>(
 				const read = () => {
 					if (!probe) return (days ?? series).between(from, to, options);
 					const range = copyFields(options ?? {}, ["by", "includeCancelled"]);
-					probing.add(range);
-					try {
-						return series.between(from, to, range);
-					} finally {
-						probing.delete(range);
-					}
+					return probeRange(first, last, range, () =>
+						series.between(from, to, range),
+					);
 				};
 				for (const o of read()) {
 					const day = byDue

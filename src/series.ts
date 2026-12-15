@@ -1,6 +1,7 @@
 import {
 	checkCount,
 	MAX_SEARCH_DAYS,
+	NARROW_WINDOW,
 	probeWriter,
 	probing,
 	searchRows,
@@ -338,7 +339,7 @@ function seriesView<D, P>(
 			const lo = read(from, "from");
 			const hi = read(to, "to");
 			if (lo > hi) return [];
-			const probe = options && probing.has(options);
+			const probe = probing(lo, hi, options);
 			const dateOf = probe ? probeWriter(write) : write;
 			const rows = () =>
 				collect(
@@ -349,7 +350,16 @@ function seriesView<D, P>(
 				).map((f) => occurrenceOf(f.original, f.segment, f.due, dateOf));
 			// Filters see complete occurrences, so their due dates also
 			// belong to the probe when the search is ordered by date.
-			return searchByYear && probe ? calendar.withCachedYears(rows) : rows();
+			if (!probe) return rows();
+			try {
+				return searchByYear ? calendar.withCachedYears(rows) : rows();
+			} catch (error) {
+				if (error !== NARROW_WINDOW) throw error;
+				// A filter's catch block could mistake our internal signal for
+				// a failed provider. Ask the outer search to narrow after it returns.
+				probe.retry = true;
+				return [];
+			}
 		},
 
 		reminders(options) {
