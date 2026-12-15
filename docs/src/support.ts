@@ -1,7 +1,10 @@
 import { orderedChanges } from "../../shared/ordered-changes";
-import { compareDates } from "../../shared/series-days";
+import {
+	compareDates,
+	indexExceptions,
+	withoutReceipts,
+} from "../../shared/series-days";
 import { termsAt } from "../../shared/timeline";
-import { epochDay } from "./date-labels";
 import type {
 	CalendarSpec,
 	CompiledSeries,
@@ -237,38 +240,6 @@ type Unpaid<K> = (payment: {
 	patch: Pick<Patch, "paid"> | undefined;
 }) => boolean;
 
-// Receipts belong to original dates. Hide them only in the search, before
-// a move or roll on an already paid bill can require more holiday years.
-// Several records can update the same date, including a later unpaid flag.
-function withoutReceipts<K>(
-	item: KeyedSeries<K, string, Patch>,
-	isUnpaid: Unpaid<K>,
-): KeyedSeries<K, string, Patch> {
-	const { key, series } = item;
-	if ("between" in series || !series.exceptions?.length) return item;
-	const paid = new Map<number, string>();
-	const unpaid = new Set<number>();
-	for (const { date, patch, moveTo } of series.exceptions) {
-		const day = epochDay(date);
-		if (patch?.paid === false) {
-			unpaid.add(day);
-			paid.delete(day);
-		} else if (patch?.paid === true) {
-			paid.set(day, date);
-		} else if (moveTo && !unpaid.has(day) && !paid.has(day)) {
-			// A move can inherit a receipt from the entry or a dated change.
-			if (!isUnpaid({ key, patch: termsAt(series, date).patch }))
-				paid.set(day, date);
-		}
-	}
-	if (!paid.size) return item;
-	const exceptions = series.exceptions.filter(
-		(e) => !paid.has(epochDay(e.date)),
-	);
-	for (const date of paid.values()) exceptions.push({ date, cancelled: true });
-	return { key, series: { ...series, exceptions } };
-}
-
 /** The next `count` unpaid payments across keyed series, by due date. */
 export function nextUnpaid<K>(
 	engine: Engine<string>,
@@ -278,7 +249,19 @@ export function nextUnpaid<K>(
 	count = 4,
 ): (Occurrence<string, Patch> & { key: K })[] {
 	const options = { by: "dueDate" } as const;
-	const plans = items.map((item) => withoutReceipts(item, isUnpaid));
+	const plans = items.map((item) => {
+		const { key, series } = item;
+		if ("between" in series || !series.exceptions?.length) return item;
+		const edits = [...indexExceptions(series).values()];
+		return {
+			key,
+			series: withoutReceipts(
+				series,
+				edits,
+				(date) => !isUnpaid({ key, patch: termsAt(series, date).patch }),
+			),
+		};
+	});
 	// A compiled plan or a paid flag inherited from the entry can still
 	// occupy a slot. Refill only those slots, respecting the plan's end.
 	let ask = count;

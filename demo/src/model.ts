@@ -5,7 +5,6 @@ import {
 	type Engine,
 	type Exception,
 	mergeChange,
-	mergeException,
 	type Occurrence,
 	type PaymentPolicy,
 	PayruleError,
@@ -15,6 +14,7 @@ import {
 	isoDateAdapter,
 } from "payrule";
 import { addDays, compareDates } from "./dates.ts";
+import { indexExceptions } from "../../shared/series-days.ts";
 import { termsAt } from "../../shared/timeline.ts";
 import { turkishCalendar } from "../../shared/turkish-holidays.ts";
 
@@ -194,17 +194,7 @@ const exceptionCache = new WeakMap<
 function exceptionIndex(series: EntrySeries) {
 	const cached = exceptionCache.get(series);
 	if (cached) return cached;
-	const groups = new Map<string, StoredException[]>();
-	for (const row of series.exceptions ?? []) {
-		const group = groups.get(row.date);
-		if (group) group.push(row);
-		else groups.set(row.date, [row]);
-	}
-	const byDate = new Map<string, StoredException>();
-	for (const [date, rows] of groups) {
-		const next = mergeException(date, rows, {});
-		if (next) byDate.set(date, next);
-	}
+	const byDate = indexExceptions(series);
 	exceptionCache.set(series, byDate);
 	return byDate;
 }

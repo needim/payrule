@@ -1,4 +1,5 @@
 import type { Engine } from "payrule";
+import { withoutReceipts } from "../../shared/series-days.ts";
 import { orderedChanges } from "../../shared/ordered-changes.ts";
 import {
 	addDays,
@@ -60,19 +61,8 @@ function toRow(
 	};
 }
 
-// Hide receipts only while searching for unpaid payments. A paid move
-// should not load holidays for a date the caller will never see.
 function outstanding(key: Entry) {
-	const edits = exceptionsOf(key.series);
-	const series = edits.some((e) => e.patch?.paid)
-		? {
-				...key.series,
-				exceptions: edits.map((e) =>
-					e.patch?.paid ? { date: e.date, cancelled: true } : e,
-				),
-			}
-		: key.series;
-	return { key, series };
+	return { key, series: withoutReceipts(key.series, exceptionsOf(key.series)) };
 }
 
 const byName = (a: Entry, b: Entry) => a.name.localeCompare(b.name);

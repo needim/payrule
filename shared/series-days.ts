@@ -1,5 +1,7 @@
 import {
 	isoDateAdapter,
+	mergeException,
+	type Exception,
 	type CompiledSeries,
 	type Rule,
 	type Series,
@@ -62,4 +64,38 @@ export function seriesDays<P>(series: Series<string, P>): Series<string, P> {
 			})),
 		}),
 	};
+}
+
+// Fold split edits in storage order, including alternate ISO spellings of a day.
+export function indexExceptions<P>(series: Series<string, P>) {
+	const groups = new Map<string, Exception<string, P>[]>();
+	for (const row of series.exceptions ?? []) {
+		const date = day(row.date);
+		const group = groups.get(date);
+		if (group) group.push(row);
+		else groups.set(date, [row]);
+	}
+	const byDate = new Map<string, Exception<string, P>>();
+	for (const [date, rows] of groups) {
+		const next = mergeException(date, rows, {});
+		if (next) byDate.set(date, next);
+	}
+	return byDate;
+}
+
+// Hide receipts only in the query. A paid move must not load holidays for an
+// unseen due date. An explicit unpaid flag overrides any inherited receipt.
+export function withoutReceipts<P extends { paid?: boolean }>(
+	series: Series<string, P>,
+	edits: readonly Exception<string, P>[],
+	inheritsPaid?: (date: string) => boolean,
+): Series<string, P> {
+	let changed = false;
+	const exceptions = edits.map((edit) => {
+		const paid = edit.patch?.paid ?? (edit.moveTo && inheritsPaid?.(edit.date));
+		if (!paid) return edit;
+		changed = true;
+		return { date: edit.date, cancelled: true };
+	});
+	return changed ? { ...series, exceptions } : series;
 }
