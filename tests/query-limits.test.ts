@@ -565,6 +565,36 @@ describe("materializing only the payments selected", () => {
 		});
 
 	it.each(["date", "dueDate"] as const)(
+		"stops a keyed %s search once earlier entries fill the first day's ties",
+		(by) => {
+			const first = "2026-01-05";
+			const remote: Series = {
+				start: "2031-01-06",
+				rule: { freq: "daily", byDayType: "businessDay" },
+				exceptions: [{ date: "2031-01-06", moveTo: first }],
+			};
+			const local = only2026();
+			const compiled = local.compile(remote);
+			const wrapped = { between: compiled.between.bind(compiled) };
+			for (const series of [remote, compiled, wrapped]) {
+				const items = [
+					{ key: "first", series: { start: first } },
+					{ key: "later", series: { start: "2026-01-06" } },
+					{ key: "second", series: { start: first } },
+					{ key: "remote", series },
+				];
+				for (const from of [first, "2026-01-01"])
+					expect(
+						local.upcoming(items, from, 2, { by }).map((o) => o.key),
+					).toEqual(["first", "second"]);
+				expect(() => local.upcoming(items, first, 3, { by })).toThrow(
+					"Unneeded year 2030",
+				);
+			}
+		},
+	);
+
+	it.each(["date", "dueDate"] as const)(
 		"finishes a %s search in the current holiday year before opening the next one",
 		(by) => {
 			const date = "2026-12-30";
@@ -669,7 +699,10 @@ describe("materializing only the payments selected", () => {
 			"2026-01-05",
 			"2026-01-06",
 		]);
-		expect(() => plan.next("2026-01-15")).toThrow("Unneeded year 2030");
+		// January 16 is itself a Friday. Its own payment wins the tie with
+		// the 2031 move. Only the second result needs the distant calendar.
+		expect(plan.next("2026-01-15")?.originalDate).toBe("2026-01-16");
+		expect(() => plan.upcoming("2026-01-16", 2)).toThrow("Unneeded year 2030");
 		expect(plan.previous("2026-01-23")?.date).toBe("2026-01-22");
 	});
 

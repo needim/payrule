@@ -124,7 +124,16 @@ export function queries<D>(
 			key: K;
 		}[] = [];
 		const byDue = options?.by === "dueDate";
+		let onFirstDay = 0;
+		const add = (day: EpochDay, build: () => Occurrence<D, P>, key: K) => {
+			if (day === lo) onFirstDay++;
+			result.push({ day, build, key });
+		};
 		for (const { key, series, days } of list) {
+			// Ties follow entry order. Later entries cannot displace payments
+			// already selected on the earliest day of this window.
+			const remaining = limit - onFirstDay;
+			if (remaining <= 0) break;
 			if (days) {
 				const collect = limit === Infinity ? days.collect : days.navigate;
 				for (const hit of collect(
@@ -132,9 +141,9 @@ export function queries<D>(
 					hi,
 					byDue,
 					options?.includeCancelled ?? false,
-					limit,
+					remaining,
 				))
-					result.push({ day: hit.day, build: () => days.build(hit), key });
+					add(hit.day, () => days.build(hit), key);
 			} else {
 				// Upcoming searches use synthetic windows. A foreign implementation
 				// needs dates it can read even at the adapter's upper limit.
@@ -161,7 +170,7 @@ export function queries<D>(
 					const day = byDue
 						? toDay(o.dueDate, "dueDate")
 						: toDay(o.date, "date");
-					if (day >= lo && day <= hi) result.push({ day, build: () => o, key });
+					if (day >= lo && day <= hi) add(day, () => o, key);
 				}
 			}
 		}

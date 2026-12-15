@@ -54,6 +54,119 @@ describe("the last day of a recurring rule", () => {
 });
 
 describe("navigation across search windows", () => {
+	it("keeps a rolled Saturday and Monday on opposite sides of a moved Sunday", () => {
+		const monday = "2026-01-12";
+		const plan = () =>
+			createEngine({ calendars: { default: { holidays: () => [] } } }).compile({
+				start: "2026-01-09",
+				rule: { freq: "daily", count: 6 },
+				payment: { roll: "following" },
+				exceptions: [
+					{ date: "2026-01-09", moveTo: monday, cancelled: true },
+					{ date: "2026-01-11", moveTo: "2026-01-08" },
+					{ date: "2026-01-13", moveTo: monday },
+					{ date: "2026-01-14", moveTo: "2026-01-08" },
+				],
+			});
+		const by = "dueDate";
+		const expected = ["2026-01-10", monday, "2026-01-13"];
+		const forward = plan();
+		const backward = plan();
+		for (let i = 0; i < 2; i++) {
+			expect(
+				forward.upcoming(monday, 4, { by }).map((row) => row.originalDate),
+			).toEqual(expected);
+			expect(
+				backward.previous(monday, { by, inclusive: true })?.originalDate,
+			).toBe("2026-01-13");
+			expect(
+				backward
+					.between(monday, monday, { by, includeCancelled: true })
+					.map((row) => row.originalDate),
+			).toEqual(["2026-01-09", ...expected]);
+		}
+	});
+
+	it.each(["date", "dueDate"] as const)(
+		"resolves %s ties in original order before opening a distant calendar",
+		(by) => {
+			const first = "2026-01-05";
+			const late = "2031-01-06";
+			const local = createEngine({
+				calendars: {
+					default: {
+						holidays(year) {
+							if (year > 2027) throw new Error("Outside calendar: " + year);
+							return [];
+						},
+					},
+				},
+			});
+			for (const move of ["shift", "move", "moved first"]) {
+				const shift = move !== "move";
+				const initial = move === "moved first" ? start : first;
+				const plan = local.compile({
+					start: initial,
+					changes: [
+						{
+							from: late,
+							rule: { freq: "daily", byDayType: "businessDay" },
+							shift: shift ? -1827 : 0,
+						},
+					],
+					exceptions:
+						move === "shift"
+							? []
+							: [{ date: shift ? initial : late, moveTo: first }],
+				});
+				for (const from of [first, start]) {
+					expect(plan.next(from, { by, inclusive: true })?.originalDate).toBe(
+						initial,
+					);
+					expect(
+						plan.upcoming(from, 1, { by }).map((o) => o.originalDate),
+					).toEqual([initial]);
+				}
+				expect(() => plan.upcoming(first, 2, { by })).toThrow(
+					"Outside calendar: 2030",
+				);
+				expect(() => plan.between(first, first, { by })).toThrow(
+					"Outside calendar: 2030",
+				);
+			}
+		},
+	);
+
+	it.each(["date", "dueDate"] as const)(
+		"previous takes the last %s tie even when an earlier original needs an unavailable year",
+		(by) => {
+			const early = "2020-01-06";
+			const day = "2026-01-05";
+			const e = createEngine({
+				calendars: {
+					default: {
+						holidays(year) {
+							if (year < 2025) throw new Error("Outside calendar: " + year);
+							return [];
+						},
+					},
+				},
+			});
+			const plan = e.compile({
+				start: early,
+				rule: { freq: "daily", byDayType: "businessDay", until: early },
+				changes: [{ from: day, rule: { freq: "daily", count: 1 } }],
+				exceptions: [{ date: early, moveTo: day }],
+			});
+			expect(plan.previous(day, { by, inclusive: true })?.originalDate).toBe(
+				day,
+			);
+			expect(() => plan.next(day, { by, inclusive: true })).toThrow(
+				"Outside calendar: 2019",
+			);
+		},
+	);
+
 	it("returns each installment once when the next window starts on a payment", () => {
 		const plan = engine.compile({
 			start,

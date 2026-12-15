@@ -471,7 +471,7 @@ function seriesView<D, P>(
 				before,
 				searchByYear,
 				"backward",
-				(lo, hi) => navigate(lo, hi, byDue).slice(-1),
+				(lo, hi) => navigate(lo, hi, byDue, false, "last").slice(-1),
 			);
 			return hit ? build(hit) : null;
 		},

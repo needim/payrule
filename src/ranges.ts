@@ -18,7 +18,7 @@ export interface RangeIndex<P> {
 		hi: EpochDay,
 		byDue: boolean,
 		includeCancelled?: boolean,
-		limit?: number,
+		limit?: number | "last",
 	) => Found<P>[];
 
 	searchFrom: EpochDay;
@@ -262,76 +262,46 @@ export function indexRanges<P>({
 		hi: EpochDay,
 		byDue: boolean,
 		includeCancelled = false,
-		limit = Number.POSITIVE_INFINITY,
+		request: number | "last" = Number.POSITIVE_INFINITY,
 	): Found<P>[] => {
 		const found: Found<P>[] = [];
-		const first = firstSegment(lo + earliestOffset);
-		for (let i = first; ; i++) {
-			const segment = segments[i];
-			if (!segment || segment.from > hi + latestOffset) break;
-			if (byDue && (finalDues.get(segment) ?? Infinity) < lo) continue;
-			let window = byDue
-				? dueWindow(lo, hi, segment.policy)
-				: { first: lo, last: hi };
-			if (
-				segment.to < window.first - segment.shift ||
-				segment.from > window.last - segment.shift
-			)
-				continue;
-			// Only consult the calendar at the query edges when a payment
-			// outside the requested dates might be due inside them.
-			if (
-				window.last - window.first > hi - lo &&
-				(segment.from + segment.shift < lo ||
-					(segment.single ?? segment.to) + segment.shift > hi)
-			) {
-				// The theoretical reach can span years. Bound it without
-				// asking the holiday provider about those distant periods.
-				const probe = withoutHolidays(segment);
-				const candidate = ordinary(
-					probe,
-					window.first,
-					window.last,
-					true,
-					includeCancelled,
-				).next();
-				if (candidate.done) continue;
-				const from = candidate.value + segment.shift;
-				const end = (segment.single ?? segment.to) + segment.shift;
-				// Even an open-ended rule has a last candidate in this finite query.
-				const grace = segment.policy.grace ?? 0;
-				const business =
-					segment.policy.graceUnit === "businessDays" && grace > 0;
-				const to =
-					business || window.last + grace > hi
-						? lastOrdinary(
-								probe,
-								from,
-								Math.min(end, window.last),
-								includeCancelled,
-							)
-						: end;
-				window = dueWindow(lo, hi, segment.policy, calendar, from, to);
+		const ordered = lo === hi && request !== Infinity;
+		const backward = ordered && request === "last";
+		const limit = request === "last" ? (backward ? 1 : Infinity) : request;
+		const low = byDue ? lo + earliestMove : lo;
+		const high = byDue ? hi + latestMove : hi;
+		// Once a search narrows to a single day, only original order
+		// breaks ties. Interleave moves with the ordinary dates so a
+		// losing tie never has to load another holiday year.
+		if (ordered) {
+			const index = placedIndex(byDue);
+			const moves = index
+				.slice(
+					boundary(index, (p) => p.day < low),
+					boundary(index, (p) => p.day <= high),
+				)
+				.sort((a, b) =>
+					backward ? b.original - a.original : a.original - b.original,
+				);
+			let min = -Infinity;
+			let max = Infinity;
+			for (const p of moves) {
+				if (p.cancelled && !includeCancelled) continue;
+				collectOrdinary(
+					backward ? p.original + 1 : min,
+					backward ? max : p.original - 1,
+				);
+				if (found.length >= limit) break;
+				const hit = resolvePlacement(p, byDue, lo, hi);
+				if (hit?.day === lo) found.push(hit);
+				if (found.length >= limit) break;
+				if (backward) max = p.original - 1;
+				else min = p.original + 1;
 			}
-			const originals = ordinary(
-				segment,
-				window.first,
-				window.last,
-				byDue,
-				includeCancelled,
-			);
-			// Within one segment the policy preserves order. Later ordinary payments cannot
-			// enter the first `limit`, even if a move or another segment comes before them.
-			let remaining = limit;
-			for (const original of originals) {
-				const date = original + segment.shift;
-				const day = byDue ? dueDay(date, segment.policy, calendar) : date;
-				if (byDue && original === segment.to) finalDues.set(segment, day);
-				if (day < lo || day > hi) continue;
-				found.push({ day, original, segment, due: byDue ? day : undefined });
-				if (--remaining === 0) break;
-			}
+			if (found.length < limit) collectOrdinary(min, max);
+			return uniqueOriginals(backward ? found.slice(-1) : found);
 		}
+		collectOrdinary();
 		// One ordinary stream is already in date order and limited.
 		if (!byDue && segments.length === 1 && !placing.length)
 			return uniqueOriginals(found);
@@ -339,8 +309,6 @@ export function indexRanges<P>({
 		// in the inverse window before sorting and limiting the merged rows.
 		if (placing.length) {
 			const index = placedIndex(byDue);
-			const low = byDue ? lo + earliestMove : lo;
-			const high = byDue ? hi + latestMove : hi;
 			let k = boundary(index, (p) => p.day < low);
 			let remaining = limit;
 			for (; k < index.length; k++) {
@@ -357,6 +325,103 @@ export function indexRanges<P>({
 		found.sort((a, b) => a.day - b.day || a.original - b.original);
 		if (found.length > limit) found.length = limit;
 		return uniqueOriginals(found);
+
+		function collectOrdinary(min = -Infinity, max = Infinity) {
+			const first = firstSegment(Math.max(min, lo + earliestOffset));
+			const last = backward
+				? firstSegment(Math.min(max, hi + latestOffset))
+				: segments.length - 1;
+			const step = backward ? -1 : 1;
+			for (
+				let i = backward ? last : first;
+				i >= first && i <= last;
+				i += step
+			) {
+				const segment = segments[i];
+				if (!segment || segment.from > Math.min(max, hi + latestOffset)) break;
+				if (byDue && (finalDues.get(segment) ?? Infinity) < lo) continue;
+				const window = byDue
+					? dueWindow(lo, hi, segment.policy)
+					: { first: lo, last: hi };
+				window.first = Math.max(window.first, min + segment.shift);
+				window.last = Math.min(window.last, max + segment.shift);
+				if (
+					window.first > window.last ||
+					segment.to < window.first - segment.shift ||
+					segment.from > window.last - segment.shift
+				)
+					continue;
+				// Only consult the calendar at the query edges when a payment
+				// outside the requested dates might be due inside them.
+				if (
+					window.last - window.first > hi - lo &&
+					(segment.from + segment.shift < lo ||
+						(segment.single ?? segment.to) + segment.shift > hi)
+				) {
+					// The theoretical reach can span years. Bound it without
+					// asking the holiday provider about those distant periods.
+					const probe = withoutHolidays(segment);
+					const candidate = ordinary(
+						probe,
+						window.first,
+						window.last,
+						true,
+						includeCancelled,
+					).next();
+					if (candidate.done) continue;
+					const from = candidate.value + segment.shift;
+					const end = (segment.single ?? segment.to) + segment.shift;
+					// Even an open-ended rule has a last candidate in this finite query.
+					const grace = segment.policy.grace ?? 0;
+					const business =
+						segment.policy.graceUnit === "businessDays" && grace > 0;
+					const to =
+						business || window.last + grace > hi
+							? lastOrdinary(
+									probe,
+									from,
+									Math.min(end, window.last),
+									includeCancelled,
+								)
+							: end;
+					const narrowed = dueWindow(
+						lo,
+						hi,
+						segment.policy,
+						calendar,
+						from,
+						to,
+					);
+					// A roll can reach across a move. Keep both sides of the
+					// original-date interval clipped to this part of the stream.
+					window.first = Math.max(window.first, narrowed.first);
+					window.last = Math.min(window.last, narrowed.last);
+				}
+				const originals = ordinary(
+					segment,
+					window.first,
+					window.last,
+					byDue,
+					includeCancelled,
+				);
+				// Within one segment the policy preserves order. Later ordinary payments cannot
+				// enter the first `limit`, even if a move or another segment comes before them.
+				let remaining = backward
+					? Infinity
+					: ordered
+						? limit - found.length
+						: limit;
+				for (const original of originals) {
+					const date = original + segment.shift;
+					const day = byDue ? dueDay(date, segment.policy, calendar) : date;
+					if (byDue && original === segment.to) finalDues.set(segment, day);
+					if (day < lo || day > hi) continue;
+					found.push({ day, original, segment, due: byDue ? day : undefined });
+					if (--remaining === 0) break;
+				}
+				if (ordered && found.length >= limit) return;
+			}
+		}
 	};
 
 	// Only an ordinary payment near a segment's edge can put a due date beyond that edge.
