@@ -12,6 +12,8 @@ import {
 	shiftIssue,
 	versionIssue,
 	isRecord,
+	copyFields,
+	POLICY_FIELDS,
 	storedRows,
 	changeOrder,
 } from "./records";
@@ -109,13 +111,15 @@ export function compileTimeline<D, P>(
 		const issues = validateRule(rule);
 		if (issues.length) fail(`Invalid ${field}: ${issues.join("; ")}`);
 	};
-	const checkPolicy = (
+	const readPolicy = (
 		policy: PaymentPolicy | null | undefined,
 		field: string,
-	) => {
-		if (policy == null) return;
-		const issues = validatePolicy(policy);
+	): PaymentPolicy => {
+		if (policy == null) return {};
+		const value = isRecord(policy) ? copyFields(policy, POLICY_FIELDS) : policy;
+		const issues = validatePolicy(value);
 		if (issues.length) fail(`Invalid ${field}: ${issues.join("; ")}`);
+		return value;
 	};
 
 	const invalid = (path: string, message: string) =>
@@ -133,7 +137,7 @@ export function compileTimeline<D, P>(
 			? read(series.until, "until")
 			: Number.POSITIVE_INFINITY;
 	checkRule(series.rule, "rule");
-	checkPolicy(series.payment, "payment");
+	let policy = readPolicy(series.payment, "payment");
 
 	const changes = storedRows(series.changes, "changes", invalid)
 		.map(([change, field]) => ({
@@ -155,7 +159,6 @@ export function compileTimeline<D, P>(
 	let shift = 0;
 	// Copies of everything kept: editing the input, or a patch an occurrence returned, can't
 	// change what a compiled series gives.
-	let policy: PaymentPolicy = { ...series.payment };
 	let patch: P | undefined;
 	let single: EpochDay | null = series.rule ? null : start;
 
@@ -198,8 +201,7 @@ export function compileTimeline<D, P>(
 			shift = change.shift;
 		}
 		if (change.payment !== undefined) {
-			checkPolicy(change.payment, `${field}.payment`);
-			policy = { ...change.payment };
+			policy = readPolicy(change.payment, `${field}.payment`);
 		}
 		checkPatch(change.patch, `${field}.patch`);
 		patch = compiledPatch(patch, change.patch);

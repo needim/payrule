@@ -13,23 +13,11 @@ import {
 	versionIssue,
 	isRecord,
 	storedRows,
-	CHANGE_FIELDS,
-	EXCEPTION_FIELDS,
+	CHANGE_KEYS,
+	EXCEPTION_KEYS,
+	POLICY_FIELDS,
+	SERIES_FIELDS,
 } from "./records";
-
-const SERIES_FIELDS = [
-	"version",
-	"start",
-	"rule",
-	"payment",
-	"calendar",
-	"until",
-	"changes",
-	"exceptions",
-];
-const CHANGE_KEYS = ["from", ...CHANGE_FIELDS];
-const EXCEPTION_KEYS = ["date", "cancelled", ...EXCEPTION_FIELDS];
-const POLICY_FIELDS = ["grace", "graceUnit", "roll"];
 
 /** How many single-letter edits apart two names are, case aside. */
 function distance(a: string, b: string): number {

@@ -6,7 +6,13 @@ import {
 	toEpochDay,
 } from "./calendar";
 import { requireCount } from "./invariants";
-import type { Change, Series } from "./records";
+import {
+	type Change,
+	type Series,
+	copyRule,
+	copyChange,
+	copySeries,
+} from "./records";
 import { type Rule, weekStartOf } from "./rule";
 import { DAYS, type InternalSeries } from "./series";
 
@@ -190,7 +196,7 @@ export function placeSchedule<D, P>(
 				if (at >= original) anchor = c.start;
 			}
 			const replacement: Change<D, P> = {
-				...change,
+				...copyChange(change),
 				from: dateOf(start),
 				...(change.rule === null ? {} : { start: copy(anchor) }),
 			};
@@ -211,7 +217,7 @@ export function placeSchedule<D, P>(
 				changes: [
 					{
 						from: date,
-						rule: { ...change.rule, count: null, until: null },
+						rule: { ...copyRule(change.rule), count: null, until: null },
 						start: anchor,
 					},
 					...anchors.filter((c) => toDay(c.from, "from") >= start),
@@ -230,7 +236,8 @@ export function placeSchedule<D, P>(
 			// An end date or the next phase can limit a schedule without a count.
 			// Never turn a partial search into the new end of that schedule.
 			requireCount("rescheduleFrom", held, found);
-			if (ends) replacement.rule = { ...change.rule, until: dateOf(last) };
+			if (ends)
+				replacement.rule = { ...copyRule(change.rule), until: dateOf(last) };
 			reach = Math.max(reach, last);
 		}
 
@@ -243,6 +250,8 @@ export function placeSchedule<D, P>(
 			series.until != null && toDay(series.until, "until") < reach
 				? dateOf(reach)
 				: null;
-		return seriesEnd === null ? series : { ...series, until: seriesEnd };
+		return seriesEnd === null
+			? series
+			: { ...copySeries(series), until: seriesEnd };
 	}
 }

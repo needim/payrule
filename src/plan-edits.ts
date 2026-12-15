@@ -13,6 +13,11 @@ import {
 	type Change,
 	type Exception,
 	type Series,
+	CHANGE_FIELDS,
+	copyChange,
+	copyFields,
+	copyRule,
+	copySeries,
 	changeOrder,
 } from "./records";
 import { placeSchedule, type ScheduleContext } from "./reschedule";
@@ -76,21 +81,26 @@ export function planEdits<D>(context: EditContext<D>): Edits<D> {
 			// Without its ends, to find the date after the last.
 			const withRule = (next: Rule<D> | null) =>
 				at < 0
-					? { ...series, rule: next }
+					? { ...copySeries(series), rule: next }
 					: {
-							...series,
+							...copySeries(series),
 							changes: changes.map((change, k) =>
-								k === at ? { ...change, rule: next } : change,
+								k === at ? { ...copyChange(change), rule: next } : change,
 							),
 						};
 			// Only the first date of any later rule can matter. Counting it to
 			// completion could search far past the series end on a closed calendar.
-			const probe = withRule(rule && { ...rule, count: null, until: null });
+			const probe = withRule(
+				rule && { ...copyRule(rule), count: null, until: null },
+			);
 			const open = compile({
 				...probe,
 				changes: (probe.changes ?? []).map((change) =>
 					change.rule?.count != null && toDay(change.from, "from") > lastDay
-						? { ...change, rule: { ...change.rule, count: null } }
+						? {
+								...copyChange(change),
+								rule: { ...copyRule(change.rule), count: null },
+							}
 						: change,
 				),
 				until: null,
@@ -115,9 +125,9 @@ export function planEdits<D>(context: EditContext<D>): Edits<D> {
 					: null;
 			const extended: Rule<D> | null =
 				limit?.count != null && segment?.consumed === limit.count
-					? { ...limit, count: limit.count + 1 }
+					? { ...copyRule(limit), count: limit.count + 1 }
 					: limit?.until != null && toDay(limit.until, "until") < nextDay
-						? { ...limit, until: copy(next) }
+						? { ...copyRule(limit), until: copy(next) }
 						: rule;
 			const lengthened = {
 				...withRule(extended),
@@ -180,7 +190,7 @@ export function planEdits<D>(context: EditContext<D>): Edits<D> {
 			// A value a change repeats stays: it holds that value if an earlier change is edited.
 			const changes = foldedChanges(series.changes);
 			checkChanges(changes, toDay);
-			const result = { ...series };
+			const result = copySeries(series);
 			delete result.changes;
 			delete result.exceptions;
 			if (changes.length) result.changes = changes;
@@ -196,7 +206,10 @@ export function planEdits<D>(context: EditContext<D>): Edits<D> {
 			// Every record stored for that date, in order, then the edit: as compile reads them.
 			const next = mergeException(copy(originalDate), same, edit);
 			if (next) others.push(next);
-			return { ...series, exceptions: byDay(others, (e) => e.date) };
+			return {
+				...copySeries(series),
+				exceptions: byDay(others, (e) => e.date),
+			};
 		},
 
 		editFollowing(series, from, change) {
@@ -218,15 +231,16 @@ export function planEdits<D>(context: EditContext<D>): Edits<D> {
 			const current = series.until;
 			const end = current == null ? Infinity : toDay(current, "until");
 			const plan = compile(
-				end < day ? { ...series, until: originalDate } : series,
+				end < day ? { ...copySeries(series), until: originalDate } : series,
 			);
 			requireOriginal(plan, originalDate);
 			const before = plan.previousOriginal(originalDate);
 			// Nothing before it: the series ends before it starts.
 			const until =
 				before ?? dateOf(context.skipped(day - 1) ? day - 2 : day - 1);
-			if (end < toDay(until, "until")) return { ...series };
-			return { ...series, until };
+			const ended = copySeries(series);
+			if (end >= toDay(until, "until")) ended.until = until;
+			return ended;
 		},
 
 		moveException(series, date, toOriginalDate, moveOptions) {
@@ -251,7 +265,7 @@ export function planEdits<D>(context: EditContext<D>): Edits<D> {
 					? mergeException(destination, [carried, target], {})
 					: (carried ?? target);
 			if (next) rest.push(next);
-			return { ...series, exceptions: byDay(rest, (e) => e.date) };
+			return { ...copySeries(series), exceptions: byDay(rest, (e) => e.date) };
 		},
 
 		rescheduleFrom(series, originalDate, rule, edit) {
@@ -281,7 +295,7 @@ export function planEdits<D>(context: EditContext<D>): Edits<D> {
 				changes,
 				day,
 				originalDate,
-				rule,
+				copyRule(rule),
 			);
 			const fromDay = toDay(from, "from");
 			const stepped = changes.flatMap((change) => {
@@ -293,16 +307,20 @@ export function planEdits<D>(context: EditContext<D>): Edits<D> {
 					return (
 						remainingDatedChange(change, at === day ? edit : undefined) ?? []
 					);
-				return { ...change, from: copy(from) };
+				return { ...copyChange(change), from: copy(from) };
 			});
 			// A pause or an empty phase and its successor may be pushed to the
 			// same day. Fold the schedules in order, keeping independent terms apart.
 			const normalized = pushed.size ? foldedChanges(stepped) : stepped;
-			const saved = writeChange({ ...ended, changes: normalized }, from, {
-				...edit,
-				rule: next,
-				...(from === originalDate ? {} : { start: copy(originalDate) }),
-			});
+			const saved = writeChange(
+				{ ...copySeries(ended), changes: normalized },
+				from,
+				{
+					...copyFields(edit ?? {}, [...CHANGE_FIELDS, "unset"]),
+					rule: next,
+					...(from === originalDate ? {} : { start: copy(originalDate) }),
+				},
+			);
 			if (retained.size)
 				checkInstallments(retained, compile(saved)[DAYS].phaseCounts());
 			return saved;
@@ -365,7 +383,7 @@ export function planEdits<D>(context: EditContext<D>): Edits<D> {
 		const { same, others } = split(series.changes, (c) => c.from, day);
 		others.push(...changesOn(day, same, change));
 		return {
-			...series,
+			...copySeries(series),
 			changes: others.sort(
 				(a, b) =>
 					toDay(a.from, "from") - toDay(b.from, "from") || changeOrder(a, b),

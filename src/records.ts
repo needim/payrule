@@ -1,7 +1,7 @@
 import type { PaymentPolicy } from "./business";
 import { toEpochDay } from "./calendar";
 import { quotedValue } from "./errors";
-import type { Rule } from "./rule";
+import { RULE_FIELDS, type Rule } from "./rule";
 
 /**
  * A change that applies from `from` on. Fields stored with a rule (including a
@@ -111,6 +111,56 @@ export const EXCEPTION_FIELDS: readonly (keyof Exception)[] = [
 	"dueDate",
 	"patch",
 ];
+export const SERIES_FIELDS: readonly (keyof Series)[] = [
+	"version",
+	"start",
+	"rule",
+	"payment",
+	"calendar",
+	"until",
+	"changes",
+	"exceptions",
+];
+export const CHANGE_KEYS: readonly (keyof Change)[] = [
+	"from",
+	...CHANGE_FIELDS,
+];
+export const EXCEPTION_KEYS: readonly (keyof Exception)[] = [
+	"date",
+	"cancelled",
+	...EXCEPTION_FIELDS,
+];
+export const POLICY_FIELDS: readonly (keyof PaymentPolicy)[] = [
+	"grace",
+	"graceUnit",
+	"roll",
+];
+
+/** Keep application columns as a spread would, plus the declared fields
+ * compile reads even when they are non-enumerable or inherited getters. */
+export function copyFields<T extends object>(
+	record: T,
+	fields: Iterable<string>,
+): T {
+	const copy = { ...record };
+	for (const field of fields) {
+		const key = field as keyof T;
+		if (!Object.hasOwn(copy, key) && key in record) copy[key] = record[key];
+	}
+	return copy;
+}
+
+export function copySeries<D, P>(series: Series<D, P>): Series<D, P> {
+	return copyFields(series, SERIES_FIELDS);
+}
+
+export function copyChange<D, P>(change: Change<D, P>): Change<D, P> {
+	return copyFields(change, CHANGE_KEYS);
+}
+
+export function copyRule<D>(rule: Rule<D>): Rule<D> {
+	return copyFields(rule, RULE_FIELDS);
+}
 
 export function isRecord(value: unknown): value is object {
 	return value !== null && typeof value === "object" && !Array.isArray(value);

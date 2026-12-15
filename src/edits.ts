@@ -2,6 +2,9 @@ import { PayruleError } from "./errors";
 import {
 	type Change,
 	type Exception,
+	copyChange,
+	copyFields,
+	EXCEPTION_KEYS,
 	CHANGE_FIELDS,
 	EXCEPTION_FIELDS,
 } from "./records";
@@ -106,14 +109,17 @@ export function mergeException<D = string, P = Record<string, unknown>>(
 	edit: OccurrenceEdit<D, P>,
 ): Exception<D, P> | null {
 	const folded = list(stored).reduce(
-		(current, record) => fold(current, record),
+		(current, record) => fold(current, copyFields(record, EXCEPTION_KEYS)),
 		{ date } as Exception<D, P>,
 	);
 	// A bare false would disappear in compact(). Adding a field later must
 	// not revive it and override a cancellation carried onto this date.
 	if (folded.cancelled === false && !says(tidy(folded, null), EXCEPTION_FIELDS))
 		delete folded.cancelled;
-	const next = tidy(merge(folded, edit), edit.unset);
+	const next = tidy(
+		merge(folded, copyFields(edit, EXCEPTION_KEYS)),
+		edit.unset,
+	);
 	next.date = date;
 	// Restoring a payment clears the flag. A stored false on a retained row
 	// still overrides a cancellation carried onto this date by moveException.
@@ -157,7 +163,8 @@ export function mergeChange<D = string, P = Record<string, unknown>>(
 	let schedule = change.rule !== undefined;
 	let dated = !schedule && setsFields(change);
 	let before: Change<D, P> = { from };
-	for (const record of records) {
+	for (const stored of records) {
+		const record = copyChange(stored);
 		if (record.rule !== undefined) schedule = true;
 		else if (setsFields(record)) dated = true;
 		if (schedule && dated)
@@ -166,7 +173,11 @@ export function mergeChange<D = string, P = Record<string, unknown>>(
 			);
 		before = fold(anchored(before, record), record, VALUES);
 	}
-	const folded = merge(anchored(before, change), change, VALUES);
+	const folded = merge(
+		anchored(before, change),
+		copyFields(change, CHANGE_FIELDS),
+		VALUES,
+	);
 	const next = tidy(folded, change.unset);
 	next.from = from;
 	return says(next, CHANGE_FIELDS) ? next : null;
@@ -178,7 +189,7 @@ export function remainingDatedChange<D, P>(
 	row: Change<D, P>,
 	edit?: Omit<ChangeEdit<D, P>, "rule" | "start">,
 ): Change<D, P> | null {
-	const remaining = { ...row };
+	const remaining = copyChange(row);
 	delete remaining.start;
 	if (edit?.shift !== undefined) delete remaining.shift;
 	if (edit?.payment !== undefined) delete remaining.payment;

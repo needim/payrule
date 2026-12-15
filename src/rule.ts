@@ -69,7 +69,7 @@ export interface Rule<D = string> {
 const isInt = (v: unknown, min: number, max: number) =>
 	Number.isInteger(v) && (v as number) >= min && (v as number) <= max;
 
-const RULE_FIELDS = new Set([
+export const RULE_FIELDS: ReadonlySet<string> = new Set([
 	"freq",
 	"interval",
 	"byWeekday",
