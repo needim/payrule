@@ -73,6 +73,52 @@ describe("the playground's holidays", () => {
 		});
 	});
 
+	it("explains a move and an exact due date stored separately on the same payment", () => {
+		const date = "2027-01-01";
+		const state = entry({
+			start: date,
+			payment: { grace: 5, roll: "following" },
+			exceptions: [
+				{ date, patch: { amount: 450 } },
+				{ date, moveTo: "2027-01-03" },
+				{ date: "2027-01-01T10:00Z", dueDate: "2027-01-04" },
+			],
+		});
+		const [row] = buildRows(state, without.compile(state.series), 1).rows;
+		const steps = derive(row, state, without);
+		expect(steps.map(({ label, date }) => [label, date])).toEqual([
+			["Rule", "2027-01-01"],
+			["Moved", "2027-01-03"],
+			["Due", "2027-01-04"],
+		]);
+		expect(steps.at(-1)?.why).toContain("Set exactly");
+	});
+
+	it.each([false, true])(
+		"explains why the office schedule is provisional (fixed due date: %s)",
+		(fixed) => {
+			const start = "2027-01-01";
+			const engine = createEngine({
+				calendars: {
+					office: { covers: { from: "2026-01-01", to: "2026-12-31" } },
+				},
+			});
+			const state = entry({
+				start,
+				calendar: "office",
+				rule: { freq: "monthly", byDayType: "businessDay", bySetPos: [1] },
+				...(fixed && { exceptions: [{ date: start, dueDate: "2027-01-04" }] }),
+			});
+			const [row] = buildRows(state, engine.compile(state.series), 1).rows;
+			expect(row.provisional).toBe(true);
+			const steps = derive(row, state, engine);
+			const why = steps.map((step) => step.why).join(" ");
+			expect(why).toContain("provisional");
+			expect(why).not.toContain("31 Dec 2027");
+			if (fixed) expect(steps.at(-1)?.why).toContain("Set exactly");
+		},
+	);
+
 	it("keeps shifted dates and weekdays beyond the JavaScript Date range", () => {
 		const state = entry({
 			start: "0000-01-01",
@@ -87,6 +133,24 @@ describe("the playground's holidays", () => {
 			label: "Shifted",
 			date: "+300000-01-02",
 		});
+	});
+
+	it("does not calculate an out-of-range shift overridden by an individual move", () => {
+		const start = "+999999-12-31";
+		const moveTo = "+999999-12-30";
+		const state = entry({
+			start,
+			changes: [{ from: start, shift: 1 }],
+			exceptions: [{ date: start, moveTo }],
+		});
+		const [row] = buildRows(state, without.compile(state.series), 1).rows;
+		expect(
+			derive(row, state, without).map(({ label, date }) => [label, date]),
+		).toEqual([
+			["Rule", start],
+			["Moved", moveTo],
+			["Due", moveTo],
+		]);
 	});
 
 	it("reads the month and day of a yearly anchor after year 9999", () => {

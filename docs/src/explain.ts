@@ -1,10 +1,10 @@
 import { termsAt } from "./timeline";
-import { fromEpochDay } from "../../src/calendar";
-import { isoDateAdapter, type Calendar, type Engine } from "../../src";
+import { compareDates } from "../../shared/series-days";
+import type { Calendar, Engine } from "../../src";
 import type { PlaygroundState } from "./model";
 import { dayUnit, describe } from "./schedule";
-import { epochDay, formatDate, weekdayLabel } from "./date-labels";
-import { HOLIDAYS_KNOWN, holidayName, type Row } from "./support";
+import { formatDate, weekdayLabel } from "./date-labels";
+import { holidayName, type Row } from "./support";
 
 /** One step from the rule's date to the due date. */
 export interface Derivation {
@@ -60,30 +60,35 @@ export function derive(
 		why: `${describe(anchor, rule).summary}${ruleFrom ? `, from ${formatDate(ruleFrom)} on` : ""}`,
 	});
 
-	const exception = series.exceptions?.find((e) => e.date === row.original);
-	if (shift !== 0 && shiftFrom) {
-		steps.push({
-			label: "Shifted",
-			date: isoDateAdapter.fromParts(
-				fromEpochDay(epochDay(row.original) + shift),
-			),
-			why: `${shift > 0 ? "+" : ""}${shift} ${dayUnit(shift)}, by the change from ${formatDate(shiftFrom)} on`,
-		});
-	}
-	if (exception?.moveTo) {
+	// Docs examples may store parts of one edit in several records. The
+	// engine merges them by civil day, including equivalent ISO spellings.
+	const exactDue = series.exceptions?.some(
+		(e) => e.dueDate != null && compareDates(e.date, row.original) === 0,
+	);
+	const provisional = row.provisional
+		? ". The schedule is provisional because it depends on dates outside the calendar’s holiday coverage."
+		: "";
+	// A move overrides the shift. Only the effective date has to exist.
+	if (occurrence.moved) {
 		steps.push({
 			label: "Moved",
 			date: occurrence.date,
 			why: "This occurrence only, by an exception",
 		});
+	} else if (shift !== 0 && shiftFrom) {
+		steps.push({
+			label: "Shifted",
+			date: occurrence.date,
+			why: `${shift > 0 ? "+" : ""}${shift} ${dayUnit(shift)}, by the change from ${formatDate(shiftFrom)} on`,
+		});
 	}
 
 	// A due date set exactly replaces the payment policy for this occurrence.
-	if (exception?.dueDate) {
+	if (exactDue) {
 		steps.push({
 			label: "Due",
 			date: occurrence.dueDate,
-			why: "Set exactly for this occurrence, by an exception",
+			why: "Set exactly for this occurrence, by an exception" + provisional,
 		});
 		return steps;
 	}
@@ -125,10 +130,7 @@ export function derive(
 		why:
 			(occurrence.dueDate === occurrence.date
 				? "On the date itself"
-				: "After the payment policy") +
-			(row.provisional
-				? `; provisional: it depends on days outside ${formatDate(HOLIDAYS_KNOWN.from)}–${formatDate(HOLIDAYS_KNOWN.to)}, when the holidays are known, so it may still move`
-				: ""),
+				: "After the payment policy") + provisional,
 	});
 	return steps;
 }
