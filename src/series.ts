@@ -321,7 +321,7 @@ function seriesView<D, P>(
 						const candidates =
 							plan.unit === "businessDays" &&
 							before &&
-							!index.mayHaveLaterPayment(hi, through + MAX_RUN - 1)
+							!index.mayHaveLaterPayment(hi, through)
 								? collect(lo + before, through, true)
 								: null;
 						if (candidates?.length === 0) continue;

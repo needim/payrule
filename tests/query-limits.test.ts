@@ -489,12 +489,76 @@ describe("materializing only the payments selected", () => {
 			},
 		});
 
+	it.each([
+		["2026-01-01", null],
+		["2026-01-08", { grace: 7 }],
+	] as const)(
+		"checks the moved date %s against its own grace before loading the original's holidays",
+		(moveTo, payment) => {
+			const engine = only2026();
+			const remote = "2031-01-01";
+			const series: Series = {
+				start,
+				rule: { freq: "monthly" },
+				payment: { grace: 7 },
+				changes: [
+					{
+						from: remote,
+						rule: { freq: "daily", byDayType: "businessDay" },
+						payment,
+					},
+				],
+				exceptions: [{ date: remote, moveTo }],
+			};
+			const plan = engine.compile(series);
+			const due = "2026-01-08";
+			const expected = plan.occurrence(start);
+			expect(expected?.dueDate).toBe(due);
+			for (const item of [series, plan, plan]) {
+				expect(
+					engine.between([{ key: 1, series: item }], due, due, {
+						by: "dueDate",
+					}),
+				).toEqual([{ ...expected, key: 1 }]);
+			}
+			// A query that can actually select the move must check its original.
+			const actual = payment ? "2026-01-15" : start;
+			expect(() => plan.between(actual, actual, { by: "dueDate" })).toThrow(
+				"Unneeded year",
+			);
+			expect(plan.between(due, due, { by: "dueDate" })).toEqual([expected]);
+		},
+	);
+
 	it("skips the calendar when even the longest reminder offset cannot reach the first payment", () => {
 		const plan = only2026().compile({ start: "2028-01-01" });
 		const reminders = plan.reminders({ before: [1], unit: "businessDays" });
 		// The first payment is 367 days away, one day beyond the maximum search.
 		expect(reminders.between("2026-12-30", "2026-12-30")).toEqual([]);
 	});
+
+	it.each([false, true])(
+		"does not extend a reminder search by an earlier segment's roll (moved: %s)",
+		(moved) => {
+			const plan = only2026().compile({
+				start: "2026-01-02",
+				rule: { freq: "yearly", interval: moved ? 3 : 6, count: 2 },
+				payment: { roll: "preceding" },
+				changes: [{ from: "2026-01-03", payment: null }],
+				exceptions: moved ? [{ date: "2029-01-02", moveTo: "2032-01-02" }] : [],
+			});
+			const reminders = plan.reminders({ before: [1], unit: "businessDays" });
+			// The second payment cannot roll back. Even a full 366-day
+			// reminder offset from January 2032 cannot reach July 2030.
+			const gap = "2030-07-01";
+			for (let i = 0; i < 2; i++) {
+				expect(reminders.between(gap, gap)).toEqual([]);
+				expect(reminders.between(start, start)).toMatchObject([
+					{ dueDate: "2026-01-02", reminderDate: start },
+				]);
+			}
+		},
+	);
 
 	it.each(["due date", "reminder"])(
 		"avoids looking up the calendar in a gap of an open-ended %s search",

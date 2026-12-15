@@ -113,6 +113,12 @@ export function indexRanges<P>({
 		}
 		return index;
 	};
+	// The index spans every segment's policy. Rule membership can load
+	// holidays for a faraway original, so check its own policy first.
+	const placementWindow = (p: Placement<P>, lo: EpochDay, hi: EpochDay) => {
+		const policy = p.applyPolicy && segments[firstSegment(p.original)]?.policy;
+		return policy ? dueWindow(lo, hi, policy) : { first: lo, last: hi };
+	};
 	const resolvePlacement = (
 		p: Placement<P>,
 		byDue: boolean,
@@ -120,7 +126,8 @@ export function indexRanges<P>({
 		hi: EpochDay,
 	) => {
 		if (p.hit !== undefined) return p.hit;
-		if (!p.applyPolicy && (p.day < lo || p.day > hi)) return null;
+		const window = placementWindow(p, lo, hi);
+		if (p.day < window.first || p.day > window.last) return null;
 		const segment = originalSegment(p.original);
 		if (!segment) {
 			p.hit = null;
@@ -128,8 +135,6 @@ export function indexRanges<P>({
 		}
 		let day = p.day;
 		if (p.applyPolicy) {
-			const window = dueWindow(lo, hi, segment.policy);
-			if (day < window.first || day > window.last) return null;
 			// Stop the inverse roll at this move's own date plus grace.
 			// Even a single extra day can require another calendar year.
 			if (day < lo || day > hi) {
@@ -198,7 +203,12 @@ export function indexRanges<P>({
 			const segment = segments[i];
 			if (!segment || segment.from > through + latestOffset) break;
 			const first = Math.max(after + 1, segment.from + segment.shift);
-			const last = Math.min(through, segment.to + segment.shift);
+			// Only a policy that can roll back extends the search past
+			// the last possible due date.
+			const last = Math.min(
+				dueWindow(after, through, segment.policy).last,
+				segment.to + segment.shift,
+			);
 			if (first > last) continue;
 			if (
 				!ordinary(withoutHolidays(segment), first, last, true, false).next()
@@ -209,8 +219,9 @@ export function indexRanges<P>({
 		const moves = placedIndex(true);
 		for (let i = boundary(moves, (p) => p.day <= after); ; i++) {
 			const p = moves[i];
-			if (!p || p.day > through) return false;
+			if (!p || p.day > through + latestMove) return false;
 			if (p.cancelled || p.hit === null) continue;
+			if (p.day > placementWindow(p, after, through).last) continue;
 			// An exact due date needs no roll. Membership of a business-day
 			// rule can itself need the provider, so keep that lookup lazy.
 			if (
