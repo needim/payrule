@@ -1,6 +1,9 @@
 // Both apps store calendar days. UTC keeps day arithmetic independent of daylight saving.
 export const utc = (date: string): Date => new Date(`${date}T00:00:00Z`);
-export const toISO = (date: Date): string => date.toISOString().slice(0, 10);
+export function toISO(date: Date): string {
+	const iso = date.toISOString();
+	return iso.slice(0, iso.indexOf("T"));
+}
 
 export function addDays(date: string, days: number): string {
 	const d = utc(date);

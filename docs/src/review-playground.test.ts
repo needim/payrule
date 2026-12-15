@@ -1,5 +1,7 @@
 import { spawnSync } from "node:child_process";
+import { runInNewContext } from "node:vm";
 import { assert, describe, expect, it } from "vite-plus/test";
+import { addDays, yearAheadEnd } from "../../shared/dates";
 import { createEngine } from "../../src";
 import { exportCode, exportICS, exportTest, exportInput } from "./export";
 import {
@@ -26,6 +28,115 @@ const entry: PlaygroundState = {
 };
 
 describe("playground exports", () => {
+	it("keeps the full date across the boundaries of four-digit years", () => {
+		expect(addDays("0000-01-01", -1)).toBe("-000001-12-31");
+		expect(yearAheadEnd("9999-03-01")).toBe("+010000-02-29");
+	});
+
+	const run = (text: string): unknown =>
+		runInNewContext(text.replace(/^import .*$/gm, ""), {
+			createEngine,
+			expect,
+			it: (_name: string, test: () => void) => test(),
+		});
+
+	it.each([0, 1])("does not read an original past the limit of %i", (limit) => {
+		const last = "+999999-12-31";
+		const state: PlaygroundState = {
+			...entry,
+			series: {
+				start: last,
+				rule: { freq: "yearly", ...(limit === 0 && { byMonth: [1] }) },
+			},
+		};
+		const input = exportInput(engine, state, "Last year", {}, limit);
+		expect(input.occurrences.map((o) => o.originalDate)).toEqual(
+			limit ? [last] : [],
+		);
+	});
+
+	it.each([
+		["0000-01-01", "-000001-12-31"],
+		["+010000-02-01", "+010000-01-31"],
+		["+999999-01-01", "+999998-12-31"],
+		["-999999-01-01", "-999999-01-01"],
+	])(
+		"exports a deleted entry starting on %s without payments",
+		(start, until) => {
+			const state = removeEntry({ ...entry, series: { start } });
+			const input = exportInput(engine, state, "Deleted", {}, 1);
+			expect(input.series.until).toBe(until);
+			expect(run(exportCode(input))).toEqual([]);
+		},
+	);
+
+	it("exports holiday rule getters, including the substitute across New Year", () => {
+		class NewYearsEve {
+			get month() {
+				return 12;
+			}
+			get day() {
+				return 31;
+			}
+			get observed() {
+				return "next" as const;
+			}
+		}
+		const calendar = { holidayRules: [new NewYearsEve()] };
+		const source = createEngine({ calendars: { default: calendar } });
+		const state: PlaygroundState = {
+			...entry,
+			series: { start: "2024-01-01", payment: { roll: "following" } },
+		};
+		const input = exportInput(source, state, "Substitute", calendar, 1);
+		expect(run(exportCode(input))).toMatchObject([{ dueDate: "2024-01-02" }]);
+		run(exportTest(input));
+	});
+
+	it("keeps the exported range chronological across extended ISO years", () => {
+		const state: PlaygroundState = {
+			...entry,
+			series: {
+				start: "9999-12-15",
+				rule: { freq: "monthly", count: 3 },
+				exceptions: [{ date: "+010000-01-15", moveTo: "9999-12-10" }],
+			},
+		};
+		const input = exportInput(engine, state, "Moved", {}, 3);
+		expect([input.from, input.to]).toEqual(["9999-12-10", "+010000-02-15"]);
+		expect(input.occurrences.map((o) => o.originalDate)).toEqual([
+			"+010000-01-15",
+			"9999-12-15",
+			"+010000-02-15",
+		]);
+	});
+
+	it.each(["default", "office days"])(
+		"runs both generated snippets with the %s calendar's supplied holidays",
+		(name) => {
+			const calendar = {
+				holidays: (year: number) => (year === 2025 ? [start] : []),
+			};
+			const source = createEngine({ calendars: { [name]: calendar } });
+			const state: PlaygroundState = {
+				...entry,
+				series: {
+					start,
+					calendar: name,
+					rule: { freq: "monthly", count: 2 },
+					changes: [{ from: start, payment: { roll: "following" } }],
+					exceptions: [{ date: "2026-02-01", moveTo: start }],
+				},
+			};
+			const input = exportInput(source, state, "Two payments", calendar, 2);
+			expect(run(exportCode(input))).toMatchObject([
+				{ originalDate: start, date: start, dueDate: "2026-01-02" },
+				{ originalDate: "2026-02-01", date: start, dueDate: "2026-01-02" },
+			]);
+			run(exportTest(input));
+		},
+	);
+
 	it("keeps event IDs when cancelling later payments and resuming them", () => {
 		const created = { type: "create", entry, id: "rent" } as const;
 		const events = (state: PlaygroundState) =>

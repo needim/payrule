@@ -1,5 +1,14 @@
-import { addDays, yearAheadEnd } from "../../shared/dates";
-import { type CalendarSpec, type Engine, formatICS } from "../../src";
+import { yearAheadEnd } from "../../shared/dates";
+import {
+	type CalendarSpec,
+	createEngine,
+	type Engine,
+	formatICS,
+	isoDateAdapter,
+} from "../../src";
+import { adapterRange } from "../../src/adapters";
+import { fromEpochDay, toEpochDay } from "../../src/calendar";
+import { readHolidayRule } from "../../src/holidays";
 import {
 	type PlaygroundSeries,
 	type PlaygroundState,
@@ -52,29 +61,56 @@ function literal(value: unknown, indent: string): string {
  * holiday far from it (the 245th business day counted from the end of the year depends on all
  * of it), with the rules and coverage as they are.
  */
-const calendarLiteral = (calendar: CalendarSpec<string>, indent: string) => {
-	const { holidays, ...rest } = calendar;
-	const listed =
-		typeof holidays === "function" || holidays === undefined
-			? []
-			: [...new Set(holidays)].sort();
+const calendarLiteral = (input: ExportInput, indent: string) => {
+	const { calendar, series, from, to } = input;
+	const { holidays, weekendDays, holidayRules, covers } = calendar;
+	const rest = {
+		...(weekendDays && { weekendDays }),
+		...(holidayRules?.length && {
+			holidayRules: holidayRules.map((rule, k) =>
+				readHolidayRule(rule, `holidayRules[${k}]`),
+			),
+		}),
+		...(covers && { covers: { from: covers.from, to: covers.to } }),
+	};
+	const dates = new Set<string>();
+	if (typeof holidays === "function") {
+		// A provider can close over app data. Record the source years this
+		// query actually reads, including holidays supplied by adjacent years.
+		const recording = createEngine({
+			calendars: {
+				[series.calendar ?? "default"]: {
+					...rest,
+					holidays(year) {
+						const days = [...holidays(year)];
+						for (const day of days) dates.add(day);
+						return days;
+					},
+				},
+			},
+		});
+		recording.compile(series).between(from, to);
+	} else {
+		for (const day of holidays ?? []) dates.add(day);
+	}
 	return literal(
 		{
-			...(rest.weekendDays && { weekendDays: rest.weekendDays }),
-			...(listed.length > 0 && { holidays: listed }),
-			...(rest.holidayRules?.length && { holidayRules: rest.holidayRules }),
-			...(rest.covers && { covers: rest.covers }),
+			...rest,
+			...(dates.size > 0 && { holidays: [...dates].sort() }),
 		},
 		indent,
 	);
 };
 
-const engineCode = (input: ExportInput, indent: string) =>
-	`createEngine({
+const engineCode = (input: ExportInput, indent: string) => {
+	const name = input.series.calendar ?? "default";
+	const key = name === "default" ? name : `[${JSON.stringify(name)}]`;
+	return `createEngine({
 ${indent}	calendars: {
-${indent}		default: ${calendarLiteral(input.calendar, `${indent}\t\t`)},
+${indent}		${key}: ${calendarLiteral(input, `${indent}\t\t`)},
 ${indent}	},
 ${indent}})`;
+};
 
 /** A snippet that builds the same series with payrule and lists the same dates. */
 export function exportCode(input: ExportInput): string {
@@ -112,6 +148,24 @@ ${rows}
 `;
 }
 
+// Signed six-digit ISO years do not sort chronologically as strings.
+function dateOrder(date: string) {
+	const { year, month, day } = isoDateAdapter.toParts(date);
+	return toEpochDay(year, month, day);
+}
+
+function deletedSeries(series: PlaygroundSeries): PlaygroundSeries {
+	const day = dateOrder(series.start);
+	// The first supported ISO date has no predecessor. Pause on that day.
+	if (day === adapterRange(isoDateAdapter).min)
+		return {
+			...series,
+			until: series.start,
+			changes: [...(series.changes ?? []), { from: series.start, rule: null }],
+		};
+	return { ...series, until: isoDateAdapter.fromParts(fromEpochDay(day - 1)) };
+}
+
 /**
  * The input for an export: the span of the first `limit` displayed dates and the series start,
  * with what `between` returns for that range on the same engine.
@@ -123,19 +177,18 @@ export function exportInput(
 	calendar: CalendarSpec<string>,
 	limit: number,
 ): ExportInput {
-	// A deleted entry has no payments: its series ends before it starts.
-	const series = state.removed
-		? { ...state.series, until: addDays(state.series.start, -1) }
-		: state.series;
+	const series = state.removed ? deletedSeries(state.series) : state.series;
 	const compiled = engine.compile(series);
 	let from = series.start;
 	let last = from;
-	let k = 0;
-	for (const original of compiled.originals()) {
-		if (k++ >= limit) break;
-		const date = compiled.occurrence(original)!.date;
-		if (date < from) from = date;
-		if (date > last) last = date;
+	const originals = compiled.originals();
+	for (let k = 0; k < limit; k++) {
+		const original = originals.next();
+		if (original.done) break;
+		const date = compiled.occurrence(original.value)!.date;
+		const order = dateOrder(date);
+		if (order < dateOrder(from)) from = date;
+		if (order > dateOrder(last)) last = date;
 	}
 	return {
 		name: state.data.name,
