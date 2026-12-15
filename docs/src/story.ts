@@ -215,8 +215,20 @@ export function scheduleEdit(
 ): ScheduleOp {
 	const { start, rule, payment } = value;
 	const prior = toForm(initial.start, initial.rule, initial.payment);
-	const next = toForm(start, rule, payment);
+	// Defaults shown for an unrepresented weekday or month come from the
+	// original form. Moving the start alone didn't edit those controls.
+	const next = toForm(initial.start, rule, payment);
+	next.start = start;
 	const fields = editedFields(prior, next);
+	// "Position → first day" and "Day of month → 1" both reopen as 1.
+	// Choosing that day alone can still replace a list of paydays.
+	if (
+		(initial.rule?.byMonthDay?.length ?? 0) > 1 &&
+		rule?.byMonthDay?.length === 1 &&
+		next.dayMode === "monthDay" &&
+		!fields.includes("monthDay")
+	)
+		fields.push("dayMode", "monthDay");
 	if (
 		start === initial.start &&
 		value.end === initial.end &&
@@ -332,7 +344,7 @@ function resolveSchedule(
 		form.count = settings.count;
 		form.until = settings.until;
 	}
-	const { start, rule, payment } = fromForm(form);
+	const { start, rule, payment } = fromForm(form, fields);
 	if (op.type === "setPayment") return { ...op, payment: payment ?? null };
 	return {
 		...op,

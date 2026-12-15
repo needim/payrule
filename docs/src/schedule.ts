@@ -48,7 +48,7 @@ export const rollLabel = (roll: Roll) =>
 	ROLLS.find((option) => option.value === roll)?.label.toLowerCase() ?? "";
 
 export interface ScheduleForm {
-	source?: { rule: Rule; selection: string };
+	source?: { rule: Rule; start: string };
 	freq: "none" | Rule["freq"];
 	interval: number;
 	weekdays: WeekdayCode[];
@@ -70,15 +70,14 @@ export interface ScheduleForm {
 
 // End and recurrence remain distinct in the stored operation. Within a
 // recurrence or a payment policy, replay only the controls the user changed.
-export const selectors = [
-	"weekStart",
+const daySelectors = [
 	"weekdays",
-	"months",
 	"monthDay",
 	"dayMode",
 	"target",
 	"position",
 ] as const;
+export const selectors = ["weekStart", "months", ...daySelectors] as const;
 export const scheduleFields = [
 	"start",
 	"freq",
@@ -119,19 +118,6 @@ export function editedFields(before: ScheduleForm, after: ScheduleForm) {
 			JSON.stringify(before[key]) !== JSON.stringify(after[key]),
 	);
 }
-
-// Keep selectors that the form cannot express when only the policy or end changes.
-const selection = (form: ScheduleForm) =>
-	JSON.stringify([
-		form.start,
-		form.freq,
-		form.months,
-		form.weekdays,
-		form.dayMode,
-		form.monthDay,
-		form.position,
-		form.target,
-	]);
 
 /** Reads a rule into the form. Rules the form can't express fall back to sensible values. */
 export function toForm(
@@ -180,7 +166,7 @@ export function toForm(
 	} else if (rule.byMonthDay?.length) {
 		form.monthDay = rule.byMonthDay[0];
 	}
-	form.source = { rule, selection: selection(form) };
+	form.source = { rule, start };
 	return form;
 }
 
@@ -192,7 +178,10 @@ export interface ScheduleValue {
 	end?: "never";
 }
 
-export function fromForm(form: ScheduleForm): ScheduleValue {
+export function fromForm(
+	form: ScheduleForm,
+	replayed: readonly ScheduleField[] = [],
+): ScheduleValue {
 	const payment: PaymentPolicy = {};
 	if (form.grace > 0) {
 		payment.grace = form.grace;
@@ -204,25 +193,43 @@ export function fromForm(form: ScheduleForm): ScheduleValue {
 		return { start: form.start, rule: null, payment: paymentOrNone };
 
 	const fields = visibleFields(form);
-	const original = form.source?.rule;
-	const unchanged = form.source?.selection === selection(form);
-	const rule: Rule =
-		unchanged && original ? { ...original } : { freq: form.freq };
+	const { source } = form;
+	const original = source?.rule;
+	const changes = source
+		? editedFields(toForm(source.start, source.rule), form)
+		: fields;
+	// A rule may have more paydays than the controls can display. Keep
+	// them all when the user changes the start or the selected months.
+	// On replay, an explicit choice can match the first visible payday.
+	const keepDays =
+		original?.freq === form.freq &&
+		!daySelectors.some(
+			(key) => changes.includes(key) || replayed.includes(key),
+		);
+	const rule: Rule = keepDays ? { ...original } : { freq: form.freq };
+	// An implicit payment day comes from the old start. Make the displayed
+	// choice explicit before moving that lower bound.
+	const writeDays =
+		!keepDays ||
+		(changes.includes("start") &&
+			!rule.byWeekday?.length &&
+			!rule.byMonthDay?.length &&
+			!rule.byDayType);
 	if (original?.freq === form.freq && original.skip) rule.skip = original.skip;
 	if (fields.includes("weekStart") && form.weekStart !== "MO")
 		rule.weekStart = form.weekStart;
 	else delete rule.weekStart;
 	if (form.interval > 1) rule.interval = form.interval;
 	else delete rule.interval;
-	if (!unchanged && fields.includes("weekdays"))
+	if (writeDays && fields.includes("weekdays"))
 		rule.byWeekday = [...form.weekdays].sort(
 			(a, b) =>
 				WEEKDAYS.findIndex((w) => w.code === a) -
 				WEEKDAYS.findIndex((w) => w.code === b),
 		);
-	if (!unchanged && fields.includes("months"))
+	if ((writeDays || changes.includes("months")) && fields.includes("months"))
 		rule.byMonth = [...form.months].sort((a, b) => a - b);
-	if (!unchanged && fields.includes("dayMode")) {
+	if (writeDays && fields.includes("dayMode")) {
 		if (fields.includes("monthDay")) {
 			rule.byMonthDay = [form.monthDay];
 		} else if (WEEKDAYS.some((w) => w.code === form.target)) {

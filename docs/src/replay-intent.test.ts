@@ -6,6 +6,7 @@ import { decodeShared, encodeShared } from "./share";
 import {
 	applyOp,
 	bindPayments,
+	previewSchedule,
 	replay,
 	scheduleEdit,
 	type Op,
@@ -44,6 +45,132 @@ async function reopen(steps: Step[]) {
 }
 
 describe("replaying the settings a person edited", () => {
+	it.each<{ rule: Rule; expected: string[] }>([
+		{
+			rule: { freq: "daily", byDayType: "businessDay" },
+			expected: ["2026-02-04", "2026-02-05", "2026-02-06", "2026-02-09"],
+		},
+		{
+			rule: { freq: "weekly", byDayType: "weekend" },
+			expected: ["2026-02-07", "2026-02-08", "2026-02-14", "2026-02-15"],
+		},
+		{
+			rule: { freq: "monthly", byMonthDay: [1, 15] },
+			expected: ["2026-02-15", "2026-03-01", "2026-03-15", "2026-04-01"],
+		},
+		{
+			rule: { freq: "yearly", byMonthDay: [1, 15] },
+			expected: ["2026-02-15", "2026-03-01", "2026-03-15", "2026-04-01"],
+		},
+		{
+			rule: { freq: "yearly" },
+			expected: ["2027-01-01", "2028-01-01", "2029-01-01", "2030-01-01"],
+		},
+	])(
+		"keeps the paydays of $rule when moving just the start",
+		async ({ rule, expected }) => {
+			const entry = seed({ ...rule, count: 4 });
+			const move = edit(entry, { start: "2026-02-04" });
+			expect(move.fields).toEqual(["start"]);
+			expect(
+				previewSchedule(entry, move, engine).dates.map((d) => d.date),
+			).toEqual(expected.slice(0, 3));
+			const result = await reopen([
+				step({ type: "create", entry }),
+				step(move),
+			]);
+			expect(result[1].skipped).toBeUndefined();
+			expect([...engine.compile(result[1].state.series).originals()]).toEqual(
+				expected,
+			);
+		},
+	);
+
+	it("restores both paydays under a later start edit when removing a day change", async () => {
+		const entry = seed({ freq: "monthly", byMonthDay: [1, 15], count: 4 });
+		const monthly = applyOp(entry, edit(entry, { monthDay: 15 }), engine);
+		const move = edit(monthly, { start: "2026-01-16" }, "2026-01-15");
+		const result = await reopen([step({ type: "create", entry }), step(move)]);
+		expect(result[1].skipped).toBeUndefined();
+		expect([...engine.compile(result[1].state.series).originals()]).toEqual([
+			"2026-01-01",
+			"2026-02-01",
+			"2026-02-15",
+			"2026-03-01",
+		]);
+	});
+
+	it.each([
+		{
+			position: 1,
+			expected: ["2026-03-01", "2026-04-01", "2026-05-01", "2026-06-01"],
+		},
+		{
+			position: -1,
+			expected: ["2026-02-28", "2026-03-31", "2026-04-30", "2026-05-31"],
+		},
+	])(
+		"uses only the day chosen by position $position when moving the start",
+		async ({ position, expected }) => {
+			const entry = seed({
+				freq: "monthly",
+				byMonthDay: [position, 15],
+				count: 4,
+			});
+			const move = edit(entry, {
+				start: "2026-02-04",
+				dayMode: "position",
+				target: "day",
+				position,
+			});
+			expect(
+				previewSchedule(entry, move, engine).dates.map((d) => d.date),
+			).toEqual(expected.slice(0, 3));
+			const [, after] = await reopen([
+				step({ type: "create", entry }),
+				step(move),
+			]);
+			expect(after.skipped).toBeUndefined();
+			expect([...engine.compile(after.state.series).originals()]).toEqual(
+				expected,
+			);
+		},
+	);
+
+	it("applies an explicit day even if it matches the first of several paydays on replay", async () => {
+		const entry = seed({ freq: "monthly", byMonthDay: [1, 15], count: 3 });
+		const fifteenth = applyOp(entry, edit(entry, { monthDay: 15 }), engine);
+		const first = edit(fifteenth, { monthDay: 1 });
+		const [, after] = await reopen([
+			step({ type: "create", entry }),
+			step(first),
+		]);
+		expect(after.skipped).toBeUndefined();
+		expect([...engine.compile(after.state.series).originals()]).toEqual([
+			start,
+			"2026-02-01",
+			"2026-03-01",
+		]);
+	});
+
+	it("keeps both paydays when editing only the months of a yearly rule", async () => {
+		const entry = seed({
+			freq: "yearly",
+			byMonth: [1, 2],
+			byMonthDay: [1, 15],
+			count: 4,
+		});
+		const move = edit(entry, { months: [3, 4] });
+		const result = await reopen([step({ type: "create", entry }), step(move)]);
+		expect(result[1].skipped).toBeUndefined();
+		expect([...engine.compile(result[1].state.series).originals()]).toEqual([
+			"2026-03-01",
+			"2026-03-15",
+			"2026-04-01",
+			"2026-04-15",
+		]);
+	});
+
 	it("keeps the 15th and its receipt after removing a weekly step", async () => {
 		const create = step({ type: "create", entry: initialState });
 		const weekly = edit(initialState, { freq: "weekly" });
