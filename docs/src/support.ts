@@ -1,6 +1,6 @@
 import { orderedChanges } from "../../shared/ordered-changes";
 import { compareDates } from "../../shared/series-days";
-import { termsAt, type StoredChange } from "./timeline";
+import { termsAt } from "../../shared/timeline";
 import { epochDay } from "./date-labels";
 import type {
 	CalendarSpec,
@@ -9,7 +9,12 @@ import type {
 	KeyedSeries,
 	Occurrence,
 } from "../../src";
-import { isPostponed, type PlaygroundState, type Patch } from "./model";
+import {
+	isPostponed,
+	type PlaygroundState,
+	type Patch,
+	type StoredChange,
+} from "./model";
 
 import { holidaysOn, turkishCalendar } from "../../shared/turkish-holidays";
 export {

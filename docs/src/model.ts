@@ -1,4 +1,4 @@
-import { termsAt } from "./timeline";
+import { termsAt } from "../../shared/timeline";
 import { epochDay } from "./date-labels";
 import { addDays } from "../../shared/dates";
 import { compareDates, hasDueOnOrAfter } from "../../shared/series-days";
@@ -41,6 +41,7 @@ export interface EntryData {
 
 export type Patch = Partial<EntryData>;
 export type PlaygroundSeries = Series<string, Patch>;
+export type StoredChange = Change<string, Patch>;
 
 // The engine can read terms from getters. Keep those fields when a story
 // copies its records or sends them through JSON, without combining rows.

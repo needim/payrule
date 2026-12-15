@@ -1,6 +1,6 @@
 import { orderedChanges } from "../../shared/ordered-changes";
 import { compareDates } from "../../shared/series-days";
-import { termsAt, type StoredChange } from "./timeline";
+import { termsAt } from "../../shared/timeline";
 import { formatDate } from "./date-labels";
 import { CalendarClock, Pencil } from "lucide-react";
 import { Toggle } from "@ui-sdk/react/toggle";
@@ -12,6 +12,7 @@ import { type Derivation } from "./explain";
 import { DateCard, Derivations, statusOf } from "./views";
 import {
 	type PlaygroundState,
+	type StoredChange,
 	type EntryData,
 	type Patch,
 	canUndoOccurrence,

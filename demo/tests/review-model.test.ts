@@ -19,7 +19,7 @@ import {
 	restoreOccurrence,
 	moveOccurrence,
 } from "../src/occurrences.ts";
-import { changeAmount, markPaid } from "../src/prices.ts";
+import { changeAmount, markPaid, scheduledRate } from "../src/prices.ts";
 import { initialState } from "../src/store.ts";
 
 const engine = makeEngine(false);
@@ -382,6 +382,35 @@ describe("installment history", () => {
 		expect(
 			monthRows(engine, [saved], "2026-03", today).map((r) => r.amount),
 		).toEqual([130, 150]);
+	});
+
+	it("uses the dated terms after a same-day schedule, before any personal discount", () => {
+		const from = "2026-01-08";
+		const entry = createEntry("plan", draft);
+		const changed = {
+			...entry,
+			series: {
+				...entry.series,
+				changes: [
+					{ from, patch: { amount: 120 }, payment: { grace: 3 } },
+					{
+						from,
+						rule: { freq: "monthly" as const, count: 2 },
+						patch: { amount: 110 },
+					},
+				],
+				exceptions: [{ date: from, patch: { amount: 90 } }],
+			},
+		};
+		expect(scheduleOf(changed, from)).toEqual({
+			start: from,
+			rule: { freq: "monthly", count: 3 },
+		});
+		expect(scheduledRate(changed, from)).toBe(120);
+		expect(rowOf(engine, changed, from, start)).toMatchObject({
+			amount: 90,
+			occurrence: { dueDate: "2026-01-11" },
+		});
 	});
 
 	it("describes the schedule in effect on each original date", () => {

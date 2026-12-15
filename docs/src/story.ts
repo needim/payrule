@@ -1,7 +1,7 @@
 import { dayDiff, utc } from "../../shared/dates";
 import { compareDates, ruleDays, seriesDays } from "../../shared/series-days";
 import { copyFields, copyTerms } from "../../src/records";
-import { termsAt } from "./timeline";
+import { termsAt } from "../../shared/timeline";
 import {
 	isoDateAdapter,
 	type Engine,

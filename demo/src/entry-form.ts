@@ -4,7 +4,7 @@ import {
 	PayruleError,
 	type Series,
 } from "payrule";
-import { orderedChanges } from "../../shared/ordered-changes.ts";
+import { termsAt } from "../../shared/timeline.ts";
 import { addDays, compareDates, yearAheadEnd } from "./dates.ts";
 import {
 	type Entry,
@@ -149,12 +149,7 @@ const oneOffDate = (engine: Engine<string>, { series }: Entry) =>
 // The form edits the roll convention. Keep any grace period in force on
 // this original, including a dated policy that replaced the initial one.
 function withRoll(series: EntrySeries, from: string, plan: Draft["plan"]) {
-	let policy = series.payment;
-	for (const change of orderedChanges(series)) {
-		if (compareDates(change.from, from) > 0) break;
-		if (change.payment !== undefined) policy = change.payment;
-	}
-	return { ...policy, ...planPayment(plan) };
+	return { ...termsAt(series, from).payment, ...planPayment(plan) };
 }
 
 export function draftOf(

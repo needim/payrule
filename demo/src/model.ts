@@ -15,7 +15,7 @@ import {
 	isoDateAdapter,
 } from "payrule";
 import { addDays, compareDates } from "./dates.ts";
-import { orderedChanges } from "../../shared/ordered-changes.ts";
+import { termsAt } from "../../shared/timeline.ts";
 import { turkishCalendar } from "../../shared/turkish-holidays.ts";
 
 export type Kind = "income" | "expense";
@@ -312,19 +312,10 @@ export function protectPast(
 }
 
 export function scheduleOf({ series, plan }: Entry, original: string) {
-	let rule = series.rule ?? null;
-	let start = series.start;
-	for (const change of orderedChanges(series)) {
-		if (compareDates(change.from, original) > 0) break;
-		if (change.rule !== undefined) {
-			rule = change.rule;
-			start = change.from;
-		}
-		if (change.start != null) start = change.start;
-	}
+	let { rule, anchor: start } = termsAt(series, original);
 	// A replacement rule counts only the remaining installments. The caption
 	// describes the whole loan, including payments made under the old rule.
 	if (rule?.count != null && plan.count != null)
 		rule = { ...rule, count: plan.count };
-	return { rule, start };
+	return { rule: rule ?? null, start };
 }

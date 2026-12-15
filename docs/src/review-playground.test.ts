@@ -10,7 +10,7 @@ import { type PlaygroundState, removeEntry } from "./model";
 import { applyOp, followingEdit, replay, type Op } from "./story";
 import { encodeShared, decodeShared } from "./share";
 import { buildRows, prepareCalendar } from "./support";
-import { termsAt } from "./timeline";
+import { termsAt } from "../../shared/timeline";
 
 const engine = createEngine();
 const start = "2026-01-01";

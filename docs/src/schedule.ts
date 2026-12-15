@@ -8,9 +8,8 @@ import {
 	type WeekdayCode,
 	type WeekdaySpec,
 } from "../../src";
-import { isOneOffRule, withEnd } from "./model";
+import { isOneOffRule, withEnd, type StoredChange } from "./model";
 import type { Op } from "./story";
-import type { StoredChange } from "./timeline";
 
 export const POSITIONS: { value: number; label: string }[] = [
 	{ value: 1, label: "first" },

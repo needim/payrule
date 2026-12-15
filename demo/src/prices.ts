@@ -1,5 +1,5 @@
 import { type Engine, type Exception, mergeException } from "payrule";
-import { orderedChanges } from "../../shared/ordered-changes.ts";
+import { termsAt } from "../../shared/timeline.ts";
 import { compareDates } from "./dates.ts";
 import {
 	type Entry,
@@ -212,12 +212,7 @@ export function withoutCarriedPrice(
 
 // A receipt's rate depends on the original day, even after a distant move.
 export function scheduledRate(entry: Entry, date: string): number {
-	let amount = entry.amount;
-	for (const change of orderedChanges(entry.series)) {
-		if (compareDates(change.from, date) > 0) break;
-		amount = change.patch?.amount ?? amount;
-	}
-	return amount;
+	return termsAt(entry.series, date).patch.amount ?? entry.amount;
 }
 
 // Later receipts keep their paid totals even when their due dates are still in the future.

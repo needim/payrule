@@ -1,4 +1,4 @@
-import { termsAt } from "./timeline";
+import { termsAt } from "../../shared/timeline";
 import { compareDates } from "../../shared/series-days";
 import { isoDateAdapter, type Calendar, type Engine } from "../../src";
 import { adapterRange } from "../../src/adapters";
