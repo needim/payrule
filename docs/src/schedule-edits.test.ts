@@ -190,7 +190,7 @@ describe("changing a recurrence without choosing a new end", () => {
 	});
 
 	it.each(["2026-01-15", "2026-01-21"])(
-		"moves an inherited end and respects an explicit end for a start on %s",
+		"distinguishes inherited, explicit and cleared ends for a start on %s",
 		(start) => {
 			const date = "2026-01-15";
 			const entry: PlaygroundState = {
@@ -208,6 +208,15 @@ describe("changing a recurrence without choosing a new end", () => {
 			expect([
 				...engine.compile(edit({ until: start }).series).originals(),
 			]).toEqual([]);
+			const open = engine.compile(edit({ end: "never" }).series);
+			expect(open.size()).toBeNull();
+			expect(
+				open.between(start, "2026-01-31").map((o) => o.originalDate),
+			).toEqual(
+				start === date
+					? ["2026-01-16", "2026-01-23", "2026-01-30"]
+					: ["2026-01-23", "2026-01-30"],
+			);
 		},
 	);
 

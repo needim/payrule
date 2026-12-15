@@ -804,9 +804,40 @@ export function scheduleFrom(
 		...(change ? { payment } : { payment: { grace: 0, ...payment } }),
 		shift: 0,
 	};
-	// A later "Starts" date is a lower bound in the editor. A change's start
-	// alone would only set the phase and could generate payments before then.
-	if (rule && compareDates(start, original) > 0) {
+	// A later start needs a fresh tail. It has no old rule to inherit from.
+	const later = compareDates(start, original) > 0;
+	const ending =
+		change === "repeat" ? "inherit" : end === "never" ? "clear" : "set";
+	function place(base: PlaygroundSeries, requested: Rule) {
+		if (ending === "inherit") {
+			// Let the engine extend an inherited date to the first match.
+			// On a fresh tail, supply the old date or the remaining count.
+			if (later && requested.until != null)
+				base = { ...base, rule: { freq: "daily", until: requested.until } };
+			if (!later || requested.until != null) requested = withEnd(requested);
+		}
+		if (ending !== "clear" || later)
+			return real.rescheduleFrom(base, start, requested, policy);
+
+		// Without an explicit end the engine inherits the current one.
+		// Place one payment to adjust later boundaries, then open the phase.
+		const placed = real.rescheduleFrom(
+			base,
+			start,
+			{ ...requested, count: 1 },
+			policy,
+		);
+		const { phase } = termsAt(placed, start);
+		return {
+			...placed,
+			changes: placed.changes?.map((c) =>
+				c === phase ? { ...c, rule: requested } : c,
+			),
+		};
+	}
+
+	// A start alone would only set the phase and could generate earlier payments.
+	if (rule && later) {
 		const paused = addChange(real, state, { from: original, rule: null });
 		const changes = paused.series.changes ?? [];
 		const conflict = changes.find(
@@ -819,25 +850,17 @@ export function scheduleFrom(
 			throw new Error(
 				`Choose a start before the next schedule change on ${conflict.from}.`,
 			);
-		// Reschedule just the tail. Its first original is the chosen start, so
-		// the engine can push later phases without moving this payment earlier.
-		// Put an inherited end date on the old schedule, where the engine can
-		// extend it if the new rule's first match would fall after it.
-		const inheritDate = change === "repeat" && rule.until != null;
-		const tail = real.rescheduleFrom(
+		const tail = place(
 			{
 				start,
-				rule: inheritDate ? { freq: "daily", until: rule.until } : undefined,
 				calendar: state.series.calendar,
 				changes: changes.filter((c) => compareDates(c.from, start) >= 0),
 			},
-			start,
-			inheritDate ? withEnd(rule) : rule,
-			policy,
+			rule,
 		);
 		// A later start can leave fewer days than installments before the next
 		// phase. Pass the original remaining count and check it after the push.
-		if (change === "repeat" && rule.count != null)
+		if (ending === "inherit" && rule.count != null)
 			checkInheritedCount(
 				rule.count,
 				scheduleAt(tail, real, start).rule?.count,
@@ -877,20 +900,6 @@ export function scheduleFrom(
 				payment: payment ?? null,
 			});
 	}
-	// An omitted end inherits the old count or date. For Never, let the engine place the
-	// first payment and adjust later boundaries, then leave this new phase open.
-	if (change === "repeat") rule = withEnd(rule);
-	const changed = real.rescheduleFrom(
-		fullSchedule(state.series),
-		original,
-		end === "never" ? { ...rule, count: 1 } : rule,
-		policy,
-	);
-	if (end === "never") {
-		const { phase } = termsAt(changed, original);
-		changed.changes = changed.changes?.map((c) =>
-			c === phase ? { ...c, rule } : c,
-		);
-	}
+	const changed = place(fullSchedule(state.series), rule);
 	return withSeries(state, { ...changed, until: state.series.until });
 }
