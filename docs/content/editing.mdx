@@ -159,7 +159,7 @@ Patch comparisons in `diff` and `deferOccurrence` use the contents of acyclic ar
 
 ### Deferring an installment
 
-"Skip this month, pay it at the end" is a cancel and one more payment. `deferOccurrence` does both, so a plan of twelve still has twelve to pay: a counted rule gets one more (`count`), an end by date moves to the next date the rule gives.
+"Skip this month, pay it at the end" is a cancellation and one more payment. `deferOccurrence` does both, so a plan of twelve still has twelve to pay. Only limits that prevent the next payment change. An exhausted `count` increases by one and an earlier `until` moves to the new date. For example, if a series ends in February after two of twelve monthly payments, deferring one extends the series through March and leaves `count` at twelve.
 
 ```ts twoslash
 import { createEngine, type Series } from "payrule";

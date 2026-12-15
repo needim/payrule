@@ -60,14 +60,14 @@ export function planEdits<D>(context: EditContext<D>): Edits<D> {
 			// The rule in effect on the last date: set by the latest change up to it (of several
 			// on one day, the last stored, as compile reads them), or the series' own.
 			const changes = [...(series.changes ?? [])];
+			const segment = compiled[DAYS].at(lastDay)?.segment;
 			let at = -1;
-			let atDay = Number.NEGATIVE_INFINITY;
 			changes.forEach((change, k) => {
-				const from = toDay(change.from, "from");
-				if (change.rule !== undefined && from <= lastDay && from >= atDay) {
+				if (
+					change.rule !== undefined &&
+					toDay(change.from, "from") === segment?.ruleFrom
+				)
 					at = k;
-					atDay = from;
-				}
 			});
 			const rule =
 				at < 0
@@ -83,8 +83,16 @@ export function planEdits<D>(context: EditContext<D>): Edits<D> {
 								k === at ? { ...change, rule: next } : change,
 							),
 						};
+			// Only the first date of any later rule can matter. Counting it to
+			// completion could search far past the series end on a closed calendar.
+			const probe = withRule(rule && { ...rule, count: null, until: null });
 			const open = compile({
-				...withRule(rule && { ...rule, count: null, until: null }),
+				...probe,
+				changes: (probe.changes ?? []).map((change) =>
+					change.rule?.count != null && toDay(change.from, "from") > lastDay
+						? { ...change, rule: { ...change.rule, count: null } }
+						: change,
+				),
 				until: null,
 			});
 			const next = open.nextOriginal(last);
@@ -99,11 +107,17 @@ export function planEdits<D>(context: EditContext<D>): Edits<D> {
 				throw new PayruleError(
 					`${iso(next)} already has an exception stored, which the deferred payment would take; carry it over or drop it first`,
 				);
+			// A series end can hide unused installments or a later schedule.
+			// Lengthen the last rule only if its own limit blocks this date.
+			const limit =
+				open[DAYS].at(nextDay)?.segment.ruleFrom === segment?.ruleFrom
+					? rule
+					: null;
 			const extended: Rule<D> | null =
-				rule?.count != null
-					? { ...rule, count: rule.count + 1 }
-					: rule?.until != null && toDay(rule.until, "until") < nextDay
-						? { ...rule, until: copy(next) }
+				limit?.count != null && segment?.consumed === limit.count
+					? { ...limit, count: limit.count + 1 }
+					: limit?.until != null && toDay(limit.until, "until") < nextDay
+						? { ...limit, until: copy(next) }
 						: rule;
 			const lengthened = {
 				...withRule(extended),

@@ -189,9 +189,9 @@ export interface Engine<D> {
 	/**
 	 * "Skip this one, pay it at the end": a copy of `series` with the occurrence of one original
 	 * date cancelled and the series one occurrence longer, so a plan of twelve installments
-	 * still has twelve to pay. A counted rule gets one more (`count`), an end by date moves to
-	 * the next date the rule gives. The series needs an end; an occurrence already cancelled
-	 * can't be deferred again.
+	 * still has twelve to pay. Only limits that prevent the next occurrence change. An
+	 * exhausted `count` increases by one and an earlier `until` moves to the new date.
+	 * The series needs an end. An occurrence already cancelled can't be deferred again.
 	 *
 	 * The added payment is the deferred one: the data its occurrence has (its `patch`, the
 	 * series' and its own, an amount of its own included) goes with it, where it differs from

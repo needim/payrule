@@ -100,6 +100,12 @@ exports[`corpus > A dated price and grace override a schedule that starts on the
 2026-01-22 → 2026-01-22 due 2026-01-25 {"amount":200,"note":"second phase"}"
 `;
 
+exports[`corpus > A deferred January payment lands on the first date of the next schedule 1`] = `
+"2026-01-01 → 2026-01-01 due 2026-01-01 cancelled
+2026-02-01 → 2026-02-01 due 2026-02-01
+2026-02-15 → 2026-02-15 due 2026-02-15"
+`;
+
 exports[`corpus > A deferred leap-day installment keeps its price while the occupied target keeps its due date 1`] = `
 "2028-01-31 → 2028-01-31 due 2028-02-02
 2028-02-05 → 2028-02-05 due 2028-02-08 cancelled {"amount":240}

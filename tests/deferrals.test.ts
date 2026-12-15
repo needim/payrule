@@ -8,6 +8,80 @@ const start = "2026-01-01";
 type Bill = { amount?: number; flag?: string };
 
 describe("deferOccurrence", () => {
+	it("looks for one replacement without counting a later dormant schedule", () => {
+		const years: number[] = [];
+		const limited = createEngine({
+			calendars: {
+				default: {
+					weekendDays: [],
+					holidays(year) {
+						years.push(year);
+						return year >= 2028 ? [`${year}-01-01`] : [];
+					},
+				},
+			},
+		});
+		const series: Series = {
+			start,
+			rule: { freq: "monthly", count: 2 },
+			until: "2026-02-01",
+			changes: [
+				{
+					from: "2028-01-01",
+					rule: {
+						freq: "yearly",
+						byMonth: [1],
+						byMonthDay: [1],
+						byDayType: "businessDay",
+						count: 3,
+					},
+				},
+			],
+		};
+		const deferred = limited.deferOccurrence(series, start);
+		expect(deferred.changes).toEqual(series.changes);
+		expect(deferred.until).toBe("2026-03-01");
+		const plan = limited.compile(deferred);
+		expect([...plan.originals()]).toEqual([start, "2026-02-01", "2026-03-01"]);
+		expect(plan.occurrence(start)?.cancelled).toBe(true);
+		expect(years).toEqual([]);
+	});
+
+	it.each([12, 1_000_000])(
+		"keeps the unused portion of a count of %i",
+		(count) => {
+			const deferred = engine.deferOccurrence(
+				{ start, rule: { freq: "monthly", count }, until: "2026-02-01" },
+				start,
+			);
+			expect(deferred.rule?.count).toBe(count);
+			expect(deferred.until).toBe("2026-03-01");
+			expect([...engine.compile(deferred).originals()]).toEqual([
+				start,
+				"2026-02-01",
+				"2026-03-01",
+			]);
+		},
+	);
+
+	it("keeps an earlier count intact when the replacement starts a new phase", () => {
+		const series: Series = {
+			start,
+			rule: { freq: "monthly", count: 2 },
+			until: "2026-02-01",
+			changes: [{ from: "2026-02-15", rule: { freq: "weekly", count: 4 } }],
+		};
+		const deferred = engine.deferOccurrence(series, start);
+		expect(deferred.rule).toEqual(series.rule);
+		expect(deferred.changes).toEqual(series.changes);
+		expect(deferred.until).toBe("2026-02-15");
+		expect([...engine.compile(deferred).originals()]).toEqual([
+			start,
+			"2026-02-01",
+			"2026-02-15",
+		]);
+	});
+
 	it.each([
 		{
 			name: "a rule starting on the last original",

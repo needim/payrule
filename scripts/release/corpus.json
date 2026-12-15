@@ -1840,6 +1840,23 @@
 				"to": "2026-04-01",
 				"includeCancelled": true
 			}
+		},
+		{
+			"name": "A deferred January payment lands on the first date of the next schedule",
+			"series": {
+				"start": "2026-01-01",
+				"rule": { "freq": "monthly", "count": 2 },
+				"until": "2026-02-15",
+				"changes": [
+					{ "from": "2026-02-15", "rule": { "freq": "weekly", "count": 4 } }
+				],
+				"exceptions": [{ "date": "2026-01-01", "cancelled": true }]
+			},
+			"query": {
+				"from": "2026-01-01",
+				"to": "2026-04-01",
+				"includeCancelled": true
+			}
 		}
 	]
 }
