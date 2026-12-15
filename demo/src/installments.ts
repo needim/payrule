@@ -4,6 +4,7 @@ import {
 	mergeException,
 	PayruleError,
 } from "payrule";
+import { orderedChanges } from "../../shared/ordered-changes.ts";
 import { compareDates, monthOf } from "./dates.ts";
 import {
 	hasPersonalAmount,
@@ -53,6 +54,12 @@ function boundary(change: Change, from: string): string {
 		if (row.rule !== undefined) at = row.from;
 	}
 	return at;
+}
+
+function nextSchedule(series: EntrySeries, from: string) {
+	return orderedChanges(series).find(
+		(row) => row.rule !== undefined && compareDates(row.from, from) > 0,
+	)?.from;
 }
 
 // Only a subscription stopped on a fixed date may gain or lose payments.
@@ -107,17 +114,32 @@ function pairInstallments(
 	}
 	if (
 		mode.kind === "schedule" &&
-		// A finite plan needs installment pairs for its preview even before
-		// the first receipt, including subscriptions with a fixed end.
-		(size !== null || hasRaise || mode.newPrice !== undefined) &&
+		// Finite plans need pairs for the preview. A fixed-end phase also
+		// needs its first active pair checked before an open-ended schedule.
+		(size !== null || flexible || hasRaise || mode.newPrice !== undefined) &&
 		(!lastEdit || compareDates(mode.active, lastEdit) > 0)
 	)
 		lastEdit = mode.active;
 	if (!lastEdit) return null;
 	const pairs = new Map<string, string>();
-	const next = after.originals(boundary(mode, from));
+	// Only the edited phase can gain or lose payments. Start pairing again
+	// at the next schedule, even if the new cadence pushed its boundary.
+	let oldBoundary = flexible ? nextSchedule(entry.series, from) : undefined;
+	const newBoundary = oldBoundary && nextSchedule(series, from);
+	let next = after.originals(boundary(mode, from));
+	let replacement = next.next();
 	for (const old of before.originals(from)) {
-		const replacement = next.next();
+		if (oldBoundary && newBoundary) {
+			if (compareDates(old, oldBoundary) >= 0) {
+				next = after.originals(newBoundary);
+				replacement = next.next();
+				oldBoundary = undefined;
+			} else if (
+				!replacement.done &&
+				compareDates(replacement.value, newBoundary) >= 0
+			)
+				continue;
+		}
 		if (replacement.done) {
 			if (flexible) break;
 			throw new PayruleError("Missing replacement payment");
@@ -132,8 +154,9 @@ function pairInstallments(
 		)
 			break;
 		pairs.set(old, replacement.value);
+		replacement = next.next();
 	}
-	if (!flexible && size !== null && !next.next().done)
+	if (!flexible && size !== null && !replacement.done)
 		throw new PayruleError("Extra replacement payment");
 	if (mode.kind === "schedule" && flexible && !pairs.has(mode.active))
 		throw new PayruleError("Missing replacement for the first active payment");

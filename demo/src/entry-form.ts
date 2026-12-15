@@ -28,15 +28,21 @@ import { changeAmount } from "./prices.ts";
 import { carryInstallments, PriceConflict } from "./installments.ts";
 
 // Even an unedited schedule can have history, including an early rolled due date.
-export const isLocked = (
+export function isLocked(
 	engine: Engine<string>,
 	entry: Entry,
 	today: string,
-): boolean =>
-	!untouched(entry) ||
-	(entry.plan.repeat !== "once" &&
-		compiledOf(engine, entry.series).previous(today, { by: "dueDate" }) !==
-			null);
+): boolean {
+	if (!untouched(entry)) return true;
+	if (entry.plan.repeat === "once") return false;
+	// With no edits every payment has the same policy, so the first is
+	// due earliest. A sparse loan can outlive previous()'s search window.
+	const first = firstActive(
+		compiledOf(engine, entry.series),
+		entry.series.start,
+	);
+	return first !== null && compareDates(first.dueDate, today) < 0;
+}
 
 function* editableDates(
 	engine: Engine<string>,

@@ -970,6 +970,41 @@ describe("the form prices the first live payment and protects past due dates", (
 		]);
 	});
 
+	it("keeps earlier dues beyond the navigation horizon when editing a sparse loan", () => {
+		const first = "1000-01-05";
+		const initial = loan("yearly", first, 2);
+		const entry = only(
+			load({
+				...initial,
+				series: {
+					...initial.series,
+					rule: { freq: "yearly", interval: 1026, count: 2 },
+				},
+			}),
+		);
+		expect(isLocked(engine, entry, today)).toBe(true);
+		const form = { ...draftOf(engine, entry, today), amount: 1500 };
+		const preview = previewEdit(engine, entry, form, today);
+		const saved = updateEntry(engine, entry, form, today);
+		expect(preview.saved).toEqual(saved);
+		expect(preview.first?.dueDate).toBe(jan);
+		expect(active(only(load(saved)))).toEqual([
+			[first, 1000, false],
+			[jan, 1500, false],
+		]);
+	});
+
+	it("keeps an ended loan locked after the last due leaves the navigation horizon", () => {
+		const entry = only(load(loan("weekly", "1000-01-05")));
+		const form = {
+			...draftOf(engine, entry, today),
+			plan: { ...entry.plan, repeat: "monthEnd" as const },
+			amount: 1500,
+		};
+		expect(isLocked(engine, entry, today)).toBe(true);
+		expect(updateEntry(engine, entry, form, today)).toEqual(entry);
+	});
+
 	it("reports a conflict when a later installment was already paid in the past", () => {
 		const moved = moveOccurrence(engine, loan(), feb, "2025-12-30");
 		const paid = markPaid(engine, moved, feb, true);
@@ -1354,6 +1389,112 @@ describe("a schedule change preserves a loan with or without deferrals", () => {
 		const paidLast = markPaid(engine, ended, "2026-01-19", true);
 		expect(() => change(paidLast, "biweekly")).toThrow(/edited payment/);
 		expect(() => change(ended, "monthEnd")).toThrow(/remove every payment/);
+	});
+
+	it.each(["rule", "series"])(
+		"keeps a separate schedule's receipts when shortening a subscription with a %s end",
+		(end) => {
+			const initial = loan("weekly", jan, null);
+			const entry = only(
+				load({
+					...initial,
+					series: {
+						...initial.series,
+						...(end === "rule"
+							? { rule: { freq: "weekly", until: "2026-01-25" } }
+							: { until: apr }),
+						changes: [
+							...(end === "series" ? [{ from: "2026-01-26", rule: null }] : []),
+							{
+								from: feb,
+								rule: { freq: "monthly", count: 3 },
+								patch: { amount: 1900 },
+							},
+						],
+					},
+				}),
+			);
+			const paid = markPaid(engine, entry, feb, true);
+			const saved = only(load(change(paid, "biweekly")));
+			expect(active(saved)).toEqual([
+				[jan, 1000, false],
+				["2026-01-19", 1000, false],
+				[feb, 1900, true],
+				[march, 1900, false],
+				[apr, 1900, false],
+			]);
+			expect(
+				totals(monthRows(engine, [saved], "2026-02", today)),
+			).toMatchObject({ expense: 1900, spent: 1900 });
+			expect(active(only(load(change(saved, "weekly"))))).toEqual(active(paid));
+			const missing = markPaid(engine, entry, "2026-01-19", true);
+			expect(() => change(missing, "biweekly")).toThrow(/edited payment/);
+		},
+	);
+
+	it("checks the next payment even if all receipts precede a fixed-end phase's edit", () => {
+		const initial = loan("weekly", jan, null);
+		const entry = markPaid(
+			engine,
+			{
+				...initial,
+				series: {
+					...initial.series,
+					rule: { freq: "weekly", until: "2026-01-25" },
+					changes: [{ from: feb, rule: { freq: "monthly" } }],
+				},
+			},
+			jan,
+			true,
+		);
+		const day = "2026-01-10";
+		const form = {
+			...draftOf(engine, entry, day),
+			plan: { ...entry.plan, repeat: "biweekly" as const },
+		};
+		const saved = only(load(updateEntry(engine, entry, form, day)));
+		expect(previewEdit(engine, entry, form, day).saved).toEqual(saved);
+		expect(
+			engine
+				.compile(saved.series)
+				.between(jan, feb)
+				.map((row) => [row.date, row.patch?.paid ?? false]),
+		).toEqual([
+			[jan, true],
+			["2026-01-12", false],
+			[feb, false],
+		]);
+	});
+
+	it("carries a receipt with a later schedule when the new cadence pushes its start", () => {
+		const initial = loan("weekly", jan, null);
+		const from = "2026-01-23";
+		const entry = only(
+			load({
+				...initial,
+				series: {
+					...initial.series,
+					rule: { freq: "weekly", until: "2026-01-20" },
+					changes: [
+						{ from, rule: { freq: "monthly" }, patch: { amount: 1900 } },
+					],
+				},
+			}),
+		);
+		const paid = markPaid(engine, entry, from, true);
+		const saved = only(load(change(paid, "monthEnd")));
+		const payments = engine.compile(saved.series).between(jan, "2026-03-31");
+		expect(
+			payments.map((p) => [
+				p.date,
+				p.patch?.amount ?? saved.amount,
+				p.patch?.paid ?? false,
+			]),
+		).toEqual([
+			["2026-01-31", 1000, false],
+			["2026-02-23", 1900, true],
+			["2026-03-23", 1900, false],
+		]);
 	});
 
 	it("pairs a fixed-end subscription the same way before and after its first receipt", () => {
