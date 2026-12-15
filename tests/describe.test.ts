@@ -682,6 +682,7 @@ describe("describeRule", () => {
 			},
 			{ freq: "monthly", byMonth: [2], byMonthDay: [30], skip: "omit" },
 			{ freq: "yearly", byMonth: [2], skip: "omit" },
+			{ freq: "yearly", byMonth: [1, 2], bySetPos: [2], skip: "omit" },
 			{ freq: "weekly", byWeekday: ["MO"], bySetPos: [-2] },
 			{ freq: "monthly", byWeekday: ["1MO"], bySetPos: [2] },
 			{ freq: "monthly", byWeekday: ["6MO"] },
@@ -715,6 +716,46 @@ describe("describeRule", () => {
 		);
 	});
 
+	it("counts distinct dates across the whole year before describing positions", () => {
+		const start = "2000-01-01";
+		const until = "2399-12-31";
+		const open = createEngine({ calendars: { default: { weekendDays: [] } } });
+		for (const rule of [
+			// January has two dates but February has only one.
+			{
+				freq: "yearly",
+				byMonth: [1, 2],
+				byMonthDay: [1, 31],
+				skip: "omit",
+				bySetPos: [4],
+			},
+			{ freq: "yearly", byMonth: [1, 2], byMonthDay: [30, -1], bySetPos: [-4] },
+			// February's 31st and March's 1st are the same candidate.
+			{
+				freq: "yearly",
+				byMonth: [3, 2],
+				byMonthDay: [1, 31],
+				skip: "forward",
+				bySetPos: [4],
+			},
+			// Twelve firsts plus seven 31sts, even in leap years.
+			{ freq: "yearly", byMonthDay: [1, 31], skip: "forward", bySetPos: [-20] },
+			// Even with every day open, January plus February has at most 60 days.
+			{
+				freq: "yearly",
+				byMonth: [1, 2],
+				byDayType: "businessDay",
+				bySetPos: [61],
+			},
+		] satisfies Rule[]) {
+			expect([...open.compile({ start, until, rule }).originals()]).toEqual([]);
+			expect(describeRule(rule, { start })).toBe("No occurrences");
+			expect(describeRule(rule, { start, locale: trLocale })).toBe(
+				"Ödeme oluşmaz",
+			);
+		}
+	});
+
 	it("keeps reachable positions at the month and year limits", () => {
 		const start = "2024-01-01";
 		const cases: [Rule, string][] = [
@@ -730,6 +771,35 @@ describe("describeRule", () => {
 			[
 				{ freq: "yearly", byMonth: [2], byMonthDay: [29], skip: "omit" },
 				"2024-02-29",
+			],
+			[
+				{
+					freq: "yearly",
+					byMonth: [1, 2],
+					byMonthDay: [1, 29],
+					skip: "omit",
+					bySetPos: [4],
+				},
+				"2024-02-29",
+			],
+			[
+				{
+					freq: "yearly",
+					byMonth: [2, 4],
+					byMonthDay: [1, 31],
+					skip: "forward",
+					bySetPos: [4],
+				},
+				"2024-05-01",
+			],
+			[
+				{
+					freq: "yearly",
+					byMonthDay: [1, 31],
+					skip: "forward",
+					bySetPos: [19],
+				},
+				"2024-12-31",
 			],
 			[
 				{ freq: "monthly", byWeekday: ["MO", "1FR"], bySetPos: [6] },

@@ -1,5 +1,5 @@
 import { isoParts } from "./adapters";
-import { dayOfWeek, toEpochDay } from "./calendar";
+import { dayOfWeek, daysInMonth, toEpochDay } from "./calendar";
 import { PayruleError } from "./errors";
 import { enLocale } from "./locales/en";
 import {
@@ -209,43 +209,51 @@ export function describeRule(
 			? [startDay]
 			: [];
 
-	// Include both February lengths. Without a month filter, one month
-	// of each possible length suffices for both the bound and the skip note.
-	const reached = months.length
-		? months
-		: reachable
-			? [...reachable]
-			: [1, 2, 4];
-	const lengths = new Set<number>(
-		reached.map((month) =>
-			month === 2 ? 28 : [4, 6, 9, 11].includes(month) ? 30 : 31,
-		),
-	);
-	if (lengths.has(28)) lengths.add(29);
-	const skip = rule.skip ?? "backward";
-	// The 31st and the last day coincide under the default backward skip.
-	// Count distinct dates after resolving missing days in each possible length.
-	const maxDays = Math.max(
-		...Array.from(lengths, (length) => {
-			if (!dayNumbers.length) return length;
-			const dates = new Set(
-				dayNumbers.map((day) => resolveMonthDay(day, length, skip)),
-			);
-			dates.delete(null);
-			return dates.size;
-		}),
-	);
-	// Positions count distinct dates. Filters can remove candidates but
-	// cannot create more than the days or weekday positions selected.
 	const groups =
 		yearly && rule.setPosScope !== "month"
 			? months.length || (picksDays ? 12 : 1)
 			: 1;
-	let capacity = groups;
+	// A position across months counts distinct dates in their union. A
+	// missing 31st can be left out or spill onto the next month's own 1st.
+	// For month-local positions one month of each possible length suffices.
+	const acrossMonths = groups > 1 && positions.length > 0;
+	const reached = months.length
+		? months
+		: reachable
+			? [...reachable]
+			: acrossMonths
+				? [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+				: [1, 2, 4];
+	const skip = rule.skip ?? "backward";
+	const candidateCount = (year: number) => {
+		let count = 0;
+		const dates = new Set<number>();
+		for (const month of reached) {
+			const length = daysInMonth(year, month);
+			if (!dayNumbers.length) {
+				count = acrossMonths ? count + length : Math.max(count, length);
+				continue;
+			}
+			if (!acrossMonths) dates.clear();
+			const before = toEpochDay(year, month, 1) - 1;
+			for (const n of dayNumbers) {
+				const day = resolveMonthDay(n, length, skip);
+				if (day !== null) dates.add(before + day);
+			}
+			count = Math.max(count, dates.size);
+		}
+		return count;
+	};
+	// A common year and a leap year cover both February lengths.
+	const maxDays = Math.max(candidateCount(2000), candidateCount(2001));
+	// Positions count distinct dates. Filters can remove candidates but
+	// cannot create more than the days or weekday positions selected.
+	// With no day selector the anchor can supply at most one date per month.
+	let capacity = Math.min(groups, maxDays);
 	if (picksDays) {
 		if (freq === "weekly") capacity = weekdays.length || 7;
 		else {
-			capacity = maxDays * groups;
+			capacity = maxDays;
 			if (weekdays.length) {
 				// Each weekday occurs at most five times per month and 53 per year.
 				// A plain Monday already includes the first and last Mondays.
@@ -369,7 +377,9 @@ export function describeRule(
 		};
 	}
 
-	const shortest = Math.min(...lengths);
+	const shortest = Math.min(
+		...reached.map((month) => daysInMonth(2001, month)),
+	);
 	const missing = new Set(
 		dayNumbers
 			.filter((day) => Math.abs(day) > shortest)
