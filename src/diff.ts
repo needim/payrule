@@ -142,8 +142,6 @@ export function compareSeries<D>(
 				!old[DAYS].hasException(date) ||
 				(date >= differFrom && old[DAYS].at(date) !== null),
 		);
-		// The schedule is the same here (marking a payment paid, an amount): nothing to pair,
-		// so the search around the range, a year each way, is skipped.
 		const sorted = () => {
 			const by = (o: Row) => day(o.date);
 			result.changed.sort(
@@ -153,33 +151,33 @@ export function compareSeries<D>(
 		};
 		if (!result.removed.length && !result.added.length) return sorted();
 		if (scanFrom === Infinity) return sorted();
-		// What has no counterpart: a new schedule gave the occurrences new original dates.
-		// The first occurrence each side has alone says which way the schedule moved and
-		// how far ("the 12th became the 31st": 19 days later), as long as that is less
-		// than a period of either schedule. An old one, moved that far, and a new one are
-		// a pair when each is the other's nearest, at most PAIR_DAYS apart.
-		//
-		// Both sides are read as far past the range as a pair with one end in it can
-		// reach, whatever the shift. The first ones are looked for from the start of each
-		// series, up to the last original date any of those has (an occurrence moved far
-		// from its original date is in the range long before it), so every occurrence that
-		// could be in a pair here has been counted: a narrower range gives the same shift
-		// and the same pairs.
-		const wide = MAX_SHIFT + 2 * PAIR_DAYS;
-		const lone = (side: typeof old, other: typeof old) =>
+		const lone = (
+			side: typeof old,
+			other: typeof old,
+			lo: EpochDay,
+			hi: EpochDay,
+		) =>
 			side[DAYS]
-				.collect(first - wide, last + wide, false, true)
+				.collect(lo, hi, false, true)
 				.filter((o) => !other[DAYS].at(o.original));
-		const gone = lone(old, now);
-		const come = lone(now, old);
-		let reach = Number.NEGATIVE_INFINITY;
-		for (const hits of [gone, come])
-			for (const hit of hits) reach = Math.max(reach, hit.original);
-		const firstLone = (side: typeof old, other: typeof old) => {
-			for (const original of side[DAYS].originals(scanFrom, reach)) {
-				if (!other[DAYS].at(original)) return side[DAYS].at(original);
-			}
-			return null;
+		const firstLone = (side: typeof old, other: typeof old, visible: Row[]) => {
+			const find = (lo: EpochDay | undefined, hi: EpochDay) => {
+				for (const original of side[DAYS].originals(lo, hi))
+					if (!other[DAYS].at(original)) return side[DAYS].at(original);
+				return null;
+			};
+			// Any visible unmatched payment bounds the search for the first one.
+			if (visible[0]) return find(scanFrom, day(visible[0].originalDate));
+			const margin = MAX_SHIFT + PAIR_DAYS;
+			const end = last + margin;
+			const hit = find(scanFrom, end);
+			if (hit) return hit;
+			// A distant original may have moved or shifted into pairing range.
+			// Only extend the walk to an actual candidate, never by a raw shift.
+			const [remote] = lone(side, other, first - margin, end);
+			return remote
+				? find(Math.max(scanFrom ?? -Infinity, end + 1), remote.original)
+				: null;
 		};
 		// A rule still running after a year or a later restart with a payment
 		// leaves room for any allowed shift. Keep both searches bounded.
@@ -190,19 +188,49 @@ export function compareSeries<D>(
 				? side[DAYS].continues(o.segment, end)
 				: next.value - o.original > distance;
 		};
-		const firstGone = firstLone(old, now);
-		const firstCome = firstLone(now, old);
+		const firstGone = firstLone(old, now, result.removed);
+		const firstCome = firstLone(now, old, result.added);
+		if (!firstGone || !firstCome) return sorted();
 		let shift = 0;
-		if (firstGone && firstCome) {
-			const moved = firstCome.day - firstGone.day;
-			const distance = Math.abs(moved);
-			if (
-				distance <= PAIR_DAYS ||
-				(distance <= MAX_SHIFT &&
-					(longerPeriod(old, firstGone, distance) ||
-						longerPeriod(now, firstCome, distance)))
-			)
-				shift = moved;
+		const moved = firstCome.day - firstGone.day;
+		const distance = Math.abs(moved);
+		if (
+			distance <= PAIR_DAYS ||
+			(distance <= MAX_SHIFT &&
+				(longerPeriod(old, firstGone, distance) ||
+					longerPeriod(now, firstCome, distance)))
+		)
+			shift = moved;
+
+		// Include the shifted target even for a single-day preview. Exact
+		// matches can only tie with another payment on the same day.
+		let lo = first,
+			hi = last;
+		const include = (date: EpochDay, radius = 0) => {
+			lo = Math.min(lo, date - radius);
+			hi = Math.max(hi, date + radius);
+		};
+		for (const o of result.removed) include(day(o.date) + shift);
+		for (const o of result.added) include(day(o.date) - shift);
+		let gone = lone(old, now, lo, hi);
+		let come = lone(now, old, lo, hi);
+		// Without an exact match we also need the nearest candidate and
+		// its nearest competitor on the way back, up to two hops away.
+		const extend = (rows: Found<P>[], opposite: Found<P>[], delta: number) => {
+			const known = new Set(opposite.map((o) => o.day));
+			for (const o of rows) {
+				if (!inRange(o) || known.has(o.day + delta)) continue;
+				include(o.day + delta, PAIR_DAYS);
+				include(o.day, 2 * PAIR_DAYS);
+			}
+		};
+		const left = lo,
+			right = hi;
+		extend(gone, come, shift);
+		extend(come, gone, -shift);
+		if (lo < left || hi > right) {
+			gone = lone(old, now, lo, hi);
+			come = lone(now, old, lo, hi);
 		}
 		// Both lists are in date order. The nearest of `among` to a day, at most PAIR_DAYS
 		// away: its place in the list, or -1. Of two as near, the later one when `later`.

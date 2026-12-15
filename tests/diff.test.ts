@@ -182,6 +182,71 @@ describe("diff", () => {
 		}
 	});
 
+	it.each([
+		["2026-01-01", "2026-01-02", "2026-01-01>2026-01-02"],
+		["2026-06-01", "2026-06-01", "2026-06-01>2026-06-02"],
+		["2026-06-02", "2026-06-02", "2026-06-01>2026-06-02"],
+		["2026-12-01", "2026-12-31", "2026-12-01>2026-12-02"],
+		["2026-12-30", "2026-12-30", "2026-12-30>2026-12-31", -2],
+		["2026-12-31", "2026-12-31", "2026-12-30>2026-12-31", -2],
+	] satisfies [string, string, string, number?][])(
+		"pairs business days from %s to %s without looking a year away",
+		(from, to, expected, at = 1) => {
+			const plan = (position: number): Series => ({
+				start: "2026-01-01",
+				rule: {
+					freq: "monthly",
+					byDayType: "businessDay",
+					bySetPos: [position],
+				},
+			});
+			const local = createEngine({
+				calendars: {
+					default: {
+						holidays(year) {
+							if (year < 2025 || year > 2027)
+								throw new Error("Unneeded year " + year);
+							return [];
+						},
+					},
+				},
+			});
+			const result = local.diff(plan(at), plan(at + 1), from, to);
+			expect(moves(result.changed)).toEqual([expected]);
+			expect([result.added, result.removed]).toEqual([[], []]);
+			expect(() =>
+				local.diff(plan(at), plan(at + 1), from, "2027-01-31"),
+			).toThrow("Unneeded year 2028");
+		},
+	);
+
+	it("does not follow an overwritten shift through years of identical originals", () => {
+		const local = createEngine({
+			calendars: {
+				default: {
+					holidays(year) {
+						if (year > 2028) throw new Error("Unused calendar year " + year);
+						return [];
+					},
+				},
+			},
+		});
+		const first = "2026-01-05";
+		const next = "2026-01-06";
+		const rule: Rule = { freq: "daily", byDayType: "businessDay" };
+		const later: Series = {
+			start: next,
+			rule,
+			changes: [
+				{ from: next, shift: -5000 },
+				{ from: next, shift: 0 },
+			],
+		};
+		const result = local.diff({ start: first, rule }, later, first, first);
+		expect(result.removed.map((o) => o.originalDate)).toEqual([first]);
+		expect(result.changed).toEqual([]);
+	});
+
 	it("skips the shared years of a schedule when looking for the first moved payment", () => {
 		const years = new Set<number>();
 		const local = createEngine({
@@ -713,6 +778,62 @@ describe("diff", () => {
 		expect(apart.removed.map((o) => o.originalDate)).toEqual(["2026-09-15"]);
 		expect(apart.added.map((o) => o.date)).toEqual(["2026-09-25"]);
 	});
+
+	it("skips the shared calendar even when both versions move a future phase into the preview", () => {
+		const local = createEngine({
+			calendars: {
+				default: {
+					holidays(year) {
+						throw new Error("Unneeded holiday year " + year);
+					},
+				},
+			},
+		});
+		const version = (n: number): Series => ({
+			start: "2030-01-01",
+			rule: { freq: "daily", byDayType: "businessDay" },
+			changes: [
+				{
+					from: "2031-01-01",
+					rule: { freq: "monthly", byMonthDay: [n], count: 2 },
+				},
+			],
+			exceptions: [{ date: "2031-01-0" + n, moveTo: "2026-01-0" + n }],
+		});
+		for (const date of ["2026-01-01", "2026-01-02"]) {
+			const result = local.diff(version(1), version(2), date, date);
+			expect(moves(result.changed)).toEqual(["2026-01-01>2026-01-02"]);
+		}
+	});
+
+	it.each(["move", "shift"])(
+		"pairs a remote original brought just outside the requested day by a %s",
+		(kind) => {
+			const start = "2026-03-01";
+			const remote = "2029-03-01";
+			const later = "2026-03-02";
+			const before: Series = { start };
+			const after: Series = {
+				start: remote,
+				...(kind === "move"
+					? {
+							exceptions: [
+								{ date: remote, moveTo: later },
+								{ date: remote, patch: { amount: 42 } },
+							],
+						}
+					: { changes: [{ from: remote, shift: -1095 }] }),
+			};
+			const preview = engine.diff(before, after, start, start);
+			expect(preview.changed).toMatchObject([
+				{
+					before: { date: start },
+					after: { originalDate: remote, date: later },
+				},
+			]);
+			expect([preview.added, preview.removed]).toEqual([[], []]);
+		},
+	);
 
 	it("an occurrence moved far before its original date pairs the same in any range", () => {
 		// Two monthly schedules that start in 2028, each with its first payment moved to
