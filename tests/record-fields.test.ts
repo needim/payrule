@@ -33,6 +33,59 @@ describe("application columns on stored rows", () => {
 });
 
 describe("records with fields on a class prototype", () => {
+	class TwoPayments {
+		get freq() {
+			return "monthly" as const;
+		}
+		get count() {
+			return 2;
+		}
+		get byMonthDay() {
+			return [2];
+		}
+	}
+
+	class Grace {
+		get grace() {
+			return 3;
+		}
+	}
+
+	it("keeps the rule and the grace period when saving a compacted series as JSON", () => {
+		for (const rule of [
+			new TwoPayments(),
+			{ freq: "monthly" as const, count: 2 },
+		]) {
+			const saved = engine.compact({ start, rule, payment: new Grace() });
+			const restored = engine.compile(JSON.parse(JSON.stringify(saved)));
+			expect(restored.size()).toBe(2);
+			expect(restored.occurrence(start)?.dueDate).toBe("2026-01-05");
+			expect(restored.occurrence("2026-02-02")?.dueDate).toBe("2026-02-05");
+		}
+	});
+
+	it("preserves a stored schedule when saving an unrelated price edit", () => {
+		const schedule = {
+			from: start,
+			rule: new TwoPayments(),
+			payment: new Grace(),
+			patch: { amount: 120 },
+		};
+		const merged = mergeChange(start, schedule, { unset: ["amount"] });
+		const compact = engine.compact({ start, changes: [schedule] });
+		for (const record of [merged, compact.changes?.[0]]) {
+			const change = JSON.parse(JSON.stringify(record));
+			expect(change).toMatchObject({
+				rule: { freq: "monthly", count: 2, byMonthDay: [2] },
+				payment: { grace: 3 },
+			});
+			const plan = engine.compile({ start, changes: [change] });
+			expect(plan.occurrence(start)?.dueDate).toBe("2026-01-05");
+			expect(plan.occurrence("2026-02-02")?.dueDate).toBe("2026-02-05");
+		}
+		expect(schedule.patch.amount).toBe(120);
+	});
+
 	it("uses the same payment terms for the occurrence, its due query and its reminder", () => {
 		let grace = 1;
 		class Terms {

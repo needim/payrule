@@ -150,12 +150,25 @@ export function copyFields<T extends object>(
 	return copy;
 }
 
+// Materialize the nested terms as well. A rule or policy supplied by
+// getters would otherwise become an empty object when the row is saved.
+export function copyTerms<T extends Pick<Series<unknown>, "rule" | "payment">>(
+	record: T,
+	fields: readonly string[],
+): T {
+	const saved = copyFields(record, fields);
+	if (isRecord(saved.rule)) saved.rule = copyRule(saved.rule);
+	if (isRecord(saved.payment))
+		saved.payment = copyFields(saved.payment, POLICY_FIELDS);
+	return saved;
+}
+
 export function copySeries<D, P>(series: Series<D, P>): Series<D, P> {
-	return copyFields(series, SERIES_FIELDS);
+	return copyTerms(series, SERIES_FIELDS);
 }
 
 export function copyChange<D, P>(change: Change<D, P>): Change<D, P> {
-	return copyFields(change, CHANGE_KEYS);
+	return copyTerms(change, CHANGE_KEYS);
 }
 
 export function copyRule<D>(rule: Rule<D>): Rule<D> {
