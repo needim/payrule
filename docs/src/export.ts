@@ -54,8 +54,11 @@ function literal(value: unknown, indent: string): string {
 		if (entries.length === 0) return "{}";
 		const inner = `${indent}\t`;
 		const key = (k: string) => {
-			// Even quoted, __proto__ sets the prototype in an object literal.
-			if (k === "__proto__") return '["__proto__"]';
+			// A computed key preserves an own __proto__. Widening the key to
+			// string also stops TypeScript inferring constructor?: never on
+			// other patches, which conflicts with their inherited constructor.
+			if (Object.hasOwn(Object.prototype, k))
+				return `[String(${JSON.stringify(k)})]`;
 			return /^[A-Za-z_$][\w$]*$/.test(k) ? k : JSON.stringify(k);
 		};
 		return `{\n${entries.map(([k, v]) => `${inner}${key(k)}: ${literal(v, inner)},`).join("\n")}\n${indent}}`;

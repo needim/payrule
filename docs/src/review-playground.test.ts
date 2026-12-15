@@ -1,5 +1,7 @@
 import { spawnSync } from "node:child_process";
+import { resolve } from "node:path";
 import { runInNewContext } from "node:vm";
+import ts from "typescript";
 import { assert, describe, expect, it } from "vite-plus/test";
 import { addDays, yearAheadEnd } from "../../shared/dates";
 import { createEngine } from "../../src";
@@ -90,6 +92,48 @@ describe("playground exports", () => {
 			engine.compile(state.series).between(start, start),
 		);
 		run(exportTest(input));
+	});
+
+	it("type-checks mixed patches with a field named constructor", () => {
+		const invoice = { constructor: "Acme", note: 'Jane\'s "quote"\nRent' };
+		const state: PlaygroundState = {
+			...entry,
+			series: {
+				...entry.series,
+				changes: [{ from: start, patch: { amount: 500 } }],
+				exceptions: [{ date: start, patch: invoice }],
+			},
+		};
+		const input = exportInput(engine, state, "Rent", {}, 2);
+		expect(run(exportCode(input))).toMatchObject([
+			{ originalDate: start, patch: { amount: 500, ...invoice } },
+			{ originalDate: "2026-02-01", patch: { amount: 500 } },
+		]);
+		const test = exportTest(input);
+		run(test);
+		const filename = resolve(
+			import.meta.dirname,
+			"../../tests/generated.test.ts",
+		);
+		const options: ts.CompilerOptions = {
+			strict: true,
+			exactOptionalPropertyTypes: true,
+			target: ts.ScriptTarget.ES2022,
+			module: ts.ModuleKind.ESNext,
+			moduleResolution: ts.ModuleResolutionKind.Bundler,
+			types: [],
+			skipLibCheck: true,
+		};
+		const host = ts.createCompilerHost(options);
+		const read = host.readFile.bind(host);
+		host.readFile = (path) => (path === filename ? test : read(path));
+		const program = ts.createProgram([filename], options, host);
+		const errors = program.getSemanticDiagnostics(
+			program.getSourceFile(filename),
+		);
+		expect(
+			errors.map((e) => ts.flattenDiagnosticMessageText(e.messageText, "\n")),
+		).toEqual([]);
 	});
 
 	it.each([0, 1])("does not read an original past the limit of %i", (limit) => {
