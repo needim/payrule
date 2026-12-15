@@ -761,6 +761,90 @@ describe("materializing only the payments selected", () => {
 		);
 	});
 
+	it.each([
+		{ roll: "following" },
+		{ roll: "preceding" },
+		{ roll: "modifiedFollowing" },
+		{ roll: "modifiedPreceding" },
+		{ grace: 2, graceUnit: "businessDays" },
+	] as const)(
+		"stops a due query after a business-day count with %j",
+		(payment) => {
+			const series: Series = {
+				start: "2026-11-05",
+				rule: { freq: "daily", byDayType: "businessDay", count: 2 },
+				payment,
+			};
+			const due = { by: "dueDate" } as const;
+			for (const day of ["2031-01-06", "2027-02-08"]) {
+				const e = only2026();
+				for (const raw of [true, false]) {
+					const items = [{ key: 1, series: raw ? series : e.compile(series) }];
+					expect(e.between(items, day, day, due)).toEqual([]);
+					expect(e.remindersBetween(items, day, day)).toEqual([]);
+					expect(e.upcoming(items, day, 1, due)).toEqual([]);
+					expect(
+						e
+							.between(items, series.start, "2026-11-10", due)
+							.map((o) => o.dueDate),
+					).toEqual(
+						"grace" in payment
+							? ["2026-11-09", "2026-11-10"]
+							: [series.start, "2026-11-06"],
+					);
+				}
+			}
+		},
+	);
+
+	it.each(["following", "preceding"] as const)(
+		"stops a %s roll after the last counted month even with grace",
+		(roll) => {
+			const series: Series = {
+				start: "2026-10-05",
+				rule: {
+					freq: "monthly",
+					byDayType: "businessDay",
+					byMonthDay: [5],
+					count: 2,
+				},
+				payment: { roll, grace: 1 },
+			};
+			for (const day of ["2027-02-08", "2031-01-06"]) {
+				for (const raw of [true, false]) {
+					const e = only2026();
+					const items = [{ key: 1, series: raw ? series : e.compile(series) }];
+					expect(e.between(items, day, day, { by: "dueDate" })).toEqual([]);
+					expect(
+						e
+							.between(items, series.start, "2026-12-31", { by: "dueDate" })
+							.map((o) => o.dueDate),
+					).toEqual(["2026-10-06", "2026-11-06"]);
+				}
+			}
+		},
+	);
+
+	it("rules out a roll before counting installments from a closed calendar year", () => {
+		const series: Series = {
+			start: "2025-12-01",
+			rule: {
+				freq: "monthly",
+				byDayType: "businessDay",
+				byMonthDay: [1],
+				count: 12,
+			},
+			payment: { roll: "following", grace: 1 },
+		};
+		const items = [{ key: 1, series }];
+		const e = only2026();
+		const due = { by: "dueDate" } as const;
+		expect(e.between(items, "2026-01-20", "2026-01-20", due)).toEqual([]);
+		expect(() => e.between(items, "2026-01-02", "2026-01-02", due)).toThrow(
+			"Unneeded year 2024",
+		);
+	});
+
 	it("counts a cancelled first business day when selecting the second one", () => {
 		const first = "2026-05-04";
 		const next = "2026-05-05";

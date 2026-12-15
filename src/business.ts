@@ -538,6 +538,21 @@ export function dueWindow(
 	if (!candidates) return { first: left - grace, last: right - grace };
 	const { from, to } = candidates;
 	// A roll cannot cross a business day.
+	// The final payment can be in a year we already know. Try that
+	// side of the gap before looking up holidays at the query edge.
+	if (calendar.hasHolidayProvider && to + grace < lo) {
+		try {
+			const blocked = calendar.withCachedYears(() => {
+				for (let day = to + grace; day < lo; day++)
+					if (calendar.isBusinessDay(day)) return true;
+				return false;
+			});
+			if (blocked) return { first: 1, last: 0 };
+		} catch {
+			// An uncached year or unresolved substitute proves nothing.
+			// The normal search below checks the days the roll needs.
+		}
+	}
 	let first = lo,
 		last = hi;
 	while (

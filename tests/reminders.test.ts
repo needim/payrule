@@ -102,6 +102,42 @@ describe("reminders counted back from the final due date", () => {
 		}
 	});
 
+	it("does not count through another shift when the requested reminder falls in a gap", () => {
+		const asked: number[] = [];
+		const e = createEngine({
+			calendars: {
+				default: {
+					holidays(year) {
+						asked.push(year);
+						if (year > 2027) throw new Error("Unexpected year " + year);
+						return [];
+					},
+				},
+			},
+		});
+		const start = "2026-12-31";
+		const items = [
+			{
+				key: 1,
+				series: {
+					start,
+					rule: { freq: "daily", count: 2, byDayType: "businessDay" },
+					changes: [
+						{ from: start, shift: -365 },
+						{ from: "2027-01-01", shift: 730 },
+					],
+				},
+			},
+		] as const;
+		const options = { before: [1], unit: "businessDays" } as const;
+		const day = "2026-12-30";
+		expect(e.remindersBetween(items, day, day, options)).toEqual([]);
+		expect(asked).toEqual([]);
+		expect(() =>
+			e.remindersBetween(items, "2028-12-28", "2028-12-29", options),
+		).toThrow("Unexpected year");
+	});
+
 	it("skips the calendar when even the shortest business-day offset falls before the window", () => {
 		const plan = createEngine({
 			calendars: {

@@ -50,6 +50,19 @@ export interface Segment<P> {
 	readonly patch: P | undefined;
 }
 
+// A superset for bounding searches. Actual originals still require
+// the calendar and the rule's positions.
+export function withoutHolidays<P>(segment: Segment<P>): Segment<P> {
+	return segment.weekdayCandidates
+		? {
+				...segment,
+				rule: segment.weekdayCandidates,
+				businessDays: false,
+				weekdayCandidates: null,
+			}
+		: segment;
+}
+
 interface CompiledException<P> {
 	readonly cancelled: boolean;
 	readonly moveTo: EpochDay | null;
@@ -510,7 +523,20 @@ export function compileTimeline<D, P>(
 		firstSegment,
 		resolveCountThrough(segment, day) {
 			const state = pending?.get(segment);
-			if (state) countThrough(state, day);
+			if (!state || !state.left) return;
+			const end = Math.min(day, segment.to);
+			// This count only helps narrow a search if it can finish by
+			// the cutoff. Reject impossible ends without loading past years.
+			let left = state.left;
+			for (const part of state.parts) {
+				for (const _ of segmentOriginals(
+					withoutHolidays(part),
+					state.through + 1,
+					end,
+				)) {
+					if (--left === 0) return countThrough(state, end);
+				}
+			}
 		},
 		originalSegment,
 		originalDays,

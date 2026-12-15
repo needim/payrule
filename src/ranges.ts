@@ -2,7 +2,7 @@ import { dueDay, dueOffsets, dueWindow } from "./business";
 import type { EpochDay } from "./calendar";
 import { uniqueOriginals } from "./invariants";
 import { boundary } from "./search";
-import type { Timeline, Segment } from "./timeline";
+import { type Timeline, type Segment, withoutHolidays } from "./timeline";
 
 export interface Found<P> {
 	day: EpochDay;
@@ -206,18 +206,6 @@ export function indexRanges<P>({
 		);
 	}
 
-	// Only use this superset to bound a search. The actual dates must
-	// still be selected with holidays and positions in effect.
-	const withoutHolidays = (segment: Segment<P>) =>
-		segment.weekdayCandidates
-			? {
-					...segment,
-					rule: segment.weekdayCandidates,
-					businessDays: false,
-					weekdayCandidates: null,
-				}
-			: segment;
-
 	const couldBeOriginal = (segment: Segment<P>, day: EpochDay) =>
 		!segmentOriginals(withoutHolidays(segment), day, day).next().done;
 
@@ -246,7 +234,6 @@ export function indexRanges<P>({
 		for (let i = firstSegment(after + 1 + earliestOffset); ; i++) {
 			const segment = segments[i];
 			if (!segment || segment.from > through + latestOffset) break;
-			resolveCountThrough(segment, after - segment.shift);
 			const first = Math.max(after + 1, segment.from + segment.shift);
 			// Only a policy that can roll back extends the search past
 			// the last possible due date.
@@ -255,6 +242,7 @@ export function indexRanges<P>({
 				segment.to + segment.shift,
 			);
 			if (first > last) continue;
+			resolveCountThrough(segment, after - segment.shift);
 			if (
 				!ordinary(withoutHolidays(segment), first, last, true, false).next()
 					.done
@@ -387,7 +375,15 @@ export function indexRanges<P>({
 				const segment = segments[i];
 				if (!segment || segment.from > Math.min(max, hi + latestOffset)) break;
 				if (byDue && (finalDues.get(segment) ?? Infinity) < lo) continue;
-				const window = byDue
+				// Unshifted business days are already open under every roll.
+				const needsPolicy =
+					byDue &&
+					!(
+						segment.businessDays &&
+						segment.shift === 0 &&
+						!segment.policy.grace
+					);
+				const window = needsPolicy
 					? dueWindow(lo, hi, segment.policy, calendar)
 					: { first: lo, last: hi };
 				window.first = Math.max(window.first, min + segment.shift);
@@ -417,11 +413,18 @@ export function indexRanges<P>({
 					).next();
 					if (candidate.done) continue;
 					const from = candidate.value + segment.shift;
-					const end = (segment.single ?? segment.to) + segment.shift;
-					// Even an open-ended rule has a last candidate in this finite query.
+					// A weekday in the probe may be past a deferred business-day
+					// count. Establish that end before asking about distant rolls.
 					const grace = segment.policy.grace ?? 0;
 					const business =
 						segment.policy.graceUnit === "businessDays" && grace > 0;
+					resolveCountThrough(
+						segment,
+						Math.min(max, hi - grace - segment.shift),
+					);
+					const end = (segment.single ?? segment.to) + segment.shift;
+					if (from > end) continue;
+					// Even an open-ended rule has a last candidate in this finite query.
 					const to =
 						business || window.last + grace > hi
 							? lastOrdinary(
@@ -456,7 +459,7 @@ export function indexRanges<P>({
 						: limit;
 				for (const original of originals) {
 					const date = original + segment.shift;
-					const day = byDue
+					const day = needsPolicy
 						? dueDay(date, segment.policy, calendar, lo, hi)
 						: date;
 					if (day === null) continue;
