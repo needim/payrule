@@ -25,7 +25,11 @@ export interface RangeIndex<P> {
 	mayHaveRelocation: (day: EpochDay) => boolean;
 	searchFrom: EpochDay;
 	searchTo: EpochDay;
-	mayHaveLaterPayment: (after: EpochDay, through: EpochDay) => boolean;
+	mayHaveLaterPayment: (
+		after: EpochDay,
+		through: EpochDay,
+		canRemind: (due: EpochDay) => boolean,
+	) => boolean;
 	bounds: () => { from: EpochDay; to: EpochDay };
 }
 
@@ -266,7 +270,11 @@ export function indexRanges<P>({
 	// with no payments to roll. Look only as far as this reminder could reach.
 	// Resolve the count up to the cutoff before looking for later weekdays.
 	// Otherwise an exhausted schedule can send the search into another year.
-	function mayHaveLaterPayment(after: EpochDay, through: EpochDay) {
+	function mayHaveLaterPayment(
+		after: EpochDay,
+		through: EpochDay,
+		canRemind: (due: EpochDay) => boolean,
+	) {
 		// A reminder counts backwards excluding the due date. Even the
 		// first weekday of January needs only last year's holidays if the
 		// payment itself can be placed without consulting the calendar.
@@ -276,7 +284,7 @@ export function indexRanges<P>({
 			while (calendar.isWeekend(cutoff)) cutoff++;
 		}
 		const checkAfter = (s: Segment<P>) => {
-			if (s.businessDays || cutoff === after) return after;
+			if (cutoff === after) return after;
 			const { first, last } = dueOffsets(s.policy);
 			return first === last ? cutoff : after;
 		};
@@ -284,7 +292,7 @@ export function indexRanges<P>({
 			const segment = segments[i];
 			if (!segment || segment.from > through + latestOffset) break;
 			const first = Math.max(
-				checkAfter(segment) + 1,
+				(segment.businessDays ? after : checkAfter(segment)) + 1,
 				segment.from + segment.shift,
 			);
 			// Only a policy that can roll back extends the search past
@@ -307,15 +315,24 @@ export function indexRanges<P>({
 			if (!p || p.day > through + latestMove) return false;
 			if (p.cancelled || p.hit === null) continue;
 			if (p.day > placementWindow(p, after, through).last) continue;
-			// An exact due date needs no roll. Membership of a business-day
-			// rule can itself need the provider, so keep that lookup lazy.
+			// A stored move may be past a count or on an impossible weekday.
+			// For a possible original in another year, postpone membership
+			// until the reminder window proves the date is relevant.
 			const source = segments[firstSegment(p.original)];
+			if (source?.businessDays) {
+				if (!couldBeOriginal(source, p.original)) continue;
+				if (fromEpochDay(p.original).year !== fromEpochDay(after).year) {
+					if (p.applyPolicy && p.day > checkAfter(source)) return true;
+					const due = p.day + (p.applyPolicy ? (source.policy.grace ?? 0) : 0);
+					if (due > cutoff || !canRemind(due)) return true;
+					continue;
+				}
+			}
 			if (
-				source?.businessDays ||
-				(p.applyPolicy &&
-					source &&
-					p.day > checkAfter(source) &&
-					originalSegment(p.original))
+				p.applyPolicy &&
+				source &&
+				p.day > checkAfter(source) &&
+				originalSegment(p.original)
 			)
 				return true;
 		}

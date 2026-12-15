@@ -374,8 +374,14 @@ function seriesView<D, P>(
 						// period can overstate the range of dues by centuries.
 						// Bound the search with the actual remaining dues.
 						const through = hi + before * MAX_RUN;
+						// Test a fixed due date in isolation before consulting the
+						// calendar of an original moved in from another year.
+						const canRemind = (due: EpochDay) => {
+							const { first, last } = plan.window(lo, hi, before, due, due);
+							return first <= due && due <= last;
+						};
 						const candidates =
-							business && !index.mayHaveLaterPayment(hi, through)
+							business && !index.mayHaveLaterPayment(hi, through, canRemind)
 								? collect(lo + before, through, true)
 								: null;
 						if (candidates?.length === 0) continue;

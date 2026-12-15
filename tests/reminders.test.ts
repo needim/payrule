@@ -74,6 +74,99 @@ describe("reminders counted back from the final due date", () => {
 		},
 	);
 
+	it.each([
+		["moveTo", "2026-01-05", "2026-01-06"],
+		["dueDate", "2026-01-05", "2026-01-06"],
+		["moveTo", "2025-01-06", "2025-01-07"],
+		["dueDate", "2025-01-06", "2025-01-07"],
+	] as const)(
+		"ignores orphaned moves after a January %s on the last installment from %s",
+		(field, start, second) => {
+			const day = "2026-12-31";
+			const dueDate = "2027-01-01";
+			const options = { before: [1], unit: "businessDays" } as const;
+			for (const counted of [true, false]) {
+				const asked: number[] = [];
+				const local = createEngine({
+					calendars: {
+						default: {
+							holidays(year) {
+								asked.push(year);
+								if (year > 2027) throw new Error("Missing holidays " + year);
+								return [];
+							},
+						},
+					},
+				});
+				const series: Series = {
+					start,
+					rule: {
+						freq: "daily",
+						byDayType: "businessDay",
+						...(counted && { count: 1 }),
+					},
+					...(!counted && { until: start }),
+					exceptions: [
+						{ date: start, [field]: dueDate },
+						{ date: second, moveTo: "2027-01-06" },
+						{ date: "2031-01-05", dueDate: "2027-01-10" },
+					],
+				};
+				const expected = [{ originalDate: start, dueDate, reminderDate: day }];
+				const read = (source: Series | ReturnType<typeof local.compile>) =>
+					local.remindersBetween(
+						[{ key: 1, series: source }],
+						day,
+						day,
+						options,
+					);
+				expect(read(series)).toMatchObject(expected);
+				const plan = local.compile(series);
+				for (let i = 0; i < 2; i++) {
+					expect(plan.reminders(options).between(day, day)).toMatchObject(
+						expected,
+					);
+					expect(read(plan)).toMatchObject(expected);
+				}
+				expect(asked).not.toContain(2028);
+				// A real second payment can need the January calendar.
+				expect(() =>
+					read({
+						...series,
+						until: second,
+						rule: { freq: "daily", byDayType: "businessDay" },
+					}),
+				).toThrow("Missing holidays 2028");
+			}
+		},
+	);
+
+	it("checks the distant business-day original only when its move can send a reminder", () => {
+		const local = createEngine({
+			calendars: {
+				default: {
+					holidays(year) {
+						if (year > 2027) throw new Error("Missing holidays " + year);
+						return [];
+					},
+				},
+			},
+		});
+		const start = "2031-01-06";
+		const reminders = local
+			.compile({
+				start,
+				until: start,
+				rule: { freq: "daily", byDayType: "businessDay" },
+				exceptions: [{ date: start, moveTo: "2026-12-25" }],
+			})
+			.reminders({ before: [1], unit: "businessDays" });
+		expect(reminders.between("2026-03-03", "2026-03-03")).toEqual([]);
+		expect(() => reminders.between("2026-12-24", "2026-12-24")).toThrow(
+			"Missing holidays 2030",
+		);
+	});
+
 	it("uses the January policy even if earlier monthly dues rolled", () => {
 		const engine = createEngine({
 			calendars: {
