@@ -107,6 +107,82 @@ describe("nearby installments on a long business-day loan", () => {
 		expect(provisional(limited, entry, june)).toBe(false);
 		expect(provisional(limited, entry, july)).toBe(true);
 	});
+	it("reads a distant rule only when a neighbor belongs to it", () => {
+		const weekly = loan("weekly", today, 5);
+		const saved = only(
+			load({
+				...weekly,
+				series: {
+					...weekly.series,
+					changes: [{ from: "2031-01-01", rule: entry.series.rule ?? null }],
+				},
+			}),
+		);
+		expect(
+			around(limited, saved, "2026-01-15", today, 2).map(
+				(row) => row?.occurrence.originalDate,
+			),
+		).toEqual([today, "2026-01-08", "2026-01-15", "2026-01-22", "2026-01-29"]);
+		expect(() => around(limited, saved, "2026-01-22", today, 2)).toThrow(
+			/Missing year/,
+		);
+	});
+	it("stops at the requested neighbor across counted rules and a pause", () => {
+		const initial = loan("firstBusinessDay", june, 2);
+		const saved = only(
+			load({
+				...initial,
+				series: {
+					...initial.series,
+					changes: [
+						{ from: "2031-01-01", rule: entry.series.rule ?? null },
+						{ from: "2026-12-01", rule: entry.series.rule ?? null },
+						{ from: august, rule: null },
+					],
+				},
+			}),
+		);
+		expect(
+			around(limited, saved, june, june, 2).map(
+				(row) => row?.occurrence.originalDate ?? null,
+			),
+		).toEqual([null, null, june, july, "2026-12-01"]);
+		expect(() => around(limited, saved, july, june, 2)).toThrow(
+			/Missing year 2028/,
+		);
+	});
+	it("counts only the original dates since the last rule change for the neighborhood", () => {
+		const plain = makeEngine(false);
+		const first = "2026-05-01";
+		const paid = markPaid(plain, loan("monthly", first, 37), first, true);
+		const draft = { ...draftOf(plain, paid, june), plan: entry.plan };
+		const updated = updateEntry(plain, paid, draft, june);
+		const saved = only(
+			initialState(
+				JSON.stringify({ entries: [updated], holidays: false }),
+				june,
+				"en",
+			),
+		);
+		expect(
+			around(limited, saved, june, june, 2).map(
+				(row) => row && [row.occurrence.originalDate, row.status],
+			),
+		).toEqual([
+			null,
+			[first, "paid"],
+			[june, "today"],
+			[july, "upcoming"],
+			[august, "upcoming"],
+		]);
+		// Counting the May receipt against the new rule would read January too.
+		expect(
+			around(limited, saved, "2026-10-01", june, 2).map(
+				(row) => row?.occurrence.originalDate,
+			),
+		).toEqual([august, "2026-09-01", "2026-10-01", "2026-11-02", "2026-12-01"]);
+		expect(installment(plain, saved, august)).toEqual({ number: 4, total: 37 });
+	});
 	it("looks ahead only as far as the requested original neighbors", () => {
 		const full = makeEngine(false);
 		const cancelled = cancelOccurrence(full, entry, july, "one");

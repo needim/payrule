@@ -1,4 +1,5 @@
 import type { Engine } from "payrule";
+import { orderedChanges } from "../../shared/ordered-changes.ts";
 import {
 	addDays,
 	addMonths,
@@ -143,30 +144,64 @@ export const provisional = (
 ): boolean =>
 	compiledThrough(engine, entry.series, originalDate).provisional(originalDate);
 
-// Moves and cancellations still use one original each. With a single count
-// we need at most that many originals through the selection, plus its neighbors.
+// Counted business-day rules can need holidays long after this window.
+// Visit each new phase only if the preceding one leaves neighbors missing.
 function nearbyPlan(
 	engine: Engine<string>,
 	{ series }: Entry,
 	originalDate: string,
 	each: number,
 ) {
-	const { rule } = series;
-	if (
-		rule?.byDayType === "businessDay" &&
-		rule.count &&
-		!series.changes?.some((change) => change.rule !== undefined)
-	) {
-		const prefix = compiledThrough(engine, series, originalDate);
-		const through = prefix.size();
-		if (through !== null) {
-			if (!each || through === rule.count) return prefix;
-			const count = through + each;
-			if (count < rule.count)
-				return engine.compile({ ...series, rule: { ...rule, count } });
+	const counted = (rule: Entry["series"]["rule"]) =>
+		rule?.byDayType === "businessDay" && rule.count;
+	if (!counted(series.rule) && !series.changes?.some((c) => counted(c.rule)))
+		return compiledOf(engine, series);
+	const prefix = compiledThrough(engine, series, originalDate);
+	if (!each) return prefix;
+
+	const changes = orderedChanges(series);
+	const phases = [undefined, ...changes.filter((c) => c.rule !== undefined)];
+	let remaining = each;
+	for (let i = 0; ; i++) {
+		const phase = phases[i];
+		const next = phases[i + 1];
+		if (next && compareDates(next.from, originalDate) <= 0) continue;
+
+		// A rule restarts the count. Start-only edits, moves and cancellations
+		// keep their places in that count.
+		const rule = phase ? phase.rule : series.rule;
+		let limited = rule;
+		const count = counted(rule);
+		if (rule && count) {
+			let through = 0;
+			if (phase) {
+				for (const _ of prefix.originals(phase.from)) through++;
+			} else through = prefix.size() ?? 0;
+			limited = { ...rule, count: Math.min(count, through + remaining) };
+		}
+
+		// Pause at the next boundary. Keep the real earlier phases for
+		// previousOriginal and retain all the selected payments' edits.
+		const visible = next ? changes.slice(0, changes.indexOf(next)) : changes;
+		const scoped = visible.map((change) =>
+			change === phase && limited ? { ...change, rule: limited } : change,
+		);
+		if (next) scoped.push({ from: next.from, rule: null });
+		const plan = engine.compile({
+			...series,
+			...(!phase && limited && { rule: limited }),
+			changes: scoped,
+		});
+		if (!next) return plan;
+		const from =
+			phase && compareDates(phase.from, originalDate) > 0
+				? phase.from
+				: originalDate;
+		for (const date of plan.originals(from)) {
+			if (compareDates(date, originalDate) > 0 && --remaining === 0)
+				return plan;
 		}
 	}
-	return compiledOf(engine, series);
 }
 
 // Pad both ends to keep the selected original in the center.
