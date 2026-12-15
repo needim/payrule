@@ -27,6 +27,7 @@ import { changeAmount, markPaid } from "../src/prices.ts";
 import type { Series } from "payrule";
 import { inMonth } from "../src/dates.ts";
 import { holidayOn } from "../src/holidays.ts";
+import { formatters } from "../src/i18n.ts";
 import { seedEntries } from "../src/seed.ts";
 import { initialState, reduce } from "../src/store.ts";
 import { dataset } from "../src/worst.ts";
@@ -236,12 +237,29 @@ describe("reading", () => {
 		});
 		const result = totals(monthRows(engine, undone.entries, "2026-12", today));
 		expect(result).toEqual({
-			income: max + 3,
-			received: max + 3,
+			income: 9_007_199_254_740_994n,
+			received: 9_007_199_254_740_994n,
 			expense: max,
 			spent: max,
 			net: 3,
 		});
+	});
+
+	test("the summary and forecast display every lira above the safe integer limit", () => {
+		const entries = [
+			once("large", today, Number.MAX_SAFE_INTEGER, "expense"),
+			once("small", today, 2, "expense"),
+		].map((entry) => markPaid(engine, entry, today, true));
+		const sum = totals(monthRows(engine, entries, "2026-12", today));
+		const next = forecast(engine, entries, "2026-12", 2, today);
+		const { money } = formatters("tr");
+		expect(money(sum.expense)).toBe("₺9.007.199.254.740.993");
+		expect(money(sum.spent)).toBe(money(sum.expense));
+		expect(money(sum.net)).toBe("-₺9.007.199.254.740.993");
+		expect(next.map((m) => money(m.running))).toEqual([
+			"-₺9.007.199.254.740.993",
+			"-₺9.007.199.254.740.993",
+		]);
 	});
 
 	test("a running forecast retains the small balance when large payments offset", () => {
@@ -773,6 +791,20 @@ test("the sample household is valid and has every status", () => {
 	expect([...statuses].sort()).toEqual(["overdue", "paid", "upcoming"]);
 	expect(amountOn(engine, entries[2]!, "2026-12-01")).toBe(32_000);
 	expect(amountOn(engine, entries[2]!, "2026-11-01")).toBe(28_000);
+});
+
+test("the worst-case household can be totaled, forecast and reloaded", () => {
+	const entries = dataset("worst", engine, today);
+	expect.assert(entries);
+	const rows = monthRows(engine, entries, "2026-12", today);
+	const sum = totals(rows);
+	expect(forecast(engine, entries, "2026-12", 12, today)[0]).toMatchObject({
+		...sum,
+		running: sum.net,
+	});
+	expect(
+		initialState(JSON.stringify({ entries }), today, "en").entries,
+	).toEqual(entries);
 });
 
 test.each(["2026-03-29", "2024-03-30", "2026-05-31", "2026-12-31"])(

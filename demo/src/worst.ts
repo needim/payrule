@@ -27,11 +27,11 @@ function worst(engine: Engine<string>, today: string): Entry[] {
 		`${addMonths(month, -months)}-${day}`;
 	const previous = inMonth(today, addMonths(month, -1));
 	const drafts: Draft[] = [
-		// Long, hyphenated, diacritics; a loan nobody has paid; an amount with a fraction.
+		// A long hyphenated name and a loan nobody has paid.
 		{
 			name: "Aleksandra Wiśniewska-Kowalczyk – İngilizce kursu taksiti (2. kur)",
 			kind: "expense",
-			amount: 12_345_678.9,
+			amount: 12_345_679,
 			person: "Zeynep",
 			start: back(5, "07"),
 			plan: plan("monthly", "following", 12),
@@ -54,11 +54,11 @@ function worst(engine: Engine<string>, today: string): Entry[] {
 			start: addDays(today, -7 * 156),
 			plan: plan("weekly", "none", 600),
 		},
-		// An emoji for a name, nothing for an amount, due today.
+		// An emoji for a name and the smallest allowed amount, due today.
 		{
 			name: "🦊",
 			kind: "expense",
-			amount: 0,
+			amount: 1,
 			person: "Can",
 			// If last month lacked this day, anchor one month earlier.
 			start:
@@ -67,11 +67,11 @@ function worst(engine: Engine<string>, today: string): Entry[] {
 					: back(2, today.slice(8)),
 			plan: plan("monthly"),
 		},
-		// Stacked diacritics; a float that isn't what it looks like.
+		// Stacked diacritics and the largest amount the form accepts.
 		{
 			name: "Đặng Thị Ngọc Hân",
 			kind: "income",
-			amount: 0.1 + 0.2,
+			amount: 999_999_999,
 			person: "Zeynep",
 			start: addDays(today, -28),
 			plan: plan("biweekly"),
@@ -169,7 +169,7 @@ function worst(engine: Engine<string>, today: string): Entry[] {
 		// The long loan: its last payment moved and changed, so one row has every mark.
 		if (index === 0 && last) {
 			entry = moveOccurrence(engine, entry, last, addDays(today, -2));
-			entry = changeAmount(engine, entry, last, 98_765_432.1, "one");
+			entry = changeAmount(engine, entry, last, 98_765_432, "one");
 		}
 		// The twelve-digit one: this month's cancelled, the ones before paid.
 		if (index === 6) {

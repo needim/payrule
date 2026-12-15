@@ -19,7 +19,7 @@ import {
 	protectPast,
 } from "./model.ts";
 import { protectedPrice } from "./prices.ts";
-import { type Row, rowOf } from "./ledger.ts";
+import { asTotal, type Row, rowOf, type Total } from "./ledger.ts";
 
 export function moveOccurrence(
 	engine: Engine<string>,
@@ -131,12 +131,12 @@ export function cancelledReceipts(
 	engine: Engine<string>,
 	entry: Entry,
 	edited: Entry,
-): { count: number; amount: number } {
+): { count: number; amount: Total } {
 	const before = compiledOf(engine, entry.series);
 	const after = compiledOf(engine, edited.series);
 
 	let count = 0;
-	let amount = 0;
+	let amount = 0n;
 	for (const { date, patch } of exceptionsOf(entry.series)) {
 		if (!patch?.paid) continue;
 		const paid = before.occurrence(date);
@@ -144,9 +144,9 @@ export function cancelledReceipts(
 		const next = after.occurrence(date);
 		if (next && !next.cancelled) continue;
 		count++;
-		amount += paid.patch.amount ?? entry.amount;
+		amount += BigInt(paid.patch.amount ?? entry.amount);
 	}
-	return { count, amount };
+	return { count, amount: asTotal(amount) };
 }
 
 export function canResetOccurrence(

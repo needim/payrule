@@ -2,7 +2,7 @@
 // (`describeRule` with `trLocale` or `enLocale`); the rest is this table.
 import { describeRule, enLocale, type Rule, trLocale } from "payrule";
 import { forIntl } from "./dates.ts";
-import type { Status } from "./ledger.ts";
+import type { Status, Total } from "./ledger.ts";
 import type { Kind, Repeat, Roll } from "./model.ts";
 
 export type Lang = "tr" | "en";
@@ -495,9 +495,9 @@ export interface Formatters {
 	lang: Lang;
 	locale: string;
 	t: Strings;
-	money: (amount: number) => string;
+	money: (amount: Total) => string;
 	/** For a narrow place: "₺9,400" as it is, "₺1.2B" from `from` on (six digits). */
-	shortMoney: (amount: number, from?: number) => string;
+	shortMoney: (amount: Total, from?: number) => string;
 	/** "11 Dec"; with `year`, "11 Dec 2023". */
 	day: (date: string, year?: boolean) => string;
 	/** "Fri 11 Dec 2026" */
@@ -546,7 +546,9 @@ export function formatters(lang: Lang, temporary = false): Formatters {
 		t,
 		money: (amount) => currency.format(amount),
 		shortMoney: (amount, from = 100_000) =>
-			(Math.abs(amount) < from ? currency : compact).format(amount),
+			((amount < 0 ? -amount : amount) < from ? currency : compact).format(
+				amount,
+			),
 		day: (date, year) =>
 			dateFormat(lang, {
 				day: "numeric",

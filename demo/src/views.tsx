@@ -47,6 +47,7 @@ import {
 	remindersDue,
 	type Row,
 	rowsBetween,
+	type Total,
 	totals,
 } from "./ledger.ts";
 import { calendarOf, compiledOf, type Entry, PEOPLE } from "./model.ts";
@@ -132,11 +133,12 @@ function Progress({
 	doneLabel,
 }: {
 	label: string;
-	done: number;
-	total: number;
+	done: Total;
+	total: Total;
 	doneLabel: string;
 }) {
 	const { f } = useApp();
+	const paid = f.money(done);
 	return (
 		<div className="mw-progress">
 			<span className="label">{label}</span>
@@ -146,12 +148,19 @@ function Progress({
 			<span
 				className="mw-progress-bar"
 				role="img"
-				aria-label={`${f.money(done)} ${doneLabel}`}
+				aria-label={`${paid} ${doneLabel}`}
 			>
-				<span style={{ transform: `scaleX(${total ? done / total : 0})` }} />
+				<span
+					style={{
+						transform: `scaleX(${total ? Number(done) / Number(total) : 0})`,
+					}}
+				/>
 			</span>
 			<span className="mw-progress-note">
-				<span className="mw-mono">{f.money(done)}</span> {doneLabel}
+				<span className="mw-mono mw-fit" style={fit(paid)}>
+					{paid}
+				</span>{" "}
+				{doneLabel}
 			</span>
 		</div>
 	);
@@ -165,7 +174,7 @@ function Pinned({
 }: {
 	shown: boolean;
 	month: string;
-	net: number;
+	net: Total;
 	onPress: () => void;
 }) {
 	const { f } = useApp();
@@ -300,7 +309,7 @@ function RowList({
 					{showTotal && (
 						<span>
 							{sum < 0 ? "−" : "+"}
-							{f.money(Math.abs(sum))}
+							{f.money(sum < 0 ? -sum : sum)}
 						</span>
 					)}
 				</h3>
@@ -624,7 +633,7 @@ function RunningChart({
 	onActive: (index: number) => void;
 }) {
 	const { f } = useApp();
-	const values = months.map((m) => m.running);
+	const values = months.map((m) => Number(m.running));
 	const min = Math.min(0, ...values);
 	const max = Math.max(0, ...values);
 	const span = max - min || 1;
@@ -668,7 +677,7 @@ function RunningChart({
 				<circle
 					className="mw-chart-point"
 					cx={x(active)}
-					cy={y(current.running)}
+					cy={y(Number(current.running))}
 					r={4}
 				/>
 			)}

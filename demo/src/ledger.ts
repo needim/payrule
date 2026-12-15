@@ -241,12 +241,19 @@ export function nextDue(
 	}
 }
 
+// Individual amounts fit in a number. A total may need bigint all the way to Intl.
+export type Total = number | bigint;
+export function asTotal(value: bigint): Total {
+	const n = Number(value);
+	return Number.isSafeInteger(n) ? n : value;
+}
+
 interface Totals {
-	income: number;
-	received: number;
-	expense: number;
-	spent: number;
-	net: number;
+	income: Total;
+	received: Total;
+	expense: Total;
+	spent: Total;
+	net: Total;
 }
 
 // Stored amounts are safe integers individually. Keep intermediate sums exact
@@ -270,11 +277,11 @@ function sumRows(rows: readonly Row[]) {
 
 function asTotals(sum: ReturnType<typeof sumRows>): Totals {
 	return {
-		income: Number(sum.income),
-		received: Number(sum.received),
-		expense: Number(sum.expense),
-		spent: Number(sum.spent),
-		net: Number(sum.net),
+		income: asTotal(sum.income),
+		received: asTotal(sum.received),
+		expense: asTotal(sum.expense),
+		spent: asTotal(sum.spent),
+		net: asTotal(sum.net),
 	};
 }
 
@@ -283,7 +290,7 @@ export const totals = (rows: readonly Row[]): Totals => asTotals(sumRows(rows));
 export interface ForecastMonth extends Totals {
 	month: string;
 	// The nets added up from the first month shown.
-	running: number;
+	running: Total;
 }
 
 export function forecast(
@@ -313,6 +320,6 @@ export function forecast(
 		const month = addMonths(from, i);
 		const sum = sumRows(byMonth.get(month) ?? []);
 		running += sum.net;
-		return { month, ...asTotals(sum), running: Number(running) };
+		return { month, ...asTotals(sum), running: asTotal(running) };
 	});
 }

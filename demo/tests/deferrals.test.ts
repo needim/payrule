@@ -604,6 +604,24 @@ describe("the form prices the first live payment and protects past due dates", (
 		expect(check(jan, "following")).toEqual({ count: 2, amount: 2250 });
 	});
 
+	it("the cancellation warning keeps small receipts after a large stored payment", () => {
+		const max = Number.MAX_SAFE_INTEGER;
+		const entry = loan();
+		const exceptions = [
+			{ date: jan, patch: { amount: max, paid: true } },
+			{ date: feb, patch: { amount: 2, paid: true } },
+			{ date: "2026-03-05", patch: { amount: 1, paid: true } },
+		];
+		const paid = only(
+			load({ ...entry, series: { ...entry.series, exceptions } }),
+		);
+		const ended = cancelOccurrence(engine, paid, jan, "following");
+		expect(cancelledReceipts(engine, paid, ended)).toEqual({
+			count: 3,
+			amount: 9_007_199_254_740_994n,
+		});
+	});
+
 	it("rejects a price skipped by a later dated rate and preserves the rate on a cadence-only edit", () => {
 		const weekly = changeAmount(
 			engine,

@@ -104,10 +104,10 @@ function check(state: State, payments: Payment[], why: string) {
 		else outstanding += p.amount;
 	}
 	const { expense, spent } = totals(rows);
-	expect([expense, spent, expense - spent], why).toEqual([
+	expect([expense, spent, BigInt(expense) - BigInt(spent)], why).toEqual([
 		paid + outstanding,
 		paid,
-		outstanding,
+		BigInt(outstanding),
 	]);
 }
 

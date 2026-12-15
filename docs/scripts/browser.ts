@@ -173,6 +173,39 @@ void test("deleting a weekly step keeps the 15th and the receipt after reload", 
 	assert.equal(await page.locator(".step-skipped").count(), 0);
 });
 
+void test("the month, paid amount and forecast show the exact sum of large receipts", async (t) => {
+	const page = await visit(t, "/demo/", {
+		id: "income",
+		name: "Payout",
+		kind: "income",
+		person: "Can",
+		amount: Number.MAX_SAFE_INTEGER,
+		plan: { repeat: "weekly", roll: "none", count: 2 },
+		series: {
+			start: "2026-01-01",
+			rule: { freq: "weekly", count: 2 },
+			exceptions: [
+				{ date: "2026-01-01", patch: { paid: true } },
+				{ date: "2026-01-08", patch: { amount: 2, paid: true } },
+			],
+		},
+	});
+	const total = /9,007,199,254,740,993/;
+	assert.match(await page.locator(".mw-card-figure").innerText(), total);
+	const paid = page.locator(".mw-progress-note").first();
+	assert.match(await paid.innerText(), total);
+	await page.evaluate(() => document.fonts.ready);
+	for (const width of [390, 320]) {
+		await page.setViewportSize({ width, height: 844 });
+		assert(await paid.evaluate((note) => note.scrollWidth <= note.clientWidth));
+	}
+	await page.getByText("Forecast", { exact: true }).click();
+	const chart = page.locator(".mw-chart");
+	await chart.waitFor();
+	assert.match(await page.locator(".mw-card-figure").innerText(), total);
+	assert.match((await chart.getAttribute("aria-label")) ?? "", total);
+});
+
 void test("reminders label each payment once and infinity fits beside its number", async (t) => {
 	const page = await visit(t, "/demo/", "sample", "2026-12-12");
 	const cleaning = page.getByRole("button", { name: /House cleaning.*15 Dec/ });
