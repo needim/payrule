@@ -65,10 +65,12 @@ export const encodeShared = async (shared: Shared): Promise<string> =>
 export const isSharedLink = (hash: string): boolean =>
 	hash.startsWith(PREFIX) || hash.startsWith(PLAIN);
 
+// The app uses four-digit calendar days as keys. PayRule accepts several
+// spellings of those days, including a time or a signed six-digit year.
+const day = (date: string) =>
+	isoDateAdapter.fromParts(isoDateAdapter.toParts(date));
 const isDate = (v: unknown): v is string =>
-	typeof v === "string" &&
-	v.length === 10 &&
-	isoDateAdapter.fromParts(isoDateAdapter.toParts(v)) === v;
+	typeof v === "string" && day(v).length === 10;
 
 const validPatch = (p: Patch) =>
 	p !== null &&
@@ -217,7 +219,22 @@ export async function decodeShared(hash: string): Promise<Shared | null> {
 					value.flowKeys.every((key) => typeof key === "string"))) &&
 			(value.today === undefined || isDate(value.today));
 		if (!ok) return null;
-		for (const { op } of value.steps) {
+		if (value.today) value.today = day(value.today);
+		for (const step of value.steps) {
+			const { op } = step;
+			if ("date" in op && op.date) op.date = day(op.date);
+			if ("start" in op) op.start = day(op.start);
+			if ("moveTo" in op && op.moveTo) op.moveTo = day(op.moveTo);
+			if (step.replacements) {
+				const replacements: Record<string, string> = {};
+				for (const [date, source] of Object.entries(step.replacements)) {
+					const key = day(date);
+					// Never silently replace a debt with another at the same date.
+					if (Object.hasOwn(replacements, key)) return null;
+					replacements[key] = day(source);
+				}
+				step.replacements = replacements;
+			}
 			if (op.type === "create" && op.entry)
 				op.entry.series = seriesDays(op.entry.series);
 			if ((op.type === "setSchedule" || op.type === "scheduleFrom") && op.rule)

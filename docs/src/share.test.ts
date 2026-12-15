@@ -77,6 +77,43 @@ it("uses the same calendar day in a shared schedule, its editor and later end ed
 	]);
 });
 
+it("keeps the original debt when shared steps use equivalent ISO date spellings", async () => {
+	const steps = [
+		{
+			op: {
+				type: "create",
+				entry: {
+					data: initialState.data,
+					series: {
+						start: "+002026-01-01",
+						rule: { freq: "monthly", count: 2 },
+					},
+				},
+			},
+			text: "Create",
+		},
+		{ op: { type: "defer", date: "2026-01-01T00:00+03:00" }, text: "Defer" },
+		{
+			op: { type: "paid", date: "+002026-03-01", paid: true },
+			text: "Paid",
+			replacements: { "2026-03-01T23:00-05:00": "+002026-01-01" },
+		},
+	];
+	const link = await decodeShared(
+		plain({ ...sample, steps, selected: 2, today: "2026-03-01T12:00Z" }),
+	);
+	expect.assert(link);
+	expect(link.today).toBe("2026-03-01");
+	expect(link.steps[2].replacements).toEqual({ "2026-03-01": "2026-01-01" });
+	const engine = createEngine();
+	const result = replay(link.steps, engine);
+	expect(result.filter((step) => step.skipped)).toEqual([]);
+	const plan = engine.compile(result[2].state.series);
+	expect(plan.occurrence("2026-01-01")?.cancelled).toBe(true);
+	expect(plan.occurrence("2026-03-01")?.patch?.paid).toBe(true);
+	expect(await decodeShared(await encodeShared(link))).toEqual(link);
+});
+
 it.each([
 	{ view: "forecast" },
 	{ limit: "30" },
@@ -168,6 +205,9 @@ it.each([
 	{ replacements: [] },
 	{ replacements: { "2026-01-01": "missing" } },
 	{ replacements: { "2026-02-29": "2026-01-01" } },
+	{
+		replacements: { "2026-03-01": "2026-01-01", "+002026-03-01": "2026-02-01" },
+	},
 ])(
 	"rejects a malformed postponed payment identity %j",
 	async ({ replacements }) => {
