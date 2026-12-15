@@ -251,6 +251,23 @@ function reachesFollowing(
 	return false;
 }
 
+// Older replacements only have a link. Before changing that link or price,
+// distinguish an agreed amount from a personal edit that resets to the rate.
+export function deferredPriceToStore(
+	engine: Engine<string>,
+	entry: Entry,
+	date: string,
+) {
+	const patch = exceptionOf(entry, date)?.patch;
+	if (
+		patch?.deferredAmount !== undefined ||
+		patch?.carriedAmount !== undefined ||
+		deferredSource(engine, entry.series, date) === undefined
+	)
+		return undefined;
+	return protectedPrice(engine, entry, date) ?? null;
+}
+
 export function changeAmount(
 	engine: Engine<string>,
 	entry: Entry,
@@ -268,12 +285,7 @@ export function changeAmount(
 	if (unchanged && (scope === "one" || patch?.amount === undefined))
 		return entry;
 	if (scope === "one") {
-		// Record the reset price before overwriting a replacement, even when
-		// a manual discount happens to match the original payment's amount.
-		const remember =
-			patch?.deferredAmount === undefined &&
-			patch?.carriedAmount === undefined &&
-			deferredSource(engine, entry.series, date) !== undefined;
+		const deferredAmount = deferredPriceToStore(engine, entry, date);
 		return withSeries(
 			entry,
 			engine.editOccurrence(entry.series, date, {
@@ -283,9 +295,7 @@ export function changeAmount(
 					...(patch?.carriedAmount !== undefined && {
 						carriedWithOverride: true,
 					}),
-					...(remember && {
-						deferredAmount: protectedPrice(engine, entry, date) ?? null,
-					}),
+					...(deferredAmount !== undefined && { deferredAmount }),
 				},
 			}),
 		);

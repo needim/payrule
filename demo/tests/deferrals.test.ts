@@ -439,6 +439,83 @@ describe("each installment has at most one live payment", () => {
 			[apr, 1000, false],
 		]);
 	});
+	it("retains a legacy receipt's agreed amount when restoring the original reverses the link", () => {
+		const entry = loan("monthly", jan, 4);
+		const legacy = only(
+			load({
+				...entry,
+				series: {
+					...entry.series,
+					changes: [{ from: feb, patch: { amount: 1500 } }],
+					exceptions: [
+						{ date: jan, cancelled: true, patch: { deferredTo: apr } },
+						{ date: apr, patch: { amount: 1000, paid: true } },
+					],
+				},
+			}),
+		);
+		const cancelled = cancelOccurrence(engine, legacy, apr, "one");
+		const original = only(load(restoreOccurrence(engine, cancelled, jan)));
+		expect(deferredTo(engine, original, apr)).toBe(jan);
+		const stopped = only(load(cancelOccurrence(engine, original, jan, "one")));
+		const receipt = restoreOccurrence(engine, stopped, apr);
+		expect(active(receipt)).toEqual([
+			[feb, 1500, false],
+			["2026-03-05", 1500, false],
+			[apr, 1000, true],
+		]);
+		const reset = only(load(resetOccurrence(engine, stopped, apr)));
+		expect(active(reset)).toEqual([
+			[feb, 1500, false],
+			["2026-03-05", 1500, false],
+			[apr, 1000, false],
+		]);
+	});
+	it.each([
+		[700, 700],
+		[1000, 1500],
+	])(
+		"a legacy replacement priced at %i keeps its reset price when the chain shortens",
+		(amount, expected) => {
+			const june = "2026-06-05";
+			const entry = loan("monthly", jan, 6);
+			const legacy = only(
+				load({
+					...entry,
+					series: {
+						...entry.series,
+						changes: [{ from: feb, patch: { amount: 1500 } }],
+						exceptions: [
+							{ date: jan, cancelled: true, patch: { deferredTo: apr } },
+							{
+								date: apr,
+								cancelled: true,
+								patch: { amount: 700, deferredTo: may },
+							},
+							{
+								date: may,
+								cancelled: true,
+								patch: { amount, deferredTo: june },
+							},
+							{ date: june, patch: { amount, paid: true } },
+						],
+					},
+				}),
+			);
+			const cancelled = cancelOccurrence(engine, legacy, june, "one");
+			const restored = only(load(restoreOccurrence(engine, cancelled, may)));
+			expect(deferredTo(engine, restored, jan)).toBe(may);
+			// Only April's 700 was inherited. An override of 1000 happens to match January.
+			expect(canResetOccurrence(engine, restored, may)).toBe(amount !== 700);
+			const edited = changeAmount(engine, restored, may, 600, "one");
+			const reset = only(load(resetOccurrence(engine, edited, may)));
+			expect(active(reset)).toEqual([
+				[feb, 1500, false],
+				["2026-03-05", 1500, false],
+				[may, expected, false],
+			]);
+		},
+	);
 	it("does not create a hidden rate when the only later payment is protected", () => {
 		const postponed = deferPayment(engine, loan("monthly", jan, 2), jan);
 		const edited = changeAmount(engine, postponed, feb, 1300, "one");

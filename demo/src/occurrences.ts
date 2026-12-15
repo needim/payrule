@@ -19,7 +19,7 @@ import {
 	withCount,
 	protectPast,
 } from "./model.ts";
-import { protectedPrice } from "./prices.ts";
+import { deferredPriceToStore, protectedPrice } from "./prices.ts";
 import { asTotal, type Row, rowOf, type Total } from "./ledger.ts";
 
 export function moveOccurrence(
@@ -182,13 +182,24 @@ function reinstate(
 	let series = entry.series;
 	const end = chainEnd(last);
 	if (last?.cancelled && end !== date) {
-		const exceptions = exceptionsOf(series).map((e) =>
-			e.date !== date &&
-			e.cancelled &&
-			chainEnd(lastPayment(plan, e.date)) === end
-				? { ...e, patch: { ...e.patch, deferredTo: date } }
-				: e,
-		);
+		const exceptions = exceptionsOf(series).map((e) => {
+			if (!e.cancelled || chainEnd(lastPayment(plan, e.date)) !== end) return e;
+			// Reversing or shortening an old chain changes which payment
+			// supplies its price. Capture it before redirecting the links.
+			const deferredAmount =
+				e.patch?.amount !== undefined && e.patch.paidAmount === undefined
+					? deferredPriceToStore(engine, entry, e.date)
+					: undefined;
+			if (e.date === date && deferredAmount === undefined) return e;
+			return {
+				...e,
+				patch: {
+					...e.patch,
+					...(deferredAmount !== undefined && { deferredAmount }),
+					...(e.date !== date && { deferredTo: date }),
+				},
+			};
+		});
 		series = { ...series, exceptions };
 	}
 	const amount = reset ? protectedPrice(engine, entry, date) : undefined;
