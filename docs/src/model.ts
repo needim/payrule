@@ -84,7 +84,8 @@ export function replacementSources(
 	}
 	return Object.fromEntries(
 		Object.entries(sources).filter(
-			([day]) => (through || day === date) && !isPostponed(state, day),
+			([day]) =>
+				(through || compareDates(day, date) === 0) && !isPostponed(state, day),
 		),
 	);
 }

@@ -342,6 +342,8 @@ it.each([
 	{ type: "setPayment", fields: ["unknown"], payment: null },
 	{ type: "setPayment", fields: "roll", payment: null },
 	{ type: "paid", date: "2026-01-01", paid: true, fields: [] },
+	{ type: "paidUpTo", date: "+999999-01-01" },
+	{ type: "defer", date: "-000001-01-01" },
 	{ type: "setPayment", payment: { grace: -1 } },
 	{ type: "setPayment", date: "2026-02-29", payment: null },
 	{ type: "setSchedule", start: "2026-01-01", rule: null, change: "end" },

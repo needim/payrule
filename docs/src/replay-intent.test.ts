@@ -726,6 +726,87 @@ describe("keeping receipts attached to the original debt", () => {
 	const second = step({ type: "defer", date: "2026-01-08" });
 	const replacement = "2026-01-29";
 
+	it.each(["2026-01-15T16:30+03:00", "+002026-01-15"])(
+		"stops a bulk receipt at the same installment before and after sharing %s",
+		async (date) => {
+			const steps = [create, step({ type: "paidUpTo", date })];
+			for (const result of [replay(steps, engine), await reopen(steps)]) {
+				expect(result[1].state.series.exceptions?.map((e) => e.date)).toEqual([
+					start,
+					"2026-01-08",
+					"2026-01-15",
+				]);
+			}
+		},
+	);
+
+	it("keeps equivalent ISO days from separating a postponed payment and its receipt", async () => {
+		const steps = [
+			create,
+			personal,
+			step({ type: "defer", date: start + "T12:00Z" }),
+		];
+		const state = replay(steps, engine)[2].state;
+		const receipt = bindPayments(
+			state,
+			step({ type: "paid", date: replacement + "T12:00Z", paid: true }),
+		);
+		expect(receipt.replacements).toEqual({ [replacement]: start });
+		steps.push(receipt, step({ type: "restore", date: start }));
+		for (const result of [replay(steps, engine), await reopen(steps)]) {
+			expect(result[3].skipped).toBeUndefined();
+			expect(result[4].skipped).toMatch(/postponement/);
+			const plan = engine.compile(result[4].state.series);
+			expect(plan.occurrence(start)?.cancelled).toBe(true);
+			expect(plan.occurrence(replacement)?.patch).toMatchObject({
+				paid: true,
+				amount: 800,
+			});
+		}
+	});
+
+	it("keeps a changed price and its receipt on the same debt after a second postponement", async () => {
+		const chain = [create, personal, first];
+		const append = (op: Op) => {
+			const state = replay(chain, engine).at(-1)!.state;
+			chain.push(bindPayments(state, step(op)));
+		};
+		append({ type: "editOnly", date: replacement, patch: { amount: 950 } });
+		append({ type: "defer", date: replacement + "T12:00Z" });
+		append({ type: "paid", date: "2026-02-05T12:00Z", paid: true });
+		const restored = await reopen(chain);
+		expect(restored.filter((s) => s.skipped)).toEqual([]);
+		const plan = engine.compile(restored.at(-1)!.state.series);
+		expect(plan.occurrence("2026-02-05")?.patch).toMatchObject({
+			amount: 950,
+			paid: true,
+		});
+		const swapped = await reopen([create, personal, second, ...chain.slice(3)]);
+		expect(swapped.slice(3).every((s) => !!s.skipped)).toBe(true);
+		const changed = engine.compile(swapped.at(-1)!.state.series);
+		expect(changed.occurrence(replacement)?.patch).toEqual({ amount: 100 });
+		expect(changed.occurrence("2026-02-05")).toBeNull();
+	});
+
+	it("can share a receipt through a generated payment beyond a four-digit year", async () => {
+		const entry = {
+			...seed(),
+			series: {
+				start: "9999-12-30",
+				rule: { freq: "daily" as const, count: 4 },
+			},
+		};
+		const steps = [
+			step({ type: "create", entry }),
+			step({ type: "paidUpTo", date: "+010000-01-01" }),
+		];
+		const paid = (result: ReturnType<typeof replay>) =>
+			result[1].state.series.exceptions?.map((e) => e.date);
+		const expected = ["9999-12-30", "9999-12-31", "+010000-01-01"];
+		expect(paid(replay(steps, engine))).toEqual(expected);
+		expect(paid(await reopen(steps))).toEqual(expected);
+	});
+
 	it.each([
 		{ type: "undo", date: replacement },
 		{ type: "paid", date: replacement, paid: true },

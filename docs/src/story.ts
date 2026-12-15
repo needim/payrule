@@ -1,5 +1,11 @@
 import { dayDiff, utc } from "../../shared/dates";
-import type { Engine, PaymentPolicy, Rule } from "../../src";
+import { compareDates } from "../../shared/series-days";
+import {
+	isoDateAdapter,
+	type Engine,
+	type PaymentPolicy,
+	type Rule,
+} from "../../src";
 import {
 	deferOccurrence,
 	editFollowing,
@@ -372,6 +378,12 @@ function applyStep(
 ): Replayed {
 	if (state.removed && op.type !== "create" && op.type !== "restoreEntry")
 		throw new Error("the entry is deleted");
+	// Use the engine's original date as the key even before a story is shared.
+	if ("date" in op && op.date && op.date.length !== 10)
+		op = {
+			...op,
+			date: isoDateAdapter.fromParts(isoDateAdapter.toParts(op.date)),
+		};
 	const target = targetOf(op);
 	// An authored phase may restart a paused series on an arbitrary date.
 	// A form opened from a payment must still find that payment.
@@ -431,7 +443,7 @@ function applyResolved(
 			for (const original of compiled.originals()) {
 				if (!compiled.occurrence(original)?.cancelled)
 					paid.push({ date: original, patch: { paid: true } });
-				if (original >= op.date) break;
+				if (compareDates(original, op.date) >= 0) break;
 			}
 			// Fold the batch once instead of recompiling every preceding edit for each row.
 			const { exceptions } = engine.compact({

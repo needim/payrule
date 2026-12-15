@@ -1,5 +1,5 @@
 import { createEngine, isoDateAdapter, type Engine } from "../../src";
-import { dayDiff } from "../../shared/dates";
+import { dayDiff, utc } from "../../shared/dates";
 import { ruleDays, seriesDays } from "../../shared/series-days";
 import type { Patch } from "./model";
 import type { Op, Step } from "./story";
@@ -66,12 +66,22 @@ export const encodeShared = async (shared: Shared): Promise<string> =>
 export const isSharedLink = (hash: string): boolean =>
 	hash.startsWith(PREFIX) || hash.startsWith(PLAIN);
 
-// The app uses four-digit calendar days as keys. PayRule accepts several
+// The editor uses four-digit calendar dates. PayRule accepts several
 // spellings of those days, including a time or a signed six-digit year.
 const day = (date: string) =>
 	isoDateAdapter.fromParts(isoDateAdapter.toParts(date));
 const isDate = (v: unknown): v is string =>
 	typeof v === "string" && day(v).length === 10;
+// A schedule starting in 9999 can generate later payment keys. The editor's
+// own dates still use four-digit years. Replay checks the key against the plan.
+const isPaymentDate = (v: unknown): v is string => {
+	if (typeof v !== "string") return false;
+	const key = day(v);
+	return (
+		key.length === 10 ||
+		(key.startsWith("+") && Number.isFinite(utc(key).getTime()))
+	);
+};
 const optionalDate = (v: unknown) => v == null || isDate(v);
 // A following edit stores the difference between two ledger dates.
 const maxShift = dayDiff("0000-01-01", "9999-12-31");
@@ -118,8 +128,6 @@ function validOp(op: Op, engine: Engine<string>): boolean {
 				engine.issues(series).length === 0 &&
 				optionalDate(series.until) &&
 				optionalDate(series.rule?.until) &&
-				// A signed year outside 0000–9999 would sort before today's
-				// changes when replay reads the terms in effect on a date.
 				(series.changes ?? []).every(
 					({ from, start, rule, shift, patch }) =>
 						isDate(from) &&
@@ -138,18 +146,18 @@ function validOp(op: Op, engine: Engine<string>): boolean {
 			);
 		}
 		case "paid":
-			return isDate(op.date) && typeof op.paid === "boolean";
+			return isPaymentDate(op.date) && typeof op.paid === "boolean";
 		case "paidUpTo":
 		case "defer":
 		case "deleteOnly":
 		case "deleteFollowing":
 		case "restore":
 		case "undo":
-			return isDate(op.date);
+			return isPaymentDate(op.date);
 		case "editOnly":
 		case "editFollowing":
 			return (
-				isDate(op.date) &&
+				isPaymentDate(op.date) &&
 				validPatch(op.patch) &&
 				(op.moveTo === undefined || isDate(op.moveTo)) &&
 				(op.type !== "editFollowing" ||
@@ -160,7 +168,7 @@ function validOp(op: Op, engine: Engine<string>): boolean {
 			return validPatch(op.patch) && typeof op.overwrite === "boolean";
 		case "setPayment":
 			return (
-				(op.date === undefined || isDate(op.date)) &&
+				(op.date === undefined || isPaymentDate(op.date)) &&
 				op.payment !== undefined &&
 				engine.issues({ start: op.date ?? "2000-01-01", payment: op.payment })
 					.length === 0
@@ -223,7 +231,8 @@ export async function decodeShared(hash: string): Promise<Shared | null> {
 							typeof s.replacements === "object" &&
 							!Array.isArray(s.replacements) &&
 							Object.entries(s.replacements).every(
-								([date, source]) => isDate(date) && isDate(source),
+								([date, source]) =>
+									isPaymentDate(date) && isPaymentDate(source),
 							))) &&
 					(i === 0 || s.op.type !== "create") &&
 					validOp(s.op, engine),
