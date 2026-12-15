@@ -224,8 +224,9 @@ export interface CompiledRule {
 	 * Writes the days of period `i` in ascending order into `out`; returns how
 	 * many. Only periods that are multiples of `step` are asked for: the others
 	 * have no occurrences, and callers skip them by advancing `i` by `step`.
+	 * Days outside the requested window may be omitted if positions allow.
 	 */
-	days(i: number, out: EpochDay[]): number;
+	days(i: number, out: EpochDay[], lo: EpochDay, hi: EpochDay): number;
 	/** Periods advance by this many steps between occurrences. */
 	readonly step: number;
 }
@@ -413,7 +414,7 @@ export function compileRule(
 				periodOf: (day) =>
 					Math.floor((startOfWeek(day, weekStart) - anchorWeek) / 7),
 				periodStart: (i) => anchorWeek + i * 7,
-				days(i, out) {
+				days(i, out, lo, hi) {
 					const first = anchorWeek + i * 7;
 					const candidates = weekdays
 						? weekdays.map((w) => first + intoWeek(w.weekday))
@@ -423,6 +424,9 @@ export function compileRule(
 					const filtered = candidates
 						.filter(
 							(d) =>
+								// A week can span two holiday years. Only positions
+								// need the weekdays outside the requested window.
+								(setPos || (d >= lo && d <= hi)) &&
 								(!months || months.has(fromEpochDay(d).month)) &&
 								keepDayType(d),
 						)

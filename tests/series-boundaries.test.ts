@@ -103,6 +103,97 @@ describe("navigation across search windows", () => {
 });
 
 describe("bounds and calendar coverage", () => {
+	it("does not load holidays to answer provisional without coverage limits", () => {
+		const plan = createEngine({
+			calendars: {
+				default: {
+					holidays() {
+						throw new Error("Calendar unavailable");
+					},
+				},
+			},
+		}).compile({ start, rule: { freq: "daily", byDayType: "businessDay" } });
+		expect(plan.provisional(start)).toBe(false);
+		expect(() => plan.provisional("invalid")).toThrow(/originalDate/);
+		expect(() => plan.isOriginal(start)).toThrow("Calendar unavailable");
+	});
+
+	it("does not trace substitutes from a distant coverage boundary for an already provisional date", () => {
+		const date = "2026-06-01";
+		for (const year of [2012, 2040]) {
+			const plan = createEngine({
+				calendars: {
+					default: {
+						covers: { from: `${year}-01-01`, to: `${year}-12-31` },
+						holidayRules: [{ month: 1, day: 3, observed: "next" }],
+						holidays(y) {
+							if (Math.abs(y - year) < 5)
+								throw new Error("Distant coverage boundary");
+							return [];
+						},
+					},
+				},
+			}).compile({ start: date, payment: { roll: "following" } });
+			expect(plan.occurrence(date)?.dueDate).toBe(date);
+			expect(plan.provisional(date)).toBe(true);
+		}
+	});
+
+	it.each([
+		["2026-01-01", { freq: "weekly" }],
+		["2026-12-31", { freq: "weekly" }],
+		// December has all 31 days. No position there can spill onto January 1.
+		[
+			"2026-01-01",
+			{ freq: "monthly", skip: "forward", byMonthDay: [1, 31], bySetPos: [1] },
+		],
+	] satisfies [string, Rule][])(
+		"reads only holidays needed on %s at a period boundary (%j)",
+		(date, rule) => {
+			const years: number[] = [];
+			const plan = createEngine({
+				calendars: {
+					default: {
+						holidays(year) {
+							years.push(year);
+							if (year < 2025 || year > 2027)
+								throw new Error("Unneeded year " + year);
+							return [];
+						},
+					},
+				},
+			}).compile({
+				start: "2025-01-01",
+				rule: { ...rule, byDayType: "businessDay" },
+			});
+			for (let i = 0; i < 2; i++) {
+				expect(plan.between(date, date).map((o) => o.originalDate)).toEqual([
+					date,
+				]);
+				expect(plan.occurrence(date)?.dueDate).toBe(date);
+			}
+			expect(years).toEqual([2025, 2026, 2027]);
+		},
+	);
+
+	it("uses both years when a business-day position counts across New Year", () => {
+		// Thursday is the first open day of the week only when the preceding
+		// Monday to Wednesday are all closed.
+		for (const closed of [false, true]) {
+			const plan = createEngine({
+				calendars: {
+					default: {
+						holidays: closed ? ["2025-12-29", "2025-12-30", "2025-12-31"] : [],
+					},
+				},
+			}).compile({
+				start,
+				rule: { freq: "weekly", byDayType: "businessDay", bySetPos: [1] },
+			});
+			expect(plan.isOriginal(start)).toBe(closed);
+		}
+	});
+
 	it("retains both dates of a cancelled payment after active-only queries", () => {
 		const dueDate = "2025-12-01";
 		const moveTo = "2026-02-01";

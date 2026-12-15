@@ -461,8 +461,9 @@ function seriesView<D, P>(
 		provisional(originalDate) {
 			const original = read(originalDate, "originalDate");
 			const covers = calendar.covers;
+			if (!covers) return false;
 			const segment = originalSegment(original);
-			if (!covers || !segment) return false;
+			if (!segment) return false;
 			let lo = segment.countFrom;
 			let hi = Number.NEGATIVE_INFINITY;
 			const see = (day: EpochDay) => {
@@ -495,6 +496,8 @@ function seriesView<D, P>(
 					isBusinessDay: (day) => !calendar.isWeekend(day) && !isHoliday(day),
 				});
 			}
+			// No substitute history is needed once a day is outside coverage.
+			if (lo < covers.from || hi > covers.to) return true;
 			if (calendar.observes && lo <= hi) {
 				if (calendar.substituteUncertain(lo)) return true;
 				// A nearest weekday can depend on the weekend on either side of the range.

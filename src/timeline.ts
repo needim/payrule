@@ -238,6 +238,10 @@ export function compileTimeline<D, P>(
 		const compiled = segment.rule;
 		if (!compiled) return;
 		let i = firstPeriod(compiled, first, segment.spills);
+		// A short month can spill onto the next 1st, at most 30 days
+		// after its start. December can never supply a January payment.
+		if (segment.spills && first > compiled.periodStart(i) + 30)
+			i += compiled.step;
 		let last = Number.NEGATIVE_INFINITY;
 		// A business-day rule can go any time without a date while the holidays don't repeat.
 		let quietSince = segment.businessDays
@@ -258,7 +262,7 @@ export function compileTimeline<D, P>(
 					return;
 				}
 			}
-			days.length = compiled.days(i, days);
+			days.length = compiled.days(i, days, first, end);
 			for (const day of days) {
 				if (day < first || day <= last) continue;
 				if (day > end) return;
