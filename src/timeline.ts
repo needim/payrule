@@ -253,13 +253,13 @@ export function compileTimeline<D, P>(
 			? Math.max(first, calendar.horizon)
 			: first;
 		const days: EpochDay[] = [];
-		// If exceptions rule out every possible weekday, this period needs no
-		// provider. Otherwise select positions over the full business calendar
-		// before removing any moved or cancelled payments.
+		// A partial period or an exception may exclude every possible weekday.
+		// Only then can we skip selecting positions over the full calendar.
 		const candidates = calendar.hasHolidayProvider && segment.weekdayCandidates;
-		const eligible =
-			include &&
-			((day: EpochDay) => day >= first && day <= end && include(day));
+		const finalPeriod =
+			candidates && Number.isFinite(end) && compiled.periodOf(end);
+		const eligible = (day: EpochDay) =>
+			day >= first && day <= end && (!include || include(day));
 		for (; ; i += compiled.step) {
 			const periodStart = compiled.periodStart(i);
 			if (periodStart > end) return;
@@ -274,7 +274,7 @@ export function compileTimeline<D, P>(
 					return;
 				}
 			}
-			if (candidates && eligible) {
+			if (candidates && (include || periodStart < first || i === finalPeriod)) {
 				days.length = candidates.days(i, days, first, end);
 				if (!days.some(eligible)) continue;
 			}

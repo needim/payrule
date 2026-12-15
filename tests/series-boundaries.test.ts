@@ -333,6 +333,67 @@ describe("bounds and calendar coverage", () => {
 		},
 	);
 
+	it("skips the prior year when the only possible Wednesday predates the series", () => {
+		const rule: Rule = {
+			freq: "weekly",
+			byWeekday: ["WE"],
+			byDayType: "businessDay",
+			bySetPos: [1],
+		};
+		for (const count of [null, 1]) {
+			const local = createEngine({
+				calendars: {
+					default: {
+						holidays(year) {
+							if (year < 2025) throw new Error("Unneeded year " + year);
+							return [];
+						},
+					},
+				},
+			});
+			const plan = local.compile({ start, rule: { ...rule, count } });
+			expect(plan.isOriginal(start)).toBe(false);
+			expect(plan.between(start, "2026-01-04")).toEqual([]);
+			expect(plan.nextOriginal(start)).toBe("2026-01-07");
+			expect(plan.next(start)?.date).toBe("2026-01-07");
+			expect(plan.size()).toBe(count);
+		}
+	});
+
+	it("does not open next year's calendar for a Friday beyond the cutoff", () => {
+		const until = "2026-12-31";
+		const local = createEngine({
+			calendars: {
+				default: {
+					covers: { from: start, to: until },
+					holidays(year) {
+						if (year > 2027) throw new Error("Unneeded year " + year);
+						return [];
+					},
+				},
+			},
+		});
+		const from = "2026-12-01";
+		const plan = local.compile({
+			start: from,
+			until,
+			payment: { roll: "following" },
+			rule: {
+				freq: "weekly",
+				byWeekday: ["FR"],
+				byDayType: "businessDay",
+				bySetPos: [-1],
+			},
+			exceptions: [{ date: until, moveTo: "2040-01-01" }],
+		});
+		expect(plan.previousOriginal(until)).toBe("2026-12-25");
+		expect(plan.previous(until)?.date).toBe("2026-12-25");
+		expect(plan.nextOriginal("2026-12-25")).toBeNull();
+		expect(plan.provisional(until)).toBe(false);
+		expect(plan.bounds()).toEqual({ from, to: until });
+		expect(plan.size()).toBe(4);
+	});
+
 	it("uses both years when a business-day position counts across New Year", () => {
 		// Thursday is the first open day of the week only when the preceding
 		// Monday to Wednesday are all closed.
