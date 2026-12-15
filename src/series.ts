@@ -1,9 +1,4 @@
-import {
-	checkCount,
-	MAX_SEARCH_DAYS,
-	searchWindows,
-	upcoming as upcomingRows,
-} from "./search";
+import { checkCount, MAX_SEARCH_DAYS, probing, searchRows } from "./search";
 import {
 	adapterRange,
 	type DateAdapter,
@@ -207,6 +202,7 @@ export interface InternalSeries<D, P> extends CompiledSeries<D, P> {
 			write: (day: EpochDay) => D,
 		): InternalSeries<D, P>;
 		collect: RangeIndex<P>["collect"];
+		navigate: RangeIndex<P>["collect"];
 		searchTo: EpochDay;
 		searchByYear: boolean;
 		listedHolidays: BusinessCalendar["listedHolidays"];
@@ -302,10 +298,20 @@ function seriesView<D, P>(
 
 	const build = (f: Found<P>) => occurrenceOf(f.original, f.segment, f.due);
 
+	const navigate: RangeIndex<P>["collect"] = (lo, hi, ...args) =>
+		searchByYear && lo < hi
+			? calendar.withCachedYears(() => collect(lo, hi, ...args))
+			: collect(lo, hi, ...args);
+
 	function upcomingHits(first: EpochDay, count: number, byDue: boolean) {
 		const end = Math.min(searchTo, first + MAX_SEARCH_DAYS);
-		return upcomingRows(first, count, end, searchByYear, (lo, hi, remaining) =>
-			collect(lo, hi, byDue, false, remaining),
+		return searchRows(
+			first,
+			count,
+			end,
+			searchByYear,
+			"forward",
+			(lo, hi, remaining) => navigate(lo, hi, byDue, false, remaining),
 		);
 	}
 
@@ -314,12 +320,18 @@ function seriesView<D, P>(
 			const lo = read(from, "from");
 			const hi = read(to, "to");
 			if (lo > hi) return [];
-			return collect(
-				lo,
-				hi,
-				options?.by === "dueDate",
-				options?.includeCancelled,
-			).map(build);
+			const rows = () =>
+				collect(
+					lo,
+					hi,
+					options?.by === "dueDate",
+					options?.includeCancelled,
+				).map(build);
+			// Filters see complete occurrences, so their due dates also
+			// belong to the probe when the search is ordered by date.
+			return searchByYear && options && probing.has(options)
+				? calendar.withCachedYears(rows)
+				: rows();
 		},
 
 		reminders(options) {
@@ -393,6 +405,7 @@ function seriesView<D, P>(
 					: seriesView(timeline, index, target, writer);
 			},
 			collect,
+			navigate,
 			hasException: (day) => exceptions.has(day),
 			orphansWhere,
 			searchTo,
@@ -434,17 +447,15 @@ function seriesView<D, P>(
 			const byDue = options?.by === "dueDate";
 			const before = read(date, "date") - (options?.inclusive ? 0 : 1);
 			const end = Math.max(searchFrom, before - MAX_SEARCH_DAYS);
-			for (const [lo, hi] of searchWindows(
+			const [hit] = searchRows(
 				end,
+				1,
 				before,
-				"backward",
 				searchByYear,
-			)) {
-				const found = collect(lo, hi, byDue);
-				const hit = found.at(-1);
-				if (hit) return build(hit);
-			}
-			return null;
+				"backward",
+				(lo, hi) => navigate(lo, hi, byDue).slice(-1),
+			);
+			return hit ? build(hit) : null;
 		},
 
 		upcoming(from, count, options) {

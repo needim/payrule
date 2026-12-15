@@ -12,7 +12,7 @@ export function checkCount(count: number): void {
 
 // Stop at the year's edge before asking a holiday provider for another
 // year. Only continue if the nearer days didn't supply enough payments.
-export function* searchWindows(
+function* searchWindows(
 	lo: EpochDay,
 	hi: EpochDay,
 	direction: "forward" | "backward",
@@ -35,16 +35,45 @@ export function* searchWindows(
 	}
 }
 
-export function upcoming<T>(
+// A roll, grace period or move can need holidays well beyond its search
+// window. Split speculative reads before loading a new year, nearer half
+// first. Only a single-day read may load the provider, so an actual provider
+// error is never retried or suppressed.
+export const NEEDS_YEAR: Error = new Error("Uncached holiday year");
+
+// A caller can wrap between() to filter payments. Recognize the forwarded
+// query only during that call, without adding fields to the public options.
+export const probing: WeakSet<object> = new WeakSet();
+
+export function searchRows<T>(
 	first: EpochDay,
 	count: number,
 	end: EpochDay,
 	byYear: boolean,
+	direction: "forward" | "backward",
 	collect: (lo: EpochDay, hi: EpochDay, remaining: number) => T[],
 ): T[] {
 	const found: T[] = [];
-	for (const [lo, hi] of searchWindows(first, end, "forward", byYear)) {
-		for (const item of collect(lo, hi, count - found.length)) found.push(item);
+	const visit = (lo: EpochDay, hi: EpochDay) => {
+		let rows: T[];
+		try {
+			rows = collect(lo, hi, count - found.length);
+		} catch (error) {
+			if (error !== NEEDS_YEAR) throw error;
+			const mid = Math.floor((lo + hi) / 2);
+			if (direction === "forward") {
+				visit(lo, mid);
+				if (found.length < count) visit(mid + 1, hi);
+			} else {
+				visit(mid + 1, hi);
+				if (found.length < count) visit(lo, mid);
+			}
+			return;
+		}
+		for (const item of rows) found.push(item);
+	};
+	for (const [lo, hi] of searchWindows(first, end, direction, byYear)) {
+		visit(lo, hi);
 		if (found.length === count) break;
 	}
 	return found;

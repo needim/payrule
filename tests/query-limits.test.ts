@@ -540,6 +540,111 @@ describe("materializing only the payments selected", () => {
 		}
 	});
 
+	it("stops before an inverse roll or grace reaches a different holiday year", () => {
+		const engine = only2026();
+		const options = { by: "dueDate" } as const;
+		const start = "2025-08-15";
+		const daily = engine.compile({
+			start,
+			rule: { freq: "daily" },
+			payment: { roll: "following" },
+		});
+		const weekly = engine.compile({
+			start,
+			rule: { freq: "weekly" },
+			payment: { grace: 10, graceUnit: "businessDays" },
+		});
+		const monthly = engine.compile({
+			start,
+			rule: { freq: "monthly" },
+			payment: { roll: "preceding" },
+		});
+		for (let i = 0; i < 2; i++) {
+			expect(daily.previous("2026-02-11", options)?.dueDate).toBe("2026-02-10");
+			expect(weekly.previous("2026-01-21", options)).toMatchObject({
+				originalDate: "2026-01-02",
+				dueDate: "2026-01-16",
+			});
+			expect(monthly.next("2026-12-01", options)?.dueDate).toBe("2026-12-15");
+			expect(
+				engine.upcoming(
+					[{ key: 1, series: monthly }],
+					"2026-12-02",
+					1,
+					options,
+				),
+			).toMatchObject([{ key: 1, dueDate: "2026-12-15" }]);
+		}
+		expect(() => weekly.previous("2026-01-13", options)).toThrow(
+			"Unneeded year 2024",
+		);
+		expect(() => monthly.next("2026-12-15", options)).toThrow(
+			"Unneeded year 2028",
+		);
+	});
+
+	it("stops before a later move needs another year's calendar, even within one month", () => {
+		const engine = only2026();
+		const plan = engine.compile({
+			start: "2026-01-05",
+			rule: { freq: "daily", byDayType: "businessDay" },
+			exceptions: [{ date: "2031-01-06", moveTo: "2026-01-16" }],
+		});
+		expect(plan.upcoming("2026-01-05", 2).map((o) => o.date)).toEqual([
+			"2026-01-05",
+			"2026-01-06",
+		]);
+		expect(() => plan.next("2026-01-15")).toThrow("Unneeded year 2030");
+		expect(plan.previous("2026-01-23")?.date).toBe("2026-01-22");
+	});
+
+	it("keeps forwarded range filters within the holiday years needed for the next due payment", () => {
+		const plan = only2026(["2026-12-31"]).compile<Bill>({
+			start: "2025-08-15",
+			rule: { freq: "monthly" },
+			payment: { roll: "preceding" },
+			exceptions: [{ date: "2026-11-15", patch: { paid: true } }],
+		});
+		const options = Object.freeze({ by: "dueDate" } as const);
+		let forwarded: Parameters<typeof plan.between>[2];
+		const between: typeof plan.between = (from, to, range) => {
+			forwarded = range;
+			return plan.between(from, to, range).filter((o) => !o.patch?.paid);
+		};
+		for (const series of [{ between: plan.between.bind(plan) }, { between }]) {
+			expect(
+				engine.upcoming([{ key: 1, series }], "2026-12-02", 1, options),
+			).toMatchObject([{ key: 1, dueDate: "2026-12-15" }]);
+		}
+		expect(
+			engine.upcoming(
+				[{ key: 1, series: { between } }],
+				"2026-11-01",
+				1,
+				options,
+			),
+		).toMatchObject([{ key: 1, dueDate: "2026-12-15" }]);
+		// Reusing the options from a completed call is a normal range query.
+		expect(() => plan.between("2026-12-02", "2026-12-31", forwarded)).toThrow(
+			"Unneeded year 2028",
+		);
+	});
+
+	it("builds only the needed due dates for a forwarded search by payment date", () => {
+		const plan = only2026().compile({
+			start: "2026-12-15",
+			rule: { freq: "daily" },
+			payment: { grace: 10, roll: "following" },
+		});
+		const entries = [{ key: 1, series: { between: plan.between.bind(plan) } }];
+		expect(engine.upcoming(entries, "2026-12-14", 1)).toMatchObject([
+			{ date: "2026-12-15", dueDate: "2026-12-25" },
+		]);
+		expect(() => engine.upcoming(entries, "2026-12-22", 1)).toThrow(
+			"Unneeded year 2028",
+		);
+	});
+
 	it("finds the previous business day without searching the previous year first", () => {
 		const plan = only2026().compile({
 			start: "2025-01-01",
@@ -553,6 +658,20 @@ describe("materializing only the payments selected", () => {
 			).toBe("2026-01-02");
 		}
 		expect(() => plan.previousOriginal(start)).toThrow("Unneeded year 2024");
+	});
+
+	it("stops before an earlier weekly position needs the previous year's holidays", () => {
+		const plan = only2026().compile({
+			start: "2025-08-01",
+			rule: { freq: "weekly", byDayType: "businessDay", bySetPos: [-1] },
+		});
+		for (let i = 0; i < 2; i++) {
+			expect(plan.previousOriginal("2026-02-11")).toBe("2026-02-06");
+			expect(plan.previous("2026-02-11")?.date).toBe("2026-02-06");
+		}
+		expect(() => plan.previousOriginal("2026-01-03")).toThrow(
+			"Unneeded year 2024",
+		);
 	});
 
 	it.each([true, false])(

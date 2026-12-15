@@ -13,6 +13,7 @@ import {
 	nearestWeekday,
 	ruleHolidays,
 } from "./holidays";
+import { NEEDS_YEAR } from "./search";
 
 /** Weekend days and holidays of one place. */
 export interface CalendarSpec<D> {
@@ -66,6 +67,8 @@ export interface ReminderOptions {
 }
 
 export interface BusinessCalendar {
+	/** Probe an internal range without calling a provider for another year. */
+	withCachedYears<T>(read: () => T): T;
 	/** Explicit dates captured from the input, apart from rules and substitutes. */
 	readonly listedHolidays: () => IterableIterator<EpochDay>;
 	isWeekend(day: EpochDay): boolean;
@@ -139,7 +142,9 @@ export function createBusinessCalendar(
 	const isWeekend = (day: EpochDay) => weekend[dayOfWeek(day)] === true;
 	const { rules, byYear } = yearly;
 	const hasNext = rules.some((r) => r.observed === "next");
+	let cachedOnly = false;
 	const own = byYearCache((year) => {
+		if (cachedOnly) throw NEEDS_YEAR;
 		const fixed = byYear ? [...byYear(year)] : [];
 		const next: EpochDay[] = [];
 		for (const { day, observed } of ruleHolidays(rules, year)) {
@@ -230,6 +235,15 @@ export function createBusinessCalendar(
 	};
 
 	return {
+		withCachedYears(read) {
+			const previous = cachedOnly;
+			cachedOnly = true;
+			try {
+				return read();
+			} finally {
+				cachedOnly = previous;
+			}
+		},
 		listedHolidays: () => holidaySet.values(),
 		isWeekend,
 		isHoliday,

@@ -7,12 +7,8 @@ import {
 import type { Engine, KeyedReminderSeries, KeyedSeries } from "./api";
 import { checkReminderOptions, type ReminderOptions } from "./business";
 import type { EpochDay } from "./calendar";
-import type { Series } from "./records";
-import {
-	checkCount,
-	MAX_SEARCH_DAYS,
-	upcoming as upcomingRows,
-} from "./search";
+import { copyFields, type Series } from "./records";
+import { checkCount, MAX_SEARCH_DAYS, probing, searchRows } from "./search";
 import {
 	DAYS,
 	type CompiledSeries,
@@ -94,12 +90,13 @@ export function queries<D>(
 			let end = -Infinity;
 			for (const { days } of list)
 				end = Math.max(end, days?.searchTo ?? Infinity);
-			return upcomingRows(
+			return searchRows(
 				first,
 				count,
 				Math.min(end, first + MAX_SEARCH_DAYS),
 				// A caller-supplied between can hide a year-limited calendar.
 				list.some(({ days }) => days?.searchByYear ?? true),
+				"forward",
 				(lo, hi, remaining) => gather(list, lo, hi, options, remaining),
 			);
 		},
@@ -129,7 +126,8 @@ export function queries<D>(
 		const byDue = options?.by === "dueDate";
 		for (const { key, series, days } of list) {
 			if (days) {
-				for (const hit of days.collect(
+				const collect = limit === Infinity ? days.collect : days.navigate;
+				for (const hit of collect(
 					lo,
 					hi,
 					byDue,
@@ -146,7 +144,20 @@ export function queries<D>(
 				// still checked. Discard any overlap with the adjacent window.
 				const first = skippedLocalDay(adapter, lo) ? lo - 1 : lo;
 				const last = skippedLocalDay(adapter, hi) ? hi + 1 : Math.min(hi, max);
-				for (const o of series.between(dateOf(first), dateOf(last), options)) {
+				const from = dateOf(first);
+				const to = dateOf(last);
+				const read = () => {
+					if (limit === Infinity || lo === hi)
+						return series.between(from, to, options);
+					const range = copyFields(options ?? {}, ["by", "includeCancelled"]);
+					probing.add(range);
+					try {
+						return series.between(from, to, range);
+					} finally {
+						probing.delete(range);
+					}
+				};
+				for (const o of read()) {
 					const day = byDue
 						? toDay(o.dueDate, "dueDate")
 						: toDay(o.date, "date");

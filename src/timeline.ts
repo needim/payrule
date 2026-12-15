@@ -24,7 +24,7 @@ import {
 	type Rule,
 	validateRule,
 } from "./rule";
-import { boundary, MAX_SEARCH_DAYS, searchWindows } from "./search";
+import { boundary, MAX_SEARCH_DAYS, searchRows } from "./search";
 
 export interface Segment<P> {
 	readonly from: EpochDay;
@@ -375,18 +375,26 @@ export function compileTimeline<D, P>(
 	/** Searched backwards in spans that double, down to the start. */
 	const previousOriginalDay = (upTo: EpochDay): EpochDay | null => {
 		let i = segmentIndex(upTo);
-		for (let segment = segments[i]; segment; segment = segments[--i]) {
-			for (const [lo, hi] of searchWindows(
+		for (let current = segments[i]; current; current = segments[--i]) {
+			const segment = current;
+			const byYear = segment.businessDays && calendar.irregular;
+			const [last] = searchRows(
 				segment.from,
+				1,
 				Math.min(upTo, segment.to),
+				byYear,
 				"backward",
-				segment.businessDays && calendar.irregular,
-			)) {
-				let last: EpochDay | null = null;
-				for (const original of segmentOriginals(segment, lo, hi))
-					last = original;
-				if (last !== null) return last;
-			}
+				(lo, hi) => {
+					const read = () => {
+						const result: EpochDay[] = [];
+						for (const original of segmentOriginals(segment, lo, hi))
+							result[0] = original;
+						return result;
+					};
+					return byYear && lo < hi ? calendar.withCachedYears(read) : read();
+				},
+			);
+			if (last !== undefined) return last;
 		}
 		return null;
 	};
