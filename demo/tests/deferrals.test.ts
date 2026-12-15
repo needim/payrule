@@ -2434,6 +2434,65 @@ describe("a schedule change preserves a loan with or without deferrals", () => {
 			expect(engine.compile(saved.series).orphans()).toEqual([]);
 		},
 	);
+	it("moves an unedited deferral target before an open phase with the holiday calendar", () => {
+		const plain = makeEngine(false);
+		const first = "2026-01-01";
+		const march = "2026-03-02";
+		const april = "2026-04-01";
+		const oldTarget = "2026-05-01";
+		const target = "2026-05-04";
+		const june = "2026-06-01";
+		const base = loan("firstBusinessDay", first);
+		const once = deferPayment(plain, base, first);
+		const twice = deferPayment(plain, once, april);
+		const discounted = changeAmount(plain, twice, march, 700, "one");
+		const paid = moveOccurrence(
+			plain,
+			markPaid(plain, discounted, march, true),
+			march,
+			target,
+		);
+		// The imported plan continues after May. The replacement itself has no
+		// exception because it costs the same as a regular installment.
+		const entry = {
+			...paid,
+			plan: { ...paid.plan, count: null },
+			series: {
+				...paid.series,
+				changes: [{ from: june, rule: { freq: "monthly" as const } }],
+			},
+		};
+		const state = initialState(
+			JSON.stringify({ entries: [entry], holidays: false }),
+			today,
+			"en",
+		);
+		expect(deferredTo(plain, only(state), first)).toBe(oldTarget);
+		const switched = reduce(state, { type: "holidays", on: true });
+		expect(switched.holidays).toBe(true);
+		const saved = only(load(only(switched)));
+		for (const source of ["2026-01-02", april]) {
+			expect(deferredTo(engine, saved, source)).toBe(target);
+			expect(restoreOccurrence(engine, saved, source)).toBe(saved);
+		}
+		const rows = monthRows(engine, [saved], "2026-05", today);
+		expect(
+			rows.map((row) => [
+				row.occurrence.originalDate,
+				row.occurrence.dueDate,
+				row.amount,
+				row.status,
+			]),
+		).toEqual([
+			[march, target, 700, "paid"],
+			[target, target, 1000, "upcoming"],
+		]);
+		expect(totals(rows)).toMatchObject({ expense: 1700, spent: 700 });
+		const ended = cancelOccurrence(engine, saved, june, "following");
+		const back = changeCalendar(engine, plain, ended);
+		expect(deferredTo(plain, back, first)).toBe(oldTarget);
+		expect(deferredTo(plain, back, april)).toBe(oldTarget);
+	});
 	it.each([true, false])(
 		"checks the paid bill's new original before switching holidays from %s",
 		(holidays) => {

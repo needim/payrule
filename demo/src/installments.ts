@@ -100,6 +100,10 @@ function pairInstallments(
 		(entry.plan.count !== null && entry.plan.count === size);
 	// Open-ended entries can change calendars too. Only walk through the last edit.
 	let lastEdit: string | undefined;
+	// A replacement at the regular price can have no exception of its own.
+	// Pair its original too, or the cancelled source can be restored a second time.
+	for (const target of replacements)
+		if (!lastEdit || compareDates(target, lastEdit) > 0) lastEdit = target;
 	for (const e of exceptions) {
 		if (!lastEdit || compareDates(e.date, lastEdit) > 0) lastEdit = e.date;
 		if (!before.isOriginal(e.date) && after.isOriginal(e.date))
