@@ -24,7 +24,7 @@ import {
 	type Rule,
 	validateRule,
 } from "./rule";
-import { boundary, MAX_SEARCH_DAYS, searchRows } from "./search";
+import { boundary, MAX_SEARCH_DAYS, NARROW_WINDOW, searchRows } from "./search";
 
 export interface Segment<P> {
 	readonly from: EpochDay;
@@ -534,7 +534,16 @@ export function compileTimeline<D, P>(
 					state.through + 1,
 					end,
 				)) {
-					if (--left === 0) return countThrough(state, end);
+					if (--left !== 0) continue;
+					try {
+						countThrough(state, end);
+					} catch (error) {
+						if (error === NARROW_WINDOW) throw error;
+						// A roll or reminder may exclude all candidates without
+						// this history. A real count resumes at the last confirmed
+						// original and rethrows any required provider failure.
+					}
+					return;
 				}
 			}
 		},

@@ -55,7 +55,7 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 			}
 		: undefined;
 
-	const { calendars, calendar } = bindCalendars(
+	const { calendars, calendar, runQuery } = bindCalendars(
 		options.calendars,
 		toDay,
 		writeDate ?? dateOf,
@@ -77,13 +77,17 @@ export function createEngine<D>(options: EngineOptions<D> = {}): Engine<D> {
 		);
 	const inspect = <P>(series: Series<D, P>) =>
 		inspectSeries(series, adapter, calendars, () => compile(series));
+	const keyed = queries(select, toDay, dateOf, adapter);
 	return {
 		adapter,
 		calendar,
 		compile,
 		issues: (series) => inspect(series).issues,
 		validate: (series) => inspect(series).messages,
-		...queries(select, toDay, dateOf, adapter),
+		between: (...args) => runQuery(() => keyed.between(...args)),
+		upcoming: (...args) => runQuery(() => keyed.upcoming(...args)),
+		remindersBetween: (...args) =>
+			runQuery(() => keyed.remindersBetween(...args)),
 		diff: compareSeries(select, toDay),
 		...planEdits({
 			compile,

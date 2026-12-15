@@ -20,8 +20,12 @@ export function bindCalendars<D>(
 ): {
 	calendars: ReadonlyMap<string, BusinessCalendar>;
 	calendar: (name?: string) => Calendar<D>;
+	runQuery: <T>(read: () => T) => T;
 } {
 	const calendars = new Map<string, BusinessCalendar>();
+	// A count and a roll can independently need the same source year.
+	// Share a failed read only for this query. A later query can retry it.
+	let failures: Map<string, unknown> | undefined;
 	// Named calendars may share a single iterator but have different
 	// weekends or observance rules. Only the source dates are shared.
 	const lists = new Map<Iterable<D>, EpochDay[]>();
@@ -45,7 +49,16 @@ export function bindCalendars<D>(
 		const given = spec.holidays ?? [];
 		const byYear =
 			typeof given === "function"
-				? (year: number) => dates(given.call(spec, year))
+				? (year: number) => {
+						const key = year + ":" + name;
+						if (failures?.has(key)) throw failures.get(key);
+						try {
+							return dates(given.call(spec, year));
+						} catch (error) {
+							failures?.set(key, error);
+							throw error;
+						}
+					}
 				: null;
 		let holidays: EpochDay[] = [];
 		if (typeof given !== "function") {
@@ -77,6 +90,15 @@ export function bindCalendars<D>(
 
 	return {
 		calendars,
+		runQuery(read) {
+			const previous = failures;
+			failures = new Map();
+			try {
+				return read();
+			} finally {
+				failures = previous;
+			}
+		},
 		calendar(name = "default") {
 			const calendar = calendars.get(name);
 			if (!calendar)

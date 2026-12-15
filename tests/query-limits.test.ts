@@ -777,12 +777,12 @@ describe("materializing only the payments selected", () => {
 			};
 			const due = { by: "dueDate" } as const;
 			for (const day of ["2031-01-06", "2027-02-08"]) {
-				const e = only2026();
 				for (const raw of [true, false]) {
+					const e = only2026();
 					const items = [{ key: 1, series: raw ? series : e.compile(series) }];
+					expect(e.upcoming(items, day, 1, due)).toEqual([]);
 					expect(e.between(items, day, day, due)).toEqual([]);
 					expect(e.remindersBetween(items, day, day)).toEqual([]);
-					expect(e.upcoming(items, day, 1, due)).toEqual([]);
 					expect(
 						e
 							.between(items, series.start, "2026-11-10", due)
@@ -825,24 +825,116 @@ describe("materializing only the payments selected", () => {
 		},
 	);
 
-	it("rules out a roll before counting installments from a closed calendar year", () => {
-		const series: Series = {
-			start: "2025-12-01",
-			rule: {
-				freq: "monthly",
-				byDayType: "businessDay",
-				byMonthDay: [1],
-				count: 12,
+	it.each([1, 2, 12])(
+		"rules out a roll before requiring unavailable history for %i installments",
+		(count) => {
+			const series: Series = {
+				start: "2025-12-01",
+				rule: {
+					freq: "monthly",
+					byDayType: "businessDay",
+					byMonthDay: [1],
+					count,
+				},
+			};
+			const due = { by: "dueDate" } as const;
+			for (const payment of [
+				{ roll: "following", grace: 1 },
+				{ roll: "preceding", grace: 1 },
+				{ graceUnit: "businessDays", grace: 1 },
+			] as const) {
+				const items = [{ key: 1, series: { ...series, payment } }];
+				const e = only2026();
+				expect(e.between(items, "2026-01-20", "2026-01-20", due)).toEqual([]);
+				expect(e.remindersBetween(items, "2026-01-20", "2026-01-20")).toEqual(
+					[],
+				);
+				expect(() => e.between(items, "2026-01-02", "2026-01-02", due)).toThrow(
+					"Unneeded year 2024",
+				);
+			}
+			const reminders = { before: [1], unit: "businessDays" } as const;
+			expect(
+				only2026().remindersBetween(
+					[{ key: 1, series }],
+					"2026-01-20",
+					"2026-01-20",
+					reminders,
+				),
+			).toEqual([]);
+		},
+	);
+
+	it("reports a required count failure once and allows the next query to retry", () => {
+		const start = "2025-12-01";
+		const items = [
+			{
+				key: 1,
+				series: {
+					start,
+					rule: {
+						freq: "monthly",
+						byDayType: "businessDay",
+						byMonthDay: [1],
+						count: 2,
+					},
+					payment: { grace: 1, roll: "following" },
+				},
 			},
-			payment: { roll: "following", grace: 1 },
-		};
-		const items = [{ key: 1, series }];
-		const e = only2026();
-		const due = { by: "dueDate" } as const;
-		expect(e.between(items, "2026-01-20", "2026-01-20", due)).toEqual([]);
-		expect(() => e.between(items, "2026-01-02", "2026-01-02", due)).toThrow(
-			"Unneeded year 2024",
+		] as const;
+		let requests = 0;
+		const e = createEngine({
+			calendars: {
+				default: {
+					holidays(year) {
+						if (year === 2024 && ++requests === 1)
+							throw new Error("missing history");
+						return [];
+					},
+				},
+			},
+		});
+		const read = () =>
+			e.between(items, "2026-01-02", "2026-01-02", { by: "dueDate" });
+		expect(read).toThrow("missing history");
+		expect(requests).toBe(1);
+		expect(read().map((o) => o.originalDate)).toEqual(["2026-01-01"]);
+		expect(requests).toBe(2);
+	});
+
+	it("does not retry the same unavailable year for both a count and a roll", () => {
+		const start = "2026-01-01";
+		const items = [
+			{
+				key: 1,
+				series: {
+					start,
+					rule: { freq: "monthly", byDayType: "businessDay", count: 1 },
+					payment: { grace: 1, roll: "preceding" },
+				},
+			},
+		] as const;
+		let calls = 0;
+		const e = createEngine({
+			calendars: {
+				default: {
+					holidays() {
+						throw new Error("unavailable " + ++calls);
+					},
+				},
+			},
+		});
+		const day = "2026-01-02";
+		expect(() => e.between(items, day, day, { by: "dueDate" })).toThrow(
+			"unavailable 1",
 		);
+		expect(calls).toBe(1);
+		expect(() => e.remindersBetween(items, day, day)).toThrow("unavailable 2");
+		expect(calls).toBe(2);
+		expect(() => e.upcoming(items, day, 1, { by: "dueDate" })).toThrow(
+			"unavailable 3",
+		);
+		expect(calls).toBe(3);
 	});
 
 	it("counts a cancelled first business day when selecting the second one", () => {
