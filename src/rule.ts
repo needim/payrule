@@ -223,8 +223,8 @@ export interface CompiledRule {
 	 * Days outside the requested window may be omitted if positions allow.
 	 */
 	days(i: number, out: EpochDay[], lo: EpochDay, hi: EpochDay): number;
-	/** Test a calendar-free weekday candidate before advancing to the next one. */
-	weeklyPosition?: (day: EpochDay) => boolean;
+	/** Test a weekday candidate without having to finish a week across New Year. */
+	weeklyMatch?: (day: EpochDay) => boolean;
 	/** Periods advance by this many steps between occurrences. */
 	readonly step: number;
 }
@@ -452,8 +452,9 @@ export function compileRule(
 			};
 			return {
 				step,
-				...(dayType === "businessDay" &&
-					setPos && { weeklyPosition: positioned(setPos) }),
+				...(dayType === "businessDay" && {
+					weeklyMatch: setPos ? positioned(setPos) : keepDayType,
+				}),
 				periodOf: (day) =>
 					Math.floor((startOfWeek(day, weekStart) - anchorWeek) / 7),
 				periodStart: (i) => anchorWeek + i * 7,

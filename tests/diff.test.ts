@@ -62,6 +62,61 @@ describe("diff", () => {
 		);
 	});
 
+	it.each([null, [1], [1, -1]].map((bySetPos) => ({ bySetPos })))(
+		"stops counting a split week once the orphan has a neighbour ($bySetPos)",
+		({ bySetPos }) => {
+			const local = createEngine({
+				calendars: {
+					default: {
+						holidays(year) {
+							if (year > 2027) throw new Error("Unavailable year " + year);
+							return year === 2026 ? ["2026-12-28"] : [];
+						},
+					},
+				},
+			});
+			const date = "2026-12-27";
+			const first = "2026-12-29";
+			const rule: Rule = { freq: "weekly", byDayType: "businessDay", bySetPos };
+			const previous: Series = {
+				start: date,
+				exceptions: [{ date, patch: { paid: true } }],
+			};
+			const next = { ...previous, rule: { ...rule, count: 12 } };
+			const preview = local.diff(previous, next, date, date);
+			expect(preview.orphans).toEqual([{ date, before: null, after: first }]);
+			expect(local.compile({ start: date, rule }).nextOriginal(date)).toBe(
+				first,
+			);
+			expect(() => local.diff(previous, next, date, "2027-01-04")).toThrow(
+				"Unavailable year 2028",
+			);
+		},
+	);
+
+	it("counts a cancelled payment before a later receipt in a split week", () => {
+		const local = createEngine({
+			calendars: { default: { holidays: () => [] } },
+		});
+		const start = "2026-12-28";
+		const receipt = "2026-12-29";
+		const plan = (count: number): Series => ({
+			start,
+			rule: { freq: "weekly", byDayType: "businessDay", count },
+			exceptions: [
+				{ date: start, cancelled: true },
+				{ date: receipt, patch: { paid: true } },
+			],
+		});
+		const result = local.diff(plan(2), plan(1), receipt, receipt);
+		expect(result.removed).toMatchObject([
+			{ originalDate: receipt, patch: { paid: true } },
+		]);
+		expect(result.orphans).toEqual([
+			{ date: receipt, before: start, after: null },
+		]);
+	});
+
 	it("keeps new orphans outside the window when a rule is shortened", () => {
 		const before: Series = {
 			...rent,

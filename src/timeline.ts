@@ -305,7 +305,7 @@ export function compileTimeline<D, P>(
 		// A partial period or an exception may exclude every possible weekday.
 		// Only then can we skip selecting positions over the full calendar.
 		const candidates = calendar.hasHolidayProvider && segment.weekdayCandidates;
-		const positioned = candidates && compiled.weeklyPosition;
+		const weekly = candidates && compiled.weeklyMatch;
 		const state = !counting && pending?.get(segment);
 		const finalPeriod =
 			candidates && Number.isFinite(end) && compiled.periodOf(end);
@@ -325,18 +325,17 @@ export function compileTimeline<D, P>(
 					return;
 				}
 			}
-			const weeklyPosition =
-				positioned &&
-				fromEpochDay(periodStart).year !== fromEpochDay(periodStart + 6).year &&
-				positioned;
+			const splitWeek =
+				weekly &&
+				fromEpochDay(periodStart).year !== fromEpochDay(periodStart + 6).year;
 			if (
 				candidates &&
-				(weeklyPosition || include || periodStart < first || i === finalPeriod)
+				(splitWeek || include || periodStart < first || i === finalPeriod)
 			) {
 				days.length = candidates.days(i, days, first, end);
 				if (!days.some(eligible)) continue;
 			}
-			if (state && end > state.through) {
+			if (state && !splitWeek && end > state.through) {
 				// A search for an orphan's next neighbour may have no upper
 				// limit. Count no further than the period about to be read.
 				const periodEnd =
@@ -345,14 +344,22 @@ export function compileTimeline<D, P>(
 				end = Math.min(end, segment.to);
 				if (periodStart > end || first > end) return;
 			}
-			// A split week's positions can be decided one candidate at a time.
-			// A search that stops at the first hit need not finish that week.
-			if (!weeklyPosition) days.length = compiled.days(i, days, first, end);
+			if (!splitWeek) days.length = compiled.days(i, days, first, end);
 			for (const day of days) {
 				if (day < first || day <= last) continue;
 				if (day > end) return;
 				const selected = !include || include(day);
-				if (weeklyPosition && (!selected || !weeklyPosition(day))) continue;
+				if (splitWeek) {
+					if (!selected) continue;
+					// The first hit can settle a neighbour lookup. Advancing the
+					// count to the end of this week could require another year.
+					if (state) {
+						countThrough(state, day);
+						end = Math.min(end, segment.to);
+						if (day > end) return;
+					}
+					if (!weekly(day)) continue;
+				}
 				last = day;
 				quietSince = Math.max(quietSince, day);
 				if (selected) yield day;
