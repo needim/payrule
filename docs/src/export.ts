@@ -11,6 +11,7 @@ import {
 import { adapterRange } from "../../src/adapters";
 import { fromEpochDay, toEpochDay } from "../../src/calendar";
 import { readHolidayRule } from "../../src/holidays";
+import { compiledPatch } from "../../src/patch";
 import { DAYS, type InternalSeries } from "../../src/series";
 import {
 	copyChange,
@@ -37,7 +38,7 @@ export interface ExportInput {
 	title: string;
 	series: PlaygroundSeries;
 	/** The calendar the dates came from: weekend days, holiday rules and dates, coverage. */
-	calendar: CalendarSpec<string>;
+	calendar: Omit<CalendarSpec<string>, "holidays"> & { holidays?: string[] };
 	from: string;
 	to: string;
 	occurrences: { originalDate: string; date: string; dueDate: string }[];
@@ -75,11 +76,15 @@ function literal(value: unknown, indent: string): string {
  * holiday far from it (the 245th business day counted from the end of the year depends on all
  * of it), with the rules and coverage as they are.
  */
-const calendarLiteral = (input: ExportInput, indent: string) => {
-	const { calendar, series, from, to } = input;
+function exportCalendar(
+	calendar: CalendarSpec<string>,
+	series: PlaygroundSeries,
+	from: string,
+	to: string,
+): ExportInput["calendar"] {
 	const { holidays, weekendDays, holidayRules, covers } = calendar;
 	const rest = {
-		...(weekendDays && { weekendDays }),
+		...(weekendDays && { weekendDays: [...weekendDays] }),
 		...(holidayRules?.length && {
 			holidayRules: holidayRules.map((rule, k) =>
 				readHolidayRule(rule, `holidayRules[${k}]`),
@@ -107,21 +112,18 @@ const calendarLiteral = (input: ExportInput, indent: string) => {
 	} else {
 		for (const day of holidays ?? []) dates.add(day);
 	}
-	return literal(
-		{
-			...rest,
-			...(dates.size > 0 && { holidays: [...dates].sort() }),
-		},
-		indent,
-	);
-};
+	return {
+		...rest,
+		...(dates.size > 0 && { holidays: [...dates].sort() }),
+	};
+}
 
 const engineCode = (input: ExportInput, indent: string) => {
 	const name = input.series.calendar ?? "default";
 	const key = name === "default" ? name : `[${JSON.stringify(name)}]`;
 	return `createEngine({
 ${indent}	calendars: {
-${indent}		${key}: ${calendarLiteral(input, `${indent}\t\t`)},
+${indent}		${key}: ${literal(input.calendar, `${indent}\t\t`)},
 ${indent}	},
 ${indent}})`;
 };
@@ -175,7 +177,14 @@ function exportSeries(source: PlaygroundSeries) {
 		rule?: Rule | null;
 		payment?: PaymentPolicy | null;
 	}) => {
-		if (row.rule) row.rule = copyRule(row.rule);
+		if (row.rule) {
+			const rule = copyRule(row.rule);
+			if (rule.byMonth) rule.byMonth = [...rule.byMonth];
+			if (rule.byMonthDay) rule.byMonthDay = [...rule.byMonthDay];
+			if (rule.byWeekday) rule.byWeekday = [...rule.byWeekday];
+			if (rule.bySetPos) rule.bySetPos = [...rule.bySetPos];
+			row.rule = rule;
+		}
 		if (row.payment) row.payment = copyFields(row.payment, POLICY_FIELDS);
 	};
 	const series = copySeries(source);
@@ -184,12 +193,15 @@ function exportSeries(source: PlaygroundSeries) {
 		series.changes = series.changes.map((change) => {
 			const row = copyChange(change);
 			terms(row);
+			if (row.patch) row.patch = compiledPatch(undefined, row.patch) ?? {};
 			return row;
 		});
 	if (series.exceptions)
-		series.exceptions = series.exceptions.map((e) =>
-			copyFields(e, EXCEPTION_KEYS),
-		);
+		series.exceptions = series.exceptions.map((e) => {
+			const row = copyFields(e, EXCEPTION_KEYS);
+			if (row.patch) row.patch = compiledPatch(undefined, row.patch) ?? {};
+			return row;
+		});
 	return series;
 }
 
@@ -251,7 +263,7 @@ export function exportInput(
 		name: state.data.name,
 		title,
 		series,
-		calendar,
+		calendar: exportCalendar(calendar, series, from, last),
 		from,
 		to: last,
 		occurrences: compiled.between(from, last).map((o) => ({

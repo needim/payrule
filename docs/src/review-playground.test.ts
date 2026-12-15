@@ -200,6 +200,40 @@ describe("playground exports", () => {
 		}
 	});
 
+	it("keeps the calendar and rule used to record the expected dates in both snippets", () => {
+		const calendar = {
+			holidays: [start],
+			weekendDays: [6, 7],
+			holidayRules: [{ month: 1, day: 2 }],
+		};
+		const source = createEngine({ calendars: { default: calendar } });
+		const byMonthDay = [1];
+		const change = { amount: 150 };
+		const exception = { note: "Rent" };
+		const state: PlaygroundState = {
+			...entry,
+			series: {
+				start,
+				rule: { freq: "monthly", byMonthDay, count: 1 },
+				payment: { roll: "following" },
+				changes: [{ from: start, patch: change }],
+				exceptions: [{ date: start, patch: exception }],
+			},
+		};
+		const input = exportInput(source, state, "Rent", calendar, 1);
+		calendar.holidays[0] = "2026-01-02";
+		calendar.holidayRules[0].day = 3;
+		calendar.weekendDays.length = 0;
+		byMonthDay[0] = 10;
+		change.amount = 450;
+		exception.note = "Deposit";
+		expect(input.occurrences[0]?.dueDate).toBe("2026-01-05");
+		expect(run(exportCode(input))).toMatchObject([
+			{ dueDate: "2026-01-05", patch: { amount: 150, note: "Rent" } },
+		]);
+		run(exportTest(input));
+	});
+
 	it("includes inherited schedule, policy and exception fields in generated code", () => {
 		const state: PlaygroundState = {
 			...entry,
