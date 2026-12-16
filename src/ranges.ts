@@ -7,7 +7,7 @@ import {
 } from "./business";
 import { type EpochDay, fromEpochDay, toEpochDay } from "./calendar";
 import { uniqueOriginals } from "./invariants";
-import { boundary } from "./search";
+import { boundary, searchWindows } from "./search";
 import { type Timeline, type Segment, withoutHolidays } from "./timeline";
 
 export interface Found<P> {
@@ -382,23 +382,23 @@ export function indexRanges<P>({
 		}
 	}
 
-	// A last installment with its own due date does not use the policy.
-	// Look back to the last ordinary date within the candidate window.
-	function lastOrdinary(
+	// Only ordinary payments use the segment's policy. Stop at the nearest
+	// one so a distant move or override can't demand another holiday year.
+	function ordinaryEdge(
 		segment: Segment<P>,
 		first: EpochDay,
-		end: EpochDay,
+		last: EpochDay,
+		direction: "forward" | "backward",
 		includeCancelled: boolean,
 	) {
-		for (let span = 32; end > first; span *= 2) {
-			const lo = Math.max(first + 1, end - span + 1);
-			let last: EpochDay | undefined;
-			for (const day of ordinary(segment, lo, end, true, includeCancelled))
-				last = day;
-			if (last !== undefined) return last + segment.shift;
-			end = lo - 1;
+		for (const [lo, hi] of searchWindows(first, last, direction, 32)) {
+			let closest: EpochDay | undefined;
+			for (const day of ordinary(segment, lo, hi, true, includeCancelled)) {
+				closest = day + segment.shift;
+				if (direction === "forward") break;
+			}
+			if (closest !== undefined) return closest;
 		}
-		return first;
 	}
 
 	// A business-day grace can make the conservative limit many years too
@@ -607,12 +607,13 @@ export function indexRanges<P>({
 				// Even an open-ended rule has a last candidate in this finite query.
 				const to =
 					business || window.last + grace > hi
-						? lastOrdinary(
+						? (ordinaryEdge(
 								probe,
-								from,
+								from + 1,
 								Math.min(end, window.last),
+								"backward",
 								includeCancelled,
-							)
+							) ?? from)
 						: end;
 				const narrowed = dueWindow(lo, hi, segment.policy, calendar, {
 					from,
@@ -631,22 +632,12 @@ export function indexRanges<P>({
 	// Roll and grace preserve order. The closest such payment bounds every one farther in.
 	const dueBound = (segment: Segment<P>, edge: EpochDay, upper: boolean) => {
 		const offsets = dueOffsets(segment.policy);
-		const reach = upper ? -offsets.first : offsets.last;
-		for (let offset = 0, span = 32; offset < reach; offset += span, span *= 2) {
-			const far = Math.min(offset + span, reach) - 1;
-			const first = upper ? edge - far : edge + offset;
-			const last = upper ? edge - offset : edge + far;
-			let closest: EpochDay | undefined;
-			for (const original of ordinary(segment, first, last, true, true)) {
-				closest = original;
-				if (!upper) break;
-			}
-			if (closest !== undefined) {
-				const due = dueDay(closest + segment.shift, segment.policy, calendar);
-				return upper ? Math.max(edge, due) : Math.min(edge, due);
-			}
-		}
-		return edge;
+		const closest = upper
+			? ordinaryEdge(segment, edge + offsets.first + 1, edge, "backward", true)
+			: ordinaryEdge(segment, edge, edge + offsets.last - 1, "forward", true);
+		if (closest === undefined) return edge;
+		const due = dueDay(closest, segment.policy, calendar);
+		return upper ? Math.max(edge, due) : Math.min(edge, due);
 	};
 	// Only bounds() needs the full calendar at both ends, including
 	// cancellations. A series that ends before it starts still gets a range.

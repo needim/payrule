@@ -474,13 +474,6 @@ export function compileTimeline<D, P>(
 		for (const _ of segmentOriginals(segment, day, day)) return segment;
 		return null;
 	}
-	const nextOriginalDay = (from: EpochDay): EpochDay | null => {
-		for (let i = firstSegment(from); ; i++) {
-			const segment = segments[i];
-			if (!segment) return null;
-			for (const original of segmentOriginals(segment, from)) return original;
-		}
-	};
 
 	/** Searched backwards in spans that double, down to the requested lower bound. */
 	const previousOriginalDay = (
@@ -573,7 +566,7 @@ export function compileTimeline<D, P>(
 		},
 		originalSegment,
 		originalDays,
-		nextOriginalDay,
+		nextOriginalDay: (from) => originalDays(from).next().value ?? null,
 		previousOriginalDay,
 		size,
 		ordinal(day) {

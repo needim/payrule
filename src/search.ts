@@ -12,13 +12,14 @@ export function checkCount(count: number): void {
 
 // Stop at the year's edge before asking a holiday provider for another
 // year. Only continue if the nearer days didn't supply enough payments.
-function* searchWindows(
+export function* searchWindows(
 	lo: EpochDay,
 	hi: EpochDay,
 	direction: "forward" | "backward",
-	byYear: boolean,
+	span: number,
+	byYear = false,
 ): Generator<[EpochDay, EpochDay]> {
-	for (let span = 64; lo <= hi; span *= 2) {
+	for (; lo <= hi; span *= 2) {
 		if (direction === "forward") {
 			let last = Math.min(hi, lo + span - 1);
 			if (byYear)
@@ -154,7 +155,7 @@ export function searchRows<T>(
 		}
 		for (const item of rows) found.push(item);
 	};
-	for (const [lo, hi] of searchWindows(first, end, direction, byYear)) {
+	for (const [lo, hi] of searchWindows(first, end, direction, 64, byYear)) {
 		visit(lo, hi);
 		if (found.length === count) break;
 	}
