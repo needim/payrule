@@ -62,6 +62,7 @@ import {
 	type PlaygroundState,
 	type Patch,
 	deferCheck,
+	orphanRows,
 	partOfPostponement,
 	patchesTouching,
 	scheduleAt,
@@ -346,13 +347,8 @@ function Playground() {
 	);
 
 	const orphans = useMemo(
-		() =>
-			compiled.series
-				? (state.series.exceptions ?? []).filter(
-						(e) => !compiled.series?.isOriginal(e.date),
-					)
-				: [],
-		[compiled, state.series.exceptions],
+		() => (compiled.series ? orphanRows(state, compiled.series) : []),
+		[compiled.series, state],
 	);
 
 	const run = useCallback(

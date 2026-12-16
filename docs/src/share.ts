@@ -1,3 +1,4 @@
+import { isoDay } from "../../shared/series-days";
 import { createEngine, type Engine } from "../../src";
 import { addDays, dayDiff, utc } from "../../shared/dates";
 import type { Patch } from "./model";
@@ -6,7 +7,6 @@ import {
 	opDays,
 	replacementDays,
 	replay,
-	storyDay,
 	storedOp,
 	targetsPayment,
 	type Op,
@@ -87,12 +87,12 @@ export const isSharedLink = (hash: string): boolean =>
 // The editor uses four-digit calendar dates. PayRule accepts several
 // spellings of those days, including a time or a signed six-digit year.
 const isDate = (v: unknown): v is string =>
-	typeof v === "string" && storyDay(v).length === 10;
+	typeof v === "string" && isoDay(v).length === 10;
 // A schedule starting in 9999 can generate later payment keys. The editor's
 // own dates still use four-digit years. Replay checks the key against the plan.
 const isPaymentDate = (v: unknown): v is string => {
 	if (typeof v !== "string") return false;
-	const key = storyDay(v);
+	const key = isoDay(v);
 	return (
 		key.length === 10 ||
 		(key.startsWith("+") && Number.isFinite(utc(key).getTime()))
@@ -105,7 +105,7 @@ const maxShift = dayDiff("0000-01-01", "9999-12-31");
 const validShift = (days: number, target?: string) =>
 	Number.isSafeInteger(days) &&
 	(Math.abs(days) <= maxShift ||
-		(target !== undefined && isPaymentDate(addDays(storyDay(target), -days))));
+		(target !== undefined && isPaymentDate(addDays(isoDay(target), -days))));
 
 const validPatch = (p: Patch) =>
 	p !== null &&
@@ -209,7 +209,7 @@ function validOp(op: Op, engine: Engine<string>): boolean {
 				op.type === "scheduleFrom" &&
 				targetsPayment(op) &&
 				isPaymentDate(op.date) &&
-				storyDay(op.start) === storyDay(op.date);
+				isoDay(op.start) === isoDay(op.date);
 			return (
 				(op.change === undefined ||
 					op.change === "both" ||
@@ -228,7 +228,7 @@ function validOp(op: Op, engine: Engine<string>): boolean {
 				(optionalDate(op.rule?.until) ||
 					(selected &&
 						op.rule?.until != null &&
-						storyDay(op.rule.until) === storyDay(op.start))) &&
+						isoDay(op.rule.until) === isoDay(op.start))) &&
 				engine.issues({ start: op.start, rule: op.rule, payment: op.payment })
 					.length === 0
 			);
@@ -313,7 +313,7 @@ export async function decodeShared(hash: string): Promise<Shared | null> {
 					value.flowKeys.every((key) => typeof key === "string"))) &&
 			(value.today === undefined || isDate(value.today));
 		if (!ok) return null;
-		if (value.today) value.today = storyDay(value.today);
+		if (value.today) value.today = isoDay(value.today);
 		for (const step of value.steps) {
 			const { op } = step;
 			if (op.type === "create" && "id" in op) delete op.id;

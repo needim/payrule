@@ -1160,6 +1160,27 @@ describe("keeping receipts attached to the original debt", () => {
 	const second = step({ type: "defer", date: "2026-01-08" });
 	const replacement = "2026-01-29";
 
+	it("clears selected orphan days in a batch and keeps split receipts in order", () => {
+		const { data, series } = seed();
+		const paid = { date: start, patch: { paid: true } };
+		const note = { date: start, patch: { note: "Invoice" } };
+		const kept = { date: "2026-02-01", dueDate: "2026-02-02" };
+		const exceptions = [
+			kept,
+			{ date: "2026-01-03T11:00Z", patch: { amount: 200 } },
+			paid,
+			{ date: "2026-01-02", cancelled: true },
+			note,
+		];
+		const cleaned = applyOp(
+			{ data, series: { ...series, exceptions } },
+			{ type: "removeOrphans", dates: [start, "+002026-01-02", "2026-01-03"] },
+			engine,
+		);
+		expect(cleaned.series.exceptions).toEqual([paid, note, kept]);
+		expect(exceptions).toHaveLength(5);
+	});
+
 	it("only clears the listed orphan when removing a resume step hides more receipts", async () => {
 		const feb = "2026-02-01";
 		const mar = "2026-03-01";

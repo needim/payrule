@@ -33,34 +33,34 @@ export function compareDates(a: string, b: string): number {
 
 // PayRule accepts multiple ISO spellings of a day. Both apps compare and
 // index the dates they load against the calendar days returned by the engine.
-const day = (raw: string) =>
+export const isoDay = (raw: string) =>
 	isoDateAdapter.fromParts(isoDateAdapter.toParts(raw));
 
 export function ruleDays(rule: Rule): Rule {
-	return rule.until ? { ...rule, until: day(rule.until) } : rule;
+	return rule.until ? { ...rule, until: isoDay(rule.until) } : rule;
 }
 
 /** Normalize dates without merging edits, reordering records or touching patch data. */
 export function seriesDays<P>(series: Series<string, P>): Series<string, P> {
 	return {
 		...series,
-		start: day(series.start),
-		...(series.until && { until: day(series.until) }),
+		start: isoDay(series.start),
+		...(series.until && { until: isoDay(series.until) }),
 		...(series.rule && { rule: ruleDays(series.rule) }),
 		...(series.changes && {
 			changes: series.changes.map((c) => ({
 				...c,
-				from: day(c.from),
-				...(c.start && { start: day(c.start) }),
+				from: isoDay(c.from),
+				...(c.start && { start: isoDay(c.start) }),
 				...(c.rule && { rule: ruleDays(c.rule) }),
 			})),
 		}),
 		...(series.exceptions && {
 			exceptions: series.exceptions.map((e) => ({
 				...e,
-				date: day(e.date),
-				...(e.moveTo && { moveTo: day(e.moveTo) }),
-				...(e.dueDate && { dueDate: day(e.dueDate) }),
+				date: isoDay(e.date),
+				...(e.moveTo && { moveTo: isoDay(e.moveTo) }),
+				...(e.dueDate && { dueDate: isoDay(e.dueDate) }),
 			})),
 		}),
 	};
@@ -70,7 +70,7 @@ export function seriesDays<P>(series: Series<string, P>): Series<string, P> {
 export function indexExceptions<P>(series: Series<string, P>) {
 	const groups = new Map<string, Exception<string, P>[]>();
 	for (const row of series.exceptions ?? []) {
-		const date = day(row.date);
+		const date = isoDay(row.date);
 		const group = groups.get(date);
 		if (group) group.push(row);
 		else groups.set(date, [row]);

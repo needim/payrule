@@ -11,10 +11,9 @@ import {
 	type Rule,
 	type Series,
 	SERIES_VERSION,
-	isoDateAdapter,
 } from "payrule";
 import { addDays, compareDates } from "./dates.ts";
-import { indexExceptions } from "../../shared/series-days.ts";
+import { indexExceptions, isoDay } from "../../shared/series-days.ts";
 import { termsAt } from "../../shared/timeline.ts";
 import { turkishCalendar } from "../../shared/turkish-holidays.ts";
 
@@ -58,8 +57,7 @@ export const validPatch = ({ patch }: { patch?: Patch | null }) =>
 	(patch?.deferredAmount == null || validAmount(patch.deferredAmount)) &&
 	(patch?.paid === undefined || typeof patch.paid === "boolean") &&
 	(patch?.deferredTo === undefined ||
-		isoDateAdapter.fromParts(isoDateAdapter.toParts(patch.deferredTo)) ===
-			patch.deferredTo);
+		isoDay(patch.deferredTo) === patch.deferredTo);
 
 export function hasPersonalAmount(patch: Patch | null | undefined): boolean {
 	return (

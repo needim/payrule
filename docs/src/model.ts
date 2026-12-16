@@ -1,7 +1,11 @@
 import { termsAt } from "../../shared/timeline";
 import { epochDay } from "./date-labels";
 import { addDays } from "../../shared/dates";
-import { compareDates, hasDueOnOrAfter } from "../../shared/series-days";
+import {
+	compareDates,
+	hasDueOnOrAfter,
+	isoDay,
+} from "../../shared/series-days";
 import { mergePatch, patchKeys, sameValue } from "../../src/patch";
 import {
 	copyChange,
@@ -17,6 +21,7 @@ import {
 } from "../../src/calendar";
 import {
 	type Change,
+	type CompiledSeries,
 	type Engine,
 	type OccurrenceEdit,
 	type PaymentPolicy,
@@ -82,11 +87,8 @@ export const isPostponed = (
 	state: PlaygroundState,
 	original: string,
 ): boolean =>
-	state[postponed]?.has(
-		original.length === 10
-			? original
-			: isoDateAdapter.fromParts(isoDateAdapter.toParts(original)),
-	) ?? false;
+	state[postponed]?.has(original.length === 10 ? original : isoDay(original)) ??
+	false;
 
 export const POSTPONED_HINT =
 	"Remove the postponement step from the story to restore this payment.";
@@ -201,18 +203,10 @@ const editException = (
 	state: PlaygroundState,
 	original: string,
 	edit: OccurrenceEdit<string, Patch>,
-	allowOrphan = false,
 ) => {
-	if (allowOrphan && partOfPostponement(state, original))
-		throw new Error(
-			"Remove the postponement step before clearing these edits.",
-		);
 	if (edit.cancelled === null && isPostponed(state, original))
 		throw new Error(POSTPONED_HINT);
-	return withSeries(
-		state,
-		engine.editOccurrence(state.series, original, edit, { allowOrphan }),
-	);
+	return withSeries(state, engine.editOccurrence(state.series, original, edit));
 };
 
 function addChange(
@@ -505,22 +499,46 @@ export function undoOccurrence(
 	engine: Engine<string>,
 	state: PlaygroundState,
 	original: string,
-	allowOrphan = false,
 ) {
-	const reset = editException(
-		engine,
-		state,
-		original,
-		{
-			cancelled: null,
-			moveTo: null,
-			dueDate: null,
-			patch: null,
-		},
-		allowOrphan,
-	);
+	const reset = editException(engine, state, original, {
+		cancelled: null,
+		moveTo: null,
+		dueDate: null,
+		patch: null,
+	});
 	const carried = replacementAt(state, original)?.carried;
 	return carried ? editOnly(engine, reset, original, carried) : reset;
+}
+
+export function orphanRows(
+	state: PlaygroundState,
+	plan: CompiledSeries<string, Patch>,
+) {
+	return (state.series.exceptions ?? []).filter(
+		(e) => !plan.isOriginal(e.date),
+	);
+}
+
+export function removeOrphans(
+	engine: Engine<string>,
+	state: PlaygroundState,
+	dates?: readonly string[],
+) {
+	const selected = dates && new Set(dates);
+	const remove = new Set<string>();
+	for (const { date } of orphanRows(state, engine.compile(state.series))) {
+		if (selected && !selected.has(isoDay(date))) continue;
+		if (partOfPostponement(state, date))
+			throw new Error(
+				"Remove the postponement step before clearing these edits.",
+			);
+		remove.add(date);
+	}
+	if (!remove.size) return state;
+	const exceptions = state.series.exceptions
+		?.filter((e) => !remove.has(e.date))
+		.sort((a, b) => compareDates(a.date, b.date));
+	return withSeries(state, { ...state.series, exceptions });
 }
 
 // Older stories and authored changes describe a full schedule. Edits made

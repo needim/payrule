@@ -1,13 +1,13 @@
 import { dayDiff, utc } from "../../shared/dates";
-import { compareDates, ruleDays, seriesDays } from "../../shared/series-days";
+import {
+	compareDates,
+	isoDay,
+	ruleDays,
+	seriesDays,
+} from "../../shared/series-days";
 import { copyFields, copyTerms } from "../../src/records";
 import { termsAt } from "../../shared/timeline";
-import {
-	isoDateAdapter,
-	type Engine,
-	type PaymentPolicy,
-	type Rule,
-} from "../../src";
+import { type Engine, type PaymentPolicy, type Rule } from "../../src";
 import {
 	deferOccurrence,
 	editFollowing,
@@ -19,6 +19,8 @@ import {
 	initialState,
 	isPostponed,
 	keepPostponements,
+	orphanRows,
+	removeOrphans,
 	type Patch,
 	POSTPONED_HINT,
 	removeEntry,
@@ -127,10 +129,6 @@ export interface Step {
 	replacements?: Record<string, string>;
 }
 
-// Use the engine's calendar days both before and after sharing a story.
-export const storyDay = (raw: string) =>
-	isoDateAdapter.fromParts(isoDateAdapter.toParts(raw));
-
 const storedEntry = (entry: PlaygroundState): PlaygroundState => ({
 	...entry,
 	series: storedSeries(entry.series),
@@ -171,11 +169,10 @@ export function storedOp(source: Op): Op {
 
 export function opDays(source: Op): Op {
 	const op = storedOp(source);
-	if ("date" in op && op.date) op.date = storyDay(op.date);
-	if ("start" in op) op.start = storyDay(op.start);
-	if ("moveTo" in op && op.moveTo) op.moveTo = storyDay(op.moveTo);
-	if (op.type === "removeOrphans" && op.dates)
-		op.dates = op.dates.map(storyDay);
+	if ("date" in op && op.date) op.date = isoDay(op.date);
+	if ("start" in op) op.start = isoDay(op.start);
+	if ("moveTo" in op && op.moveTo) op.moveTo = isoDay(op.moveTo);
+	if (op.type === "removeOrphans" && op.dates) op.dates = op.dates.map(isoDay);
 	if (op.type === "create" && op.entry)
 		op.entry = { ...op.entry, series: seriesDays(op.entry.series) };
 	if ((op.type === "setSchedule" || op.type === "scheduleFrom") && op.rule)
@@ -186,19 +183,12 @@ export function opDays(source: Op): Op {
 export function replacementDays(sources: Record<string, string>) {
 	const replacements: Record<string, string> = {};
 	for (const [date, source] of Object.entries(sources)) {
-		const key = storyDay(date);
+		const key = isoDay(date);
 		if (Object.hasOwn(replacements, key))
 			throw new Error(`More than one replacement was recorded on ${key}.`);
-		replacements[key] = storyDay(source);
+		replacements[key] = isoDay(source);
 	}
 	return replacements;
-}
-
-function orphanDates(state: PlaygroundState, engine: Engine<string>) {
-	const plan = engine.compile(state.series);
-	return (state.series.exceptions ?? [])
-		.filter((e) => !plan.isOriginal(e.date))
-		.map((e) => e.date);
 }
 
 // A payment follows the selected installment. A dated change stays on
@@ -222,8 +212,8 @@ export function targetsPayment(op: Op): boolean {
 function cancelledDates(state: PlaygroundState) {
 	const dates = new Set<string>();
 	for (const { date, cancelled } of state.series.exceptions ?? []) {
-		if (cancelled === true) dates.add(storyDay(date));
-		else if (cancelled === false) dates.delete(storyDay(date));
+		if (cancelled === true) dates.add(isoDay(date));
+		else if (cancelled === false) dates.delete(isoDay(date));
 	}
 	return dates;
 }
@@ -235,8 +225,10 @@ export function bindPayments(
 	engine?: Engine<string>,
 ): Step {
 	const { op } = step;
-	if (op.type === "removeOrphans" && !op.dates && engine)
-		return { ...step, op: { ...op, dates: orphanDates(state, engine) } };
+	if (op.type === "removeOrphans" && !op.dates && engine) {
+		const rows = orphanRows(state, engine.compile(state.series));
+		return { ...step, op: { ...op, dates: rows.map((e) => isoDay(e.date)) } };
+	}
 	const date = targetOf(op);
 	if (!date || step.replacements || !targetsPayment(op)) return step;
 	return {
@@ -614,12 +606,8 @@ function applyResolved(
 					op.change,
 				),
 			);
-		case "removeOrphans": {
-			const selected = op.dates && new Set(op.dates);
-			return orphanDates(state, engine)
-				.filter((date) => !selected || selected.has(date))
-				.reduce((s, date) => undoOccurrence(engine, s, date, true), state);
-		}
+		case "removeOrphans":
+			return removeOrphans(engine, state, op.dates);
 	}
 }
 
