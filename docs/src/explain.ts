@@ -2,6 +2,7 @@ import { termsAt } from "../../shared/timeline";
 import { compareDates } from "../../shared/series-days";
 import { isoDateAdapter, type Calendar, type Engine } from "../../src";
 import { adapterRange } from "../../src/adapters";
+import { fromEpochDay } from "../../src/calendar";
 import type { PlaygroundState } from "./model";
 import { dayUnit, describe, describePhase } from "./schedule";
 import { epochDay, formatDate, weekdayLabel } from "./date-labels";
@@ -41,8 +42,7 @@ const closedBecause = (
 
 /**
  * How an occurrence got its date and due date: the rule in effect, any shift or move, then grace
- * and the roll. Each intermediate date comes from payrule itself, on a one-day series with only
- * that part of the policy, so the story can't drift from what the engine does.
+ * and the roll. Only calendar-day grace can end on a closed day and need a separate roll.
  */
 export function derive(
 	row: Pick<Row, "original" | "occurrence" | "provisional">,
@@ -101,31 +101,24 @@ export function derive(
 	const roll = payment?.roll ?? "none";
 	let beforeRoll = occurrence.date;
 	if (grace > 0) {
-		// A preceding roll can bring the final due date back into range
-		// even when the intermediate calendar day cannot be printed.
-		if (
-			payment?.graceUnit !== "businessDays" &&
-			epochDay(occurrence.date) + grace > adapterRange(isoDateAdapter).max
-		) {
-			steps.push({
-				label: "Due",
-				date: occurrence.dueDate,
-				why:
-					`After ${grace} ${dayUnit(grace)} of grace, rolled to ${ROLL_WORDS[roll]}` +
-					provisional,
-			});
-			return steps;
+		if (payment?.graceUnit === "businessDays" || roll === "none") {
+			beforeRoll = occurrence.dueDate;
+		} else {
+			const end = epochDay(occurrence.date) + grace;
+			// A preceding roll can bring the due date back into range
+			// even when the intermediate calendar day cannot be printed.
+			if (end > adapterRange(isoDateAdapter).max) {
+				steps.push({
+					label: "Due",
+					date: occurrence.dueDate,
+					why:
+						`After ${grace} ${dayUnit(grace)} of grace, rolled to ${ROLL_WORDS[roll]}` +
+						provisional,
+				});
+				return steps;
+			}
+			beforeRoll = isoDateAdapter.fromParts(fromEpochDay(end));
 		}
-		// The same grace with no roll, on a one-day series: the date before rolling.
-		beforeRoll =
-			engine
-				.compile({
-					start: occurrence.date,
-					calendar: series.calendar,
-					payment: { grace, graceUnit: payment?.graceUnit ?? "days" },
-				})
-				.between(occurrence.date, occurrence.date)[0]?.dueDate ??
-			occurrence.date;
 		steps.push({
 			label: "Grace",
 			date: beforeRoll,
