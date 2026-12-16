@@ -255,7 +255,6 @@ export function compileRule(
 	const months = rule.byMonth?.length ? new Set(rule.byMonth) : null;
 	const setPos = rule.bySetPos?.length ? [...rule.bySetPos] : null;
 	const dayType = rule.byDayType ?? null;
-	const monthScopedSetPos = rule.setPosScope === "month";
 	const hasDaySelector =
 		weekdays !== null || monthDays !== null || dayType !== null;
 
@@ -498,18 +497,19 @@ export function compileRule(
 				},
 			};
 
-		case "yearly":
+		case "yearly": {
+			const monthScopedSetPos = rule.setPosScope === "month";
+			const monthList = months
+				? [...months].sort((a, b) => a - b)
+				: hasDaySelector
+					? [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+					: [anchor.month];
 			return {
 				step,
 				periodOf: (day) => fromEpochDay(day).year - anchor.year,
 				periodStart: (i) => toEpochDay(anchor.year + i, 1, 1),
 				days(i, out) {
 					const year = anchor.year + i;
-					const monthList = months
-						? [...months].sort((a, b) => a - b)
-						: hasDaySelector
-							? [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
-							: [anchor.month];
 					// Positioned weekdays count within the year when no months are given.
 					let yearWeekdays: Set<EpochDay> | null = null;
 					if (weekdays && !months) {
@@ -521,17 +521,16 @@ export function compileRule(
 							yearWeekdays,
 						);
 					}
-					if (monthScopedSetPos) {
-						const all: EpochDay[] = [];
-						for (const m of monthList)
-							all.push(...pick(monthCandidates(year, m, yearWeekdays)));
-						return write(all, out);
-					}
+					// Months and their candidates are sorted. A forward spill can
+					// only tie the next month's first day, never pass it.
 					const all: EpochDay[] = [];
-					for (const m of monthList)
-						all.push(...monthCandidates(year, m, yearWeekdays));
-					return write(pick(all.sort((a, b) => a - b)), out);
+					for (const month of monthList) {
+						const days = monthCandidates(year, month, yearWeekdays);
+						all.push(...(monthScopedSetPos ? pick(days) : days));
+					}
+					return write(monthScopedSetPos ? all : pick(all), out);
 				},
 			};
+		}
 	}
 }

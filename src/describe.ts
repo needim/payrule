@@ -259,15 +259,19 @@ export function describeRule(
 	// setPosScope changes bySetPos but never the scope of a numbered weekday.
 	const wholeYear = yearly && !months.length;
 	// A daily interval of whole weeks stays on the start's weekday.
+	// A weekly rule uses that day by default.
+	const startWeekday =
+		start &&
+		WEEKDAYS[dayOfWeek(toEpochDay(start.year, start.month, start.day)) - 1];
 	const fixedWeekday =
-		freq === "daily" && interval % 7 === 0 && start
-			? WEEKDAYS[dayOfWeek(toEpochDay(start.year, start.month, start.day)) - 1]
-			: null;
+		freq === "daily" && interval % 7 === 0 ? startWeekday : null;
 	const weekdays = [...byWeekday.values()].filter(
 		(w) =>
 			(wholeYear || Math.abs(w.nth) <= 5) &&
 			(!fixedWeekday || w.day === fixedWeekday),
 	);
+	if (freq === "weekly" && !picksDays && startWeekday)
+		weekdays.push({ day: startWeekday, nth: 0 });
 	const codes = weekdays.map((w) => w.day);
 	// The days of the month: the rule's, or the start's own. Only monthly and yearly rules
 	// take a day from the start.
@@ -356,89 +360,34 @@ export function describeRule(
 	// Days of the month are of a month: over a year they are listed, and the positions pick
 	// from the list ("the 31st of every month …, the first of these each year").
 	const listed = within === "year" && monthDays.length > 0;
-	if (dayType && weekdays.some((w) => w.nth) && !monthDays.length) {
-		// The weekday's position picks the day, and the kind of day is a condition on it.
+	// An already numbered weekday keeps its position. Any further selection
+	// applies to the list as a whole and is described separately by pick.
+	const numbered = weekdays.some((w) => w.nth);
+	const inline = dayType
+		? !single && !listed
+		: weekdays.length > 0 && !monthDays.length && freq !== "weekly";
+	if (positions.length && within && inline && !numbered) {
 		days = {
-			type: "weekdays",
-			weekdays,
-			ofYear: wholeYear,
-			dayType,
-		};
-	} else if (dayType) {
-		if (
-			positions.length &&
-			within &&
-			!single &&
-			!listed &&
-			!weekdays.some((w) => w.nth)
-		)
-			days = {
-				type: "nth",
-				positions,
-				dayType,
-				weekdays: codes,
-				monthDays,
-				of: within,
-			};
-		else if (monthDays.length)
-			days = {
-				type: "monthDays",
-				monthDays,
-				dayType,
-				weekdays: codes,
-				positions: weekdays.map((w) => w.nth),
-				everyMonth: wholeYear,
-			};
-		else days = { type: "every", dayType, weekdays: codes };
-	} else if (weekdays.length && monthDays.length) {
-		days = {
-			type: "monthDays",
-			monthDays,
+			type: "nth",
+			positions,
 			dayType,
 			weekdays: codes,
-			positions: weekdays.map((w) => w.nth),
-			everyMonth: wholeYear,
+			monthDays,
+			of: within,
 		};
-	} else if (weekdays.length) {
-		days =
-			positions.length &&
-			within &&
-			freq !== "weekly" &&
-			weekdays.every((w) => !w.nth)
-				? {
-						type: "nth",
-						positions,
-						dayType,
-						weekdays: codes,
-						monthDays,
-						of: within,
-					}
-				: // A positioned weekday counts within the year when no months are named.
-					{
-						type: "weekdays",
-						weekdays,
-						ofYear: wholeYear,
-						dayType: null,
-					};
 	} else if (dayNumbers.length) {
 		days = {
 			type: "monthDays",
 			monthDays: dayNumbers,
 			dayType,
 			weekdays: codes,
-			positions: [],
+			positions: weekdays.map((w) => w.nth),
 			everyMonth: wholeYear,
 		};
-	} else if (start && freq === "weekly") {
-		const day = WEEKDAYS[
-			dayOfWeek(toEpochDay(start.year, start.month, start.day)) - 1
-		] as WeekdayCode;
-		days = {
-			type: "weekdays",
-			weekdays: [{ day, nth: 0 }],
-			ofYear: false,
-			dayType: null,
-		};
+	} else if (dayType && !numbered) {
+		days = { type: "every", dayType, weekdays: codes };
+	} else if (weekdays.length) {
+		days = { type: "weekdays", weekdays, ofYear: wholeYear, dayType };
 	}
 
 	const shortestMonth = (month: number) => {
