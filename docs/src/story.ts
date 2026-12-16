@@ -28,7 +28,7 @@ import {
 	restore,
 	resumeSeries,
 	sameRule,
-	scheduleAt,
+	scheduleTerms,
 	type ScheduleChange,
 	scheduleFrom,
 	setPaid,
@@ -374,14 +374,10 @@ function scheduleOperation(
 
 // Use the same conversion as the form so clearing a selector, changing
 // units and retaining selectors absent from the UI work the same on replay.
-function resolveSchedule(
-	state: PlaygroundState,
-	op: ScheduleOp,
-	engine: Engine<string>,
-): ScheduleOp {
+function resolveSchedule(state: PlaygroundState, op: ScheduleOp): ScheduleOp {
 	const fields = op.fields ?? [];
 	const date = targetOf(op);
-	const current = date ? scheduleAt(state.series, engine, date) : state.series;
+	const current = date ? scheduleTerms(state.series, date) : state.series;
 	const form = toForm(
 		date ?? state.series.start,
 		current.rule,
@@ -474,11 +470,8 @@ function applyStep(
 	if (state.removed && op.type !== "create" && op.type !== "restoreEntry")
 		throw new Error("the entry is deleted");
 	op = opDays(op);
-	const target = targetOf(op);
 	const payment = targetsPayment(op);
-	// An authored phase may restart a paused series on an arbitrary date.
-	// A form opened from a payment must still find that payment.
-	if (target !== undefined && (op.type !== "scheduleFrom" || payment)) {
+	function checkOriginal(target: string) {
 		const plan = engine.compile(state.series);
 		if (!plan.isOriginal(target)) {
 			throw new Error(
@@ -486,20 +479,40 @@ function applyStep(
 			);
 		}
 		// Only Restore and a temporary end may select a cancelled payment.
-		if (
-			payment &&
-			op.type !== "restore" &&
-			op.type !== "deleteFollowing" &&
-			cancelledDates(state).has(target)
-		)
+		const cancelled =
+			payment && op.type !== "restore" && op.type !== "deleteFollowing"
+				? cancelledDates(state)
+				: undefined;
+		if (cancelled?.has(target))
 			throw new Error(
 				isPostponed(state, target)
 					? POSTPONED_HINT
 					: `The payment on ${formatDay(target)} is cancelled. Restore it first.`,
 			);
+		return { plan, cancelled };
 	}
+	if (op.type === "paidUpTo") {
+		const { plan, cancelled } = checkOriginal(op.date);
+		const paid = [];
+		for (const original of plan.originals()) {
+			if (!cancelled?.has(original))
+				paid.push({ date: original, patch: { paid: true } });
+			if (compareDates(original, op.date) >= 0) break;
+		}
+		// Fold the batch once instead of recompiling every preceding edit for each row.
+		const { exceptions } = engine.compact({
+			...state.series,
+			exceptions: [...(state.series.exceptions ?? []), ...paid],
+		});
+		return { state: { ...state, series: { ...state.series, exceptions } } };
+	}
+	// An authored phase may restart a paused series on an arbitrary date.
+	// A form opened from a payment must still find that payment.
+	const target = targetOf(op);
+	if (target !== undefined && (op.type !== "scheduleFrom" || payment))
+		checkOriginal(target);
 	if ("fields" in op && op.fields) {
-		const resolved = resolveSchedule(state, op, engine);
+		const resolved = resolveSchedule(state, op);
 		const updated = applyResolved(state, resolved, engine);
 		if (resolved.type === "setPayment")
 			return { state: updated, detail: describePayment(resolved.payment) };
@@ -522,7 +535,7 @@ function applyStep(
 
 function applyResolved(
 	state: PlaygroundState,
-	op: Op,
+	op: Exclude<Op, { type: "paidUpTo" }>,
 	engine: Engine<string>,
 ): PlaygroundState {
 	switch (op.type) {
@@ -535,22 +548,6 @@ function applyResolved(
 		}
 		case "paid":
 			return setPaid(engine, state, op.date, op.paid);
-		case "paidUpTo": {
-			const compiled = engine.compile(state.series);
-			const cancelled = cancelledDates(state);
-			const paid = [];
-			for (const original of compiled.originals()) {
-				if (!cancelled.has(original))
-					paid.push({ date: original, patch: { paid: true } });
-				if (compareDates(original, op.date) >= 0) break;
-			}
-			// Fold the batch once instead of recompiling every preceding edit for each row.
-			const { exceptions } = engine.compact({
-				...state.series,
-				exceptions: [...(state.series.exceptions ?? []), ...paid],
-			});
-			return { ...state, series: { ...state.series, exceptions } };
-		}
 		case "editOnly":
 			return editOnly(engine, state, op.date, op.patch, op.moveTo);
 		case "editFollowing":

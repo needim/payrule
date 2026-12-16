@@ -637,12 +637,9 @@ export function setPayment(
 		: addChange(engine, state, { from: date, payment });
 }
 
-/** What the schedule editor should show for this occurrence and those still to come. */
-export function scheduleAt(
-	series: PlaygroundSeries,
-	engine: Engine<string>,
-	original: string,
-) {
+// The selectors come from the phase anchor. Reading them or its payment
+// policy doesn't require counting the installments that are left.
+export function scheduleTerms(series: PlaygroundSeries, original: string) {
 	const {
 		rule: source,
 		payment,
@@ -651,15 +648,6 @@ export function scheduleAt(
 	} = termsAt(series, original);
 	if (!source || isOneOffRule(source)) return { rule: null, payment, anchor };
 	const rule = { ...source };
-	if (rule.count != null) {
-		const compiled = engine.compile(fullSchedule(series));
-		let remaining = 0;
-		for (const day of compiled.originals(original)) {
-			if (nextPhase && compareDates(day, nextPhase) >= 0) break;
-			if (++remaining === rule.count) break;
-		}
-		rule.count = remaining;
-	}
 	// A short February's 28th may belong to a series anchored on the 31st.
 	if (
 		!rule.byWeekday?.length &&
@@ -671,7 +659,27 @@ export function scheduleAt(
 		rule.byMonthDay = [day];
 		if (rule.freq === "yearly" && !rule.byMonth?.length) rule.byMonth = [month];
 	}
-	return { rule, payment, anchor, source };
+	return { rule, payment, anchor, source, nextPhase };
+}
+
+/** What the schedule editor should show for this occurrence and those still to come. */
+export function scheduleAt(
+	series: PlaygroundSeries,
+	engine: Engine<string>,
+	original: string,
+) {
+	const current = scheduleTerms(series, original);
+	const { rule, nextPhase } = current;
+	if (rule?.count != null) {
+		const compiled = engine.compile(fullSchedule(series));
+		let remaining = 0;
+		for (const day of compiled.originals(original)) {
+			if (nextPhase && compareDates(day, nextPhase) >= 0) break;
+			if (++remaining === rule.count) break;
+		}
+		rule.count = remaining;
+	}
+	return current;
 }
 
 /** Take the recurrence from one rule and the end from another. */
@@ -688,19 +696,13 @@ export function withEnd(rule: Rule, end?: Rule | null): Rule {
 // and a shared link can list the fields in a different order.
 export function sameRule(left: Rule | null, right: Rule | null) {
 	if (!left || !right) return left === right;
-	const fields = [
-		...new Set([...Object.keys(left), ...Object.keys(right)]),
-	].sort();
-	const values = (rule: Rule) =>
-		JSON.stringify(
-			clean({
-				...rule,
-				interval: rule.interval ?? 1,
-				weekStart: rule.weekStart ?? "MO",
-			}),
-			fields,
-		);
-	return values(left) === values(right);
+	const normalized = (rule: Rule) =>
+		clean({
+			...rule,
+			interval: rule.interval ?? 1,
+			weekStart: rule.weekStart ?? "MO",
+		});
+	return sameValue(normalized(left), normalized(right));
 }
 
 // Restarting on a spill can clip its source month. Keep the existing
@@ -796,7 +798,10 @@ export function scheduleFrom(
 	change?: ScheduleChange,
 ): PlaygroundState {
 	if (rule && (change === "repeat" || change === "end")) {
-		const current = scheduleAt(state.series, real, original);
+		const current =
+			change === "repeat"
+				? scheduleAt(state.series, real, original)
+				: scheduleTerms(state.series, original);
 		if (!current.rule)
 			throw new Error("A one-off payment has no recurring schedule.");
 		if (change === "end") {
