@@ -373,9 +373,10 @@ function asTotals(sum: Sum): Totals {
 
 export function totals(rows: readonly Row[]): Totals {
 	const sum = emptySum();
-	for (const row of rows)
-		if (row.status !== "cancelled")
-			addPayment(sum, row.entry, row.amount, row.status === "paid");
+	for (const row of rows) {
+		if (row.status === "cancelled") continue;
+		addPayment(sum, row.entry, row.amount, row.status === "paid");
+	}
 	return asTotals(sum);
 }
 

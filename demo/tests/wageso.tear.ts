@@ -5,7 +5,7 @@ import { model, type Model } from "../../tests/model";
 import { addDays, monthlyDate } from "../../tests/monthly";
 import { referenceDueDate } from "../../tests/reference-engine";
 import { draftOf, updateEntry } from "../src/entry-form.ts";
-import { monthRows, totals } from "../src/ledger.ts";
+import { forecast, monthRows, totals } from "../src/ledger.ts";
 import { createEntry, makeEngine, type Entry } from "../src/model.ts";
 import {
 	cancelOccurrence,
@@ -21,8 +21,10 @@ const start = "2026-01-15";
 const selected = "2026-06-15";
 const businessDay = (date: string) =>
 	referenceDueDate(date, { roll: "following" }, []);
+// Include a month on either side of the twelve installments for moved dues.
+const firstMonth = monthlyDate(start, -1);
 const months = Array.from({ length: 14 }, (_, i) =>
-	monthlyDate(start, i - 1).slice(0, 7),
+	monthlyDate(firstMonth, i).slice(0, 7),
 );
 type Payment = {
 	original: string;
@@ -184,6 +186,8 @@ const wageso: Model<App, Action> = model<App, Action>({
 			state.entries.map((e) => e.id),
 			"wageso-entries",
 		).toEqual(["loan", "salary"]);
+		let running = 0;
+		const expectedForecast = [];
 		for (const month of months) {
 			const actual = monthRows(engine, state.entries, month, today);
 			const expected = [...now.loan, ...salary]
@@ -216,14 +220,21 @@ const wageso: Model<App, Action> = model<App, Action>({
 				rows.reduce((total, r) => total + r.amount, 0);
 			const income = sum(active.filter((r) => salary.includes(r)));
 			const expense = sum(active.filter((r) => !salary.includes(r)));
-			expect(totals(actual), "wageso-totals").toEqual({
+			const budget = {
 				income,
 				expense,
 				received: 0,
 				spent: sum(active.filter((r) => r.paid)),
 				net: income - expense,
-			});
+			};
+			expect(totals(actual), "wageso-totals").toEqual(budget);
+			running += budget.net;
+			expectedForecast.push({ month, ...budget, running });
 		}
+		expect(
+			forecast(engine, state.entries, firstMonth.slice(0, 7), months.length),
+			"wageso-forecast",
+		).toEqual(expectedForecast);
 	},
 });
 export default wageso;
