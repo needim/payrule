@@ -493,6 +493,54 @@ describe("moves outside the available holiday years", () => {
 	});
 	const base = loan("monthly", jan, 3, "following");
 	const mar = "2026-03-05";
+	// The explicit dues replace the shifted dates. Rolling those dates instead
+	// would ask for a holiday year outside the available calendar.
+	const shifted: Entry = {
+		...base,
+		series: {
+			...base.series,
+			changes: [{ from: feb, patch: { amount: 1250 }, shift: 365 }],
+			exceptions: [
+				{ date: jan, cancelled: true, patch: { deferredTo: mar } },
+				{ date: feb, dueDate: feb },
+				{ date: mar, dueDate: mar },
+			],
+		},
+	};
+	it("keeps a replacement's prior rate without rolling its shifted date", () => {
+		const raised = changeAmount(
+			limited,
+			shifted,
+			feb,
+			1400,
+			"following",
+			today,
+		);
+		expect(active(raised, limited)).toEqual([
+			[feb, 1400, false],
+			[mar, 1250, false],
+		]);
+	});
+	it("moves the receipt and agreed rate independently of their explicit dues", () => {
+		const paid = markPaid(limited, shifted, feb, true);
+		const saved = updateEntry(
+			limited,
+			paid,
+			{
+				...draftOf(limited, paid, today),
+				plan: { ...paid.plan, repeat: "weekly" },
+			},
+			today,
+		);
+		expect(active(saved, limited)).toEqual([
+			["2026-01-12", 1250, true],
+			["2026-01-19", 1250, false],
+		]);
+		expect(rowOf(limited, saved, "2026-01-12", today)?.occurrence.dueDate).toBe(
+			feb,
+		);
+		expect(deferredTo(limited, saved, jan)).toBe("2026-01-19");
+	});
 	it.each(["4026-02-01", "0026-02-01"])(
 		"can defer January when a move to %s is cancelled",
 		(to) => {

@@ -18,6 +18,7 @@ import {
 import {
 	CARRIED_FIELDS,
 	installmentPrice,
+	scheduledRates,
 	withoutCarriedPrice,
 } from "./prices.ts";
 import { detachEnded } from "./occurrences.ts";
@@ -93,18 +94,18 @@ function pairInstallments(
 		if (!before.isOriginal(e.date) && after.isOriginal(e.date))
 			throw new PayruleError("A new payment would take an unrelated edit");
 	}
-	let hasRaise = false;
-	for (const change of series.changes ?? []) {
-		if (change.patch?.amount == null) continue;
-		hasRaise = true;
-		if (agreed && (!lastEdit || compareDates(change.from, lastEdit) > 0))
-			lastEdit = change.from;
-	}
+	const rates = scheduledRates(entry, series);
+	if (
+		agreed &&
+		rates.last &&
+		(!lastEdit || compareDates(rates.last, lastEdit) > 0)
+	)
+		lastEdit = rates.last;
 	if (
 		mode.kind === "schedule" &&
 		// Finite plans need pairs for the preview. A fixed-end phase also
 		// needs its first active pair checked before an open-ended schedule.
-		(size !== null || flexible || hasRaise || mode.newPrice !== undefined) &&
+		(size !== null || flexible || rates.last || mode.newPrice !== undefined) &&
 		(!lastEdit || compareDates(mode.active, lastEdit) > 0)
 	)
 		lastEdit = mode.active;
@@ -160,7 +161,7 @@ function pairInstallments(
 		pairs,
 		replacements,
 		agreed,
-		hasRaise,
+		rates,
 	};
 }
 
@@ -247,34 +248,25 @@ function carryPaired(
 	mode: Change,
 	pairing: Pairing,
 ): EntrySeries {
-	const { afterEngine, pairs, agreed, hasRaise } = pairing;
-	let { series } = pairing;
+	const { afterEngine, pairs, agreed } = pairing;
+	let { series, rates } = pairing;
 	const records = moveHistory(beforeEngine, entry, mode, pairing);
-	let schedule = hasRaise
-		? compiledOf(afterEngine, { ...series, exceptions: [] })
-		: null;
 	// A dated raise stays on its date. If a new cadence crosses it, preserve
 	// the agreed installment price on just the payments that crossed it.
-	if (schedule) {
-		const previous = compiledOf(beforeEngine, {
-			...entry.series,
-			exceptions: [],
-		});
+	if (rates.last) {
+		const previous = series === entry.series ? rates : scheduledRates(entry);
 		// When a subscription starts earlier, keep the first live payment's
 		// price. Apply the underlying rate, never a paid or discounted amount.
 		if (mode.kind === "schedule" && !agreed) {
 			const first = pairs.get(mode.active);
 			if (first && compareDates(first, mode.active) < 0) {
-				const amount =
-					previous.occurrence(mode.active)?.patch?.amount ?? entry.amount;
-				if (
-					(schedule.occurrence(first)?.patch?.amount ?? entry.amount) !== amount
-				) {
+				const amount = previous.at(mode.active).amount;
+				if (rates.at(first).amount !== amount) {
 					series = afterEngine.editFollowing(series, first, {
 						patch: { amount },
 					});
 
-					schedule = compiledOf(afterEngine, { ...series, exceptions: [] });
+					rates = scheduledRates(entry, series);
 				}
 			}
 		}
@@ -287,8 +279,7 @@ function carryPaired(
 				row?.patch?.carriedAmount === undefined
 			)
 				continue;
-			const scheduled =
-				schedule.occurrence(date)?.patch?.amount ?? entry.amount;
+			const scheduled = rates.at(date).amount;
 			if (row?.patch?.carriedAmount === scheduled) {
 				// The installment has crossed back to its agreed rate.
 				const personal = withoutCarriedPrice(
@@ -306,10 +297,7 @@ function carryPaired(
 				(!agreed && row?.patch?.paidAmount !== undefined)
 			)
 				continue;
-			const amount =
-				row?.patch?.carriedAmount ??
-				previous.occurrence(old)?.patch?.amount ??
-				entry.amount;
+			const amount = row?.patch?.carriedAmount ?? previous.at(old).amount;
 			if (amount !== scheduled)
 				records.set(date, {
 					...row,
@@ -332,10 +320,7 @@ function carryPaired(
 	if (mode.kind === "schedule" && mode.newPrice !== undefined) {
 		const date = pairs.get(mode.active);
 		if (!date) throw new PriceConflict("schedule");
-		const price =
-			records.get(date)?.patch?.amount ??
-			schedule?.occurrence(date)?.patch?.amount ??
-			entry.amount;
+		const price = records.get(date)?.patch?.amount ?? rates.at(date).amount;
 		if (price !== mode.newPrice) throw new PriceConflict("schedule");
 	}
 	if (!records.size && !series.exceptions?.length) return series;

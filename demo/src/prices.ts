@@ -1,5 +1,8 @@
 import { type Engine, type Exception, mergeException } from "payrule";
-import { termsAt } from "../../shared/timeline.ts";
+import {
+	firstChangeAfter,
+	orderedChanges,
+} from "../../shared/ordered-changes.ts";
 import { compareDates } from "./dates.ts";
 import {
 	type Entry,
@@ -88,23 +91,38 @@ export function markPaid(
 	);
 }
 
-function nextRate(series: EntrySeries, from: string) {
-	let until: string | undefined;
-	for (const change of series.changes ?? [])
-		if (
-			change.patch?.amount !== undefined &&
-			compareDates(change.from, from) > 0 &&
-			(!until || compareDates(change.from, until) < 0)
-		)
-			until = change.from;
-	return until;
+interface PriceSpan {
+	from: string;
+	until: string | undefined;
+	amount: number;
+}
+
+// A rate applies by original date. A batch of payments shares the same
+// ordered changes, without rolling dates or applying individual discounts.
+export function scheduledRates(entry: Entry, series = entry.series) {
+	const changes = orderedChanges(series).filter(
+		(c) => c.patch?.amount !== undefined,
+	);
+	function at(from: string): PriceSpan {
+		const next = firstChangeAfter(changes, from);
+		return {
+			from,
+			until: changes[next]?.from,
+			amount: changes[next - 1]?.patch?.amount ?? entry.amount,
+		};
+	}
+	return { at, last: changes.at(-1)?.from };
+}
+
+export function scheduledRate(entry: Entry, date: string): number {
+	return scheduledRates(entry).at(date).amount;
 }
 
 // A replacement still covers the original debt. Older records may only have the link.
 function pricesForRaise(
 	engine: Engine<string>,
 	entry: Entry,
-	from: string,
+	{ from, until, amount }: PriceSpan,
 ): EntrySeries {
 	const { series } = entry;
 	if (
@@ -114,7 +132,6 @@ function pricesForRaise(
 	)
 		return series;
 	const plan = compiledOf(engine, series);
-	const until = nextRate(series, from);
 	const applies = (date: string) =>
 		compareDates(date, from) >= 0 && (!until || compareDates(date, until) < 0);
 	const records = new Map<string, Exception<string, Patch>>();
@@ -147,28 +164,20 @@ function pricesForRaise(
 				: row;
 		if (kept) records.set(row.date, kept);
 	}
-	if (replacements.size) {
-		const rates = compiledOf(engine, { ...series, exceptions: [] });
-		for (const date of replacements.keys()) {
-			if (date === from || !applies(date)) continue;
-			const row = records.get(date);
-			if (row?.patch?.deferredAmount != null) continue;
-			const scheduled = rates.occurrence(date);
-			if (!scheduled) continue;
-			const price =
-				installmentPrice(engine, entry, date).agreed ??
-				scheduled.patch?.amount ??
-				entry.amount;
-			records.set(date, {
-				...row,
-				date,
-				patch: {
-					...row?.patch,
-					amount: row?.patch?.amount ?? price,
-					deferredAmount: price,
-				},
-			});
-		}
+	for (const date of replacements.keys()) {
+		if (date === from || !applies(date)) continue;
+		const row = records.get(date);
+		if (row?.patch?.deferredAmount != null || !plan.isOriginal(date)) continue;
+		const price = installmentPrice(engine, entry, date).agreed ?? amount;
+		records.set(date, {
+			...row,
+			date,
+			patch: {
+				...row?.patch,
+				amount: row?.patch?.amount ?? price,
+				deferredAmount: price,
+			},
+		});
 	}
 	return {
 		...series,
@@ -210,26 +219,17 @@ export function withoutCarriedPrice(
 	});
 }
 
-// A receipt's rate depends on the original day, even after a distant move.
-export function scheduledRate(entry: Entry, date: string): number {
-	return termsAt(entry.series, date).patch.amount ?? entry.amount;
-}
-
 // Later receipts keep their paid totals even when their due dates are still in the future.
 function keepPaidPrices(
 	engine: Engine<string>,
 	entry: Entry,
 	series: EntrySeries,
-	from: string,
+	{ from, until, amount: previousRate }: PriceSpan,
 	newRate: number,
 ): EntrySeries {
 	const exceptions = exceptionsOf(series);
 	if (!exceptions.some((e) => e.patch?.paid && compareDates(e.date, from) > 0))
 		return series;
-	// A raise changes one span of the tariff. Resolve the rates by original
-	// date so a receipt never needs a holiday lookup just to read its price.
-	const previousRate = scheduledRate(entry, from);
-	const until = nextRate(entry.series, from);
 	return {
 		...series,
 		exceptions: exceptions.map((e) => {
@@ -255,14 +255,13 @@ function reachesFollowing(
 	engine: Engine<string>,
 	entry: Entry,
 	series: EntrySeries,
-	from: string,
+	{ from, until }: PriceSpan,
 	rateChanged: boolean,
 ) {
 	const before = compiledOf(engine, entry.series);
 	const after = compiledOf(engine, series);
 	// Matching the dated rate can still release later carried prices. Only
 	// exceptions can change then, even when the schedule has no end.
-	const until = rateChanged ? nextRate(entry.series, from) : undefined;
 	const dates = rateChanged
 		? before.originals(from)
 		: exceptionsOf(entry.series)
@@ -270,7 +269,7 @@ function reachesFollowing(
 				.map((e) => e.date);
 	for (const date of dates) {
 		if (compareDates(date, from) <= 0) continue;
-		if (until && compareDates(date, until) >= 0) break;
+		if (rateChanged && until && compareDates(date, until) >= 0) break;
 		const old = before.occurrence(date);
 		if (!old || old.cancelled || old.patch?.paid) continue;
 		if (
@@ -367,7 +366,8 @@ export function changeAmount(
 	}
 	// Remove the individual price before deciding whether the schedule
 	// needs a new rate. The same amount can still affect later installments.
-	let series = pricesForRaise(engine, entry, date);
+	const span = scheduledRates(entry).at(date);
+	let series = pricesForRaise(engine, entry, span);
 	if (patch?.amount !== undefined)
 		series = engine.editOccurrence(series, date, {
 			unset: ["amount", "deferredAmount", "paidAmount"],
@@ -378,8 +378,8 @@ export function changeAmount(
 		!underlying || (underlying.patch?.amount ?? entry.amount) !== amount;
 	if (rateChanged)
 		series = engine.editFollowing(series, date, { patch: { amount } });
-	if (unchanged && !reachesFollowing(engine, entry, series, date, rateChanged))
+	if (unchanged && !reachesFollowing(engine, entry, series, span, rateChanged))
 		return entry;
 	protectPast(engine, entry, series, date, today);
-	return withSeries(entry, keepPaidPrices(engine, entry, series, date, amount));
+	return withSeries(entry, keepPaidPrices(engine, entry, series, span, amount));
 }

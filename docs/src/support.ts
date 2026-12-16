@@ -1,9 +1,5 @@
-import { orderedChanges } from "../../shared/ordered-changes";
-import {
-	compareDates,
-	indexExceptions,
-	withoutReceipts,
-} from "../../shared/series-days";
+import { firstChangeAfter, orderedChanges } from "../../shared/ordered-changes";
+import { indexExceptions, withoutReceipts } from "../../shared/series-days";
 import { termsAt } from "../../shared/timeline";
 import type {
 	CalendarSpec,
@@ -196,14 +192,8 @@ export function ledgerRows(
 				key in occurrence.patch &&
 				occurrence.patch[key] !== state.data[key],
 		);
-		let first = 0;
-		let segment = -1;
-		for (const [index, change] of changes.entries()) {
-			if (compareDates(change.from, original) > 0) break;
-			segment = index;
-			if (previous != null && compareDates(change.from, previous) <= 0)
-				first = index + 1;
-		}
+		const first = previous == null ? 0 : firstChangeAfter(changes, previous);
+		const segment = firstChangeAfter(changes, original) - 1;
 		const changeStarts = changes
 			.slice(first, segment + 1)
 			.map((change, offset) => ({
