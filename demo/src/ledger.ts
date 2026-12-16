@@ -72,13 +72,12 @@ const dueOrder = (a: Row, b: Row) =>
 	compareDates(a.occurrence.dueDate, b.occurrence.dueDate) ||
 	byName(a.entry, b.entry);
 
-export function rowsBetween(
+function paymentsBetween(
 	engine: Engine<string>,
 	entries: readonly Entry[],
 	from: string,
 	to: string,
-	today: string,
-): Row[] {
+) {
 	const plans = entries.map((key) => {
 		const { series } = key;
 		// A range needs only the count up to its end. Compiling the entire
@@ -87,8 +86,20 @@ export function rowsBetween(
 			series.rule?.count || series.changes?.some((c) => c.rule?.count);
 		return { key, series: counted ? series : compiledOf(engine, series) };
 	});
-	return engine
-		.between(plans, from, to, { by: "dueDate", includeCancelled: true })
+	return engine.between(plans, from, to, {
+		by: "dueDate",
+		includeCancelled: true,
+	});
+}
+
+export function rowsBetween(
+	engine: Engine<string>,
+	entries: readonly Entry[],
+	from: string,
+	to: string,
+	today: string,
+): Row[] {
+	return paymentsBetween(engine, entries, from, to)
 		.map(({ key, ...row }) => toRow(engine, key, row, today))
 		.sort(dueOrder);
 }
@@ -336,34 +347,37 @@ interface Totals {
 
 // Stored amounts are safe integers individually. Keep intermediate sums exact
 // until income and expenses offset one another, even across forecast months.
-function sumRows(rows: readonly Row[]) {
-	const sum = { income: 0n, received: 0n, expense: 0n, spent: 0n, net: 0n };
-	for (const row of rows) {
-		if (row.status === "cancelled") continue;
-		const amount = BigInt(row.amount);
-		if (row.entry.kind === "income") {
-			sum.income += amount;
-			if (row.status === "paid") sum.received += amount;
-		} else {
-			sum.expense += amount;
-			if (row.status === "paid") sum.spent += amount;
-		}
+const emptySum = () => ({ income: 0n, received: 0n, expense: 0n, spent: 0n });
+type Sum = ReturnType<typeof emptySum>;
+
+function addPayment(sum: Sum, entry: Entry, value: number, paid: boolean) {
+	const amount = BigInt(value);
+	if (entry.kind === "income") {
+		sum.income += amount;
+		if (paid) sum.received += amount;
+	} else {
+		sum.expense += amount;
+		if (paid) sum.spent += amount;
 	}
-	sum.net = sum.income - sum.expense;
-	return sum;
 }
 
-function asTotals(sum: ReturnType<typeof sumRows>): Totals {
+function asTotals(sum: Sum): Totals {
 	return {
 		income: asTotal(sum.income),
 		received: asTotal(sum.received),
 		expense: asTotal(sum.expense),
 		spent: asTotal(sum.spent),
-		net: asTotal(sum.net),
+		net: asTotal(sum.income - sum.expense),
 	};
 }
 
-export const totals = (rows: readonly Row[]): Totals => asTotals(sumRows(rows));
+export function totals(rows: readonly Row[]): Totals {
+	const sum = emptySum();
+	for (const row of rows)
+		if (row.status !== "cancelled")
+			addPayment(sum, row.entry, row.amount, row.status === "paid");
+	return asTotals(sum);
+}
 
 export interface ForecastMonth extends Totals {
 	month: string;
@@ -376,28 +390,30 @@ export function forecast(
 	entries: readonly Entry[],
 	from: string,
 	months: number,
-	today: string,
 ): ForecastMonth[] {
 	if (months <= 0) return [];
 	const last = addMonths(from, months - 1);
-	const byMonth = new Map<string, Row[]>();
-	for (const row of rowsBetween(
+	// A forecast only needs each payment's amount and receipt, not its
+	// edit history or its position in the displayed ledger.
+	const byMonth = new Map<string, Sum>();
+	for (const payment of paymentsBetween(
 		engine,
 		entries,
 		monthStart(from),
 		monthEnd(last),
-		today,
 	)) {
-		const month = monthOf(row.occurrence.dueDate);
-		const rows = byMonth.get(month);
-		if (rows) rows.push(row);
-		else byMonth.set(month, [row]);
+		if (payment.cancelled) continue;
+		const month = monthOf(payment.dueDate);
+		const sum = byMonth.get(month) ?? emptySum();
+		const { key: entry, patch } = payment;
+		addPayment(sum, entry, patch?.amount ?? entry.amount, patch?.paid === true);
+		byMonth.set(month, sum);
 	}
 	let running = 0n;
 	return Array.from({ length: months }, (_, i) => {
 		const month = addMonths(from, i);
-		const sum = sumRows(byMonth.get(month) ?? []);
-		running += sum.net;
+		const sum = byMonth.get(month) ?? emptySum();
+		running += sum.income - sum.expense;
 		return { month, ...asTotals(sum), running: asTotal(running) };
 	});
 }

@@ -703,7 +703,7 @@ export function ForecastView() {
 	const { engine, today, f } = useApp();
 	const entries = usePeople();
 	const months = useMemo(
-		() => forecast(engine, entries, monthOf(today), 12, today),
+		() => forecast(engine, entries, monthOf(today), 12),
 		[engine, entries, today],
 	);
 	const [active, setActive] = useState(months.length - 1);

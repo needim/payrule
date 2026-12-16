@@ -139,7 +139,7 @@ describe("reading", () => {
 		expect(
 			monthRows(e, entries, "2026-02", asOf).map((r) => r.occurrence.dueDate),
 		).toEqual(["2026-02-02"]);
-		expect(forecast(e, entries, "2026-01", 2, asOf)).toEqual([
+		expect(forecast(e, entries, "2026-01", 2)).toEqual([
 			{
 				month: "2026-01",
 				income: 0,
@@ -164,7 +164,7 @@ describe("reading", () => {
 	test("the forecast adds the nets up", () => {
 		const entry = createEntry("a", { ...rent, kind: "income" });
 		expect(
-			forecast(engine, [entry], "2026-12", 3, today).map((m) => [
+			forecast(engine, [entry], "2026-12", 3).map((m) => [
 				m.month,
 				m.net,
 				m.running,
@@ -370,7 +370,7 @@ describe("reading", () => {
 		expect(
 			monthRows(limited, entries, "2026-06", day).map((row) => row.id),
 		).toEqual(["loan:2026-06-01"]);
-		expect(forecast(limited, entries, "2026-06", 1, day)[0]?.net).toBe(-1000);
+		expect(forecast(limited, entries, "2026-06", 1)[0]?.net).toBe(-1000);
 		expect(
 			overdueBefore(limited, entries, day, day).map((row) => row.id),
 		).toEqual(["loan:2026-05-01"]);
@@ -520,7 +520,7 @@ describe("reading", () => {
 			amount: 1250,
 			occurrence: { originalDate: "2026-02-02", dueDate: "2426-02-02" },
 		});
-		expect(forecast(limited, entries, "2426-02", 1, day)[0]).toMatchObject({
+		expect(forecast(limited, entries, "2426-02", 1)[0]).toMatchObject({
 			expense: 1250,
 			spent: 0,
 			net: -1250,
@@ -730,10 +730,7 @@ describe("reading", () => {
 			"earlier:3999-10-01",
 		);
 		expect(
-			forecast(engine, entries, "3999-11", 2, today).map((m) => [
-				m.expense,
-				m.spent,
-			]),
+			forecast(engine, entries, "3999-11", 2).map((m) => [m.expense, m.spent]),
 		).toEqual([
 			[1000, 0],
 			[750, 0],
@@ -754,7 +751,7 @@ describe("reading", () => {
 			monthRows(engine, entries, "+010000-01", day).map((r) => r.amount),
 		).toEqual([800]);
 		expect(
-			forecast(engine, entries, "9999-12", 3, day).map((m) => [
+			forecast(engine, entries, "9999-12", 3).map((m) => [
 				m.month,
 				m.net,
 				m.running,
@@ -795,7 +792,7 @@ describe("reading", () => {
 			once("small", today, 2, "expense"),
 		].map((entry) => markPaid(engine, entry, today, true));
 		const sum = totals(monthRows(engine, entries, "2026-12", today));
-		const next = forecast(engine, entries, "2026-12", 2, today);
+		const next = forecast(engine, entries, "2026-12", 2);
 		const { money } = formatters("tr");
 		expect(money(sum.expense)).toBe("₺9.007.199.254.740.993");
 		expect(money(sum.spent)).toBe(money(sum.expense));
@@ -813,9 +810,7 @@ describe("reading", () => {
 			once("two", "2027-01-01", 2, "income"),
 			once("bill", "2027-02-01", max, "expense"),
 		];
-		expect(forecast(engine, entries, "2026-12", 3, today).at(-1)?.running).toBe(
-			2,
-		);
+		expect(forecast(engine, entries, "2026-12", 3).at(-1)?.running).toBe(2);
 	});
 });
 
@@ -1342,7 +1337,7 @@ test("the worst-case household can be totaled, forecast and reloaded", () => {
 	expect.assert(entries);
 	const rows = monthRows(engine, entries, "2026-12", today);
 	const sum = totals(rows);
-	expect(forecast(engine, entries, "2026-12", 12, today)[0]).toMatchObject({
+	expect(forecast(engine, entries, "2026-12", 12)[0]).toMatchObject({
 		...sum,
 		running: sum.net,
 	});
@@ -1475,7 +1470,7 @@ describe("entry form and ledger agree", () => {
 		const entry = createEntry("rent", rent);
 		monthRows(local, [entry], "2026-12", today);
 		around(local, entry, "2026-12-01", today, 2);
-		forecast(local, [entry], "2026-12", 12, today);
+		forecast(local, [entry], "2026-12", 12);
 		overdueBefore(local, [entry], "2026-12-01", today);
 		expect(calls).toBe(1);
 		const edited = markPaid(local, entry, "2026-12-01", true);
