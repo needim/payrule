@@ -5,7 +5,7 @@ import {
 	type Series,
 } from "payrule";
 import { termsAt } from "../../shared/timeline.ts";
-import { addDays, compareDates, yearAheadEnd } from "./dates.ts";
+import { compareDates, yearAheadEnd } from "./dates.ts";
 import {
 	type Entry,
 	type EntryOccurrence,
@@ -13,10 +13,12 @@ import {
 	type EntrySeries,
 	type Patch,
 	type Kind,
-	FIRST_ISO_DAY,
 	amountOn,
 	compiledOf,
+	dueBefore,
+	isCountedBusinessRule,
 	occurrenceAt,
+	paymentChanged,
 	exceptionsOf,
 	exceptionOf,
 	untouched,
@@ -91,8 +93,7 @@ function* editablePayments(
 	// matches. Every original consumes one installment, including cancellations.
 	// A replacement rule restarts the count, so leave those plans to the engine.
 	if (
-		rule?.byDayType === "businessDay" &&
-		rule.count &&
+		isCountedBusinessRule(rule) &&
 		!series.changes?.some((c) => c.rule !== undefined)
 	) {
 		const { count, ...cadence } = rule;
@@ -378,11 +379,10 @@ function previewWindow(
 		entry.plan.repeat !== saved.plan.repeat ||
 		entry.plan.roll !== saved.plan.roll
 	) {
-		for (const { key: before, ...payment } of engine.between(
+		for (const { key: before, ...payment } of dueBefore(
+			engine,
 			[{ key: entry, series: saved.series }],
-			FIRST_ISO_DAY,
-			addDays(today, -1),
-			{ by: "dueDate" },
+			today,
 		)) {
 			const prior = occurrenceAt(engine, before.series, payment.originalDate);
 			if (prior && !prior.cancelled && prior.dueDate === payment.dueDate)
@@ -405,24 +405,6 @@ function previewWindow(
 }
 
 type PaymentChanges = { changed: number; added: number; removed: number };
-
-// Preserving a receipt can change its stored metadata alone.
-function paymentChanged(
-	entry: Entry,
-	saved: Entry,
-	before: EntryOccurrence,
-	after: EntryOccurrence,
-) {
-	return (
-		before.originalDate !== after.originalDate ||
-		before.date !== after.date ||
-		before.dueDate !== after.dueDate ||
-		entry.kind !== saved.kind ||
-		(before.patch?.amount ?? entry.amount) !==
-			(after.patch?.amount ?? saved.amount) ||
-		before.patch?.paid !== after.patch?.paid
-	);
-}
 
 // A new installment may occupy a different installment's former date. Use
 // the actual transfer of receipts and cancellations before matching dates.
@@ -448,7 +430,7 @@ function installmentChanges(
 		const b = after.get(next);
 		if (!a && !b) continue;
 		// Both dates represent the same debt even if one rolls out of the window.
-		if (!a || !b || paymentChanged(entry, saved, a, b)) changed++;
+		if (!a || !b || paymentChanged(entry, a, b, saved)) changed++;
 		before.delete(old);
 		after.delete(next);
 	}
@@ -531,7 +513,7 @@ export function previewEdit(
 	for (const { before, after } of diff.changed) {
 		if (!visible(before) && !visible(after)) continue;
 		if (!before.cancelled && !after.cancelled) {
-			if (paymentChanged(entry, saved, before, after)) change.changed++;
+			if (paymentChanged(entry, before, after, saved)) change.changed++;
 		} else if (!before.cancelled) change.removed++;
 		else if (!after.cancelled) change.added++;
 	}

@@ -22,7 +22,7 @@ export type Kind = "income" | "expense";
 
 export const PEOPLE = ["Zeynep", "Can"] as const;
 
-export const FIRST_ISO_DAY = "-999999-01-01";
+const FIRST_ISO_DAY = "-999999-01-01";
 
 export interface Patch {
 	amount?: number;
@@ -219,6 +219,16 @@ export const compiledOf = (engine: Engine<string>, series: EntrySeries) => {
 	return compiled;
 };
 
+export function isCountedBusinessRule(
+	rule: EntrySeries["rule"],
+): rule is Rule & { byDayType: "businessDay"; count: number } {
+	return rule?.byDayType === "businessDay" && Boolean(rule.count);
+}
+
+export const hasCountedBusinessRule = (series: EntrySeries) =>
+	isCountedBusinessRule(series.rule) ||
+	(series.changes ?? []).some((c) => isCountedBusinessRule(c.rule));
+
 // A count may need holidays years after this original. A single payment
 // only depends on how much of that count had been used by its own date.
 export function compiledThrough(
@@ -226,10 +236,8 @@ export function compiledThrough(
 	series: EntrySeries,
 	date: string,
 ) {
-	const counted = (rule: Rule | null | undefined) =>
-		rule?.byDayType === "businessDay" && rule.count;
 	if (
-		(counted(series.rule) || series.changes?.some((c) => counted(c.rule))) &&
+		hasCountedBusinessRule(series) &&
 		(!series.until || compareDates(date, series.until) < 0)
 	)
 		return engine.compile({ ...series, until: date });
@@ -266,6 +274,36 @@ export function withCount(
 	return { ...entry, series, plan: { ...entry.plan, count } };
 }
 
+// Moves and rolls can predate the start. Query from the ISO adapter's
+// lower limit so bounds() need not resolve any future installments.
+export function dueBefore<K>(
+	engine: Engine<string>,
+	plans: readonly { key: K; series: EntrySeries }[],
+	date: string,
+) {
+	return engine.between(plans, FIRST_ISO_DAY, addDays(date, -1), {
+		by: "dueDate",
+	});
+}
+
+// Preserving a receipt can change its stored metadata alone.
+export function paymentChanged(
+	entry: Entry,
+	before: EntryOccurrence,
+	after: EntryOccurrence,
+	saved: Entry = entry,
+) {
+	return (
+		before.originalDate !== after.originalDate ||
+		before.date !== after.date ||
+		before.dueDate !== after.dueDate ||
+		entry.kind !== saved.kind ||
+		(before.patch?.amount ?? entry.amount) !==
+			(after.patch?.amount ?? saved.amount) ||
+		before.patch?.paid !== after.patch?.paid
+	);
+}
+
 /** A following edit is keyed by original date. A later original can already
  * have been due, even before the plan started, after a move or a roll.
  * The user selected one payment explicitly, never the rest of the history. */
@@ -277,26 +315,15 @@ export function protectPast(
 	today?: string,
 ) {
 	if (!today || series === entry.series) return;
-	// A move may predate the plan. Query only past dues without rolling
-	// the last installment just to establish the start of this range.
-	const history = engine.between(
+	const history = dueBefore(
+		engine,
 		[{ key: entry.id, series: entry.series }],
-		FIRST_ISO_DAY,
-		addDays(today, -1),
-		{ by: "dueDate" },
+		today,
 	);
 	for (const old of history) {
 		if (compareDates(old.originalDate, selected) <= 0) continue;
 		const next = occurrenceAt(engine, series, old.originalDate);
-		if (
-			!next ||
-			next.cancelled ||
-			next.dueDate !== old.dueDate ||
-			next.date !== old.date ||
-			next.patch?.paid !== old.patch?.paid ||
-			(next.patch?.amount ?? entry.amount) !==
-				(old.patch?.amount ?? entry.amount)
-		)
+		if (!next || next.cancelled || paymentChanged(entry, old, next))
 			throw new PayruleError("This change would rewrite a past payment");
 	}
 }

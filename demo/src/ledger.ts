@@ -11,12 +11,14 @@ import {
 	monthStart,
 } from "./dates.ts";
 import {
-	FIRST_ISO_DAY,
 	type Entry,
 	type EntryOccurrence,
 	compiledOf,
 	compiledThrough,
+	dueBefore,
 	exceptionsOf,
+	hasCountedBusinessRule,
+	isCountedBusinessRule,
 	occurrenceAt,
 } from "./model.ts";
 import { installmentPrice } from "./prices.ts";
@@ -134,10 +136,7 @@ function nearbyPlan(
 	originalDate: string,
 	each: number,
 ) {
-	const counted = (rule: Entry["series"]["rule"]) =>
-		rule?.byDayType === "businessDay" && rule.count;
-	if (!counted(series.rule) && !series.changes?.some((c) => counted(c.rule)))
-		return compiledOf(engine, series);
+	if (!hasCountedBusinessRule(series)) return compiledOf(engine, series);
 	const prefix = compiledThrough(engine, series, originalDate);
 	if (!each) return prefix;
 
@@ -153,13 +152,12 @@ function nearbyPlan(
 		// keep their places in that count.
 		const rule = phase ? phase.rule : series.rule;
 		let limited = rule;
-		const count = counted(rule);
-		if (rule && count) {
+		if (isCountedBusinessRule(rule)) {
 			let through = 0;
 			if (phase) {
 				for (const _ of prefix.originals(phase.from)) through++;
 			} else through = prefix.size() ?? 0;
-			limited = { ...rule, count: Math.min(count, through + remaining) };
+			limited = { ...rule, count: Math.min(rule.count, through + remaining) };
 		}
 
 		// Pause at the next boundary. Keep the real earlier phases for
@@ -225,13 +223,8 @@ export function overdueBefore(
 	before: string,
 	today: string,
 ): Row[] {
-	// Moves and rolls can predate the start. Query from the ISO adapter's
-	// lower limit so bounds() need not resolve any future installments.
 	const end = compareDates(before, today) < 0 ? before : today;
-	return engine
-		.between(entries.map(outstanding), FIRST_ISO_DAY, addDays(end, -1), {
-			by: "dueDate",
-		})
+	return dueBefore(engine, entries.map(outstanding), end)
 		.map(({ key, ...row }) => toRow(engine, key, row, today))
 		.sort(dueOrder);
 }
