@@ -54,7 +54,7 @@ export function planEdits<D>(context: EditContext<D>): Edits<D> {
 		const day = toDay(date, field);
 		return context.immutableDates ? date : dateOf(day);
 	};
-	const edits: Edits<D> = {
+	return {
 		deferOccurrence<P>(
 			series: Series<D, P>,
 			originalDate: D,
@@ -65,9 +65,8 @@ export function planEdits<D>(context: EditContext<D>): Edits<D> {
 		) {
 			checkPatchKeys(deferOptions?.carry, "carry");
 			const selected = select(series);
-			const deferred = selected[DAYS].paymentData(
-				toDay(originalDate, "originalDate"),
-			);
+			const day = toDay(originalDate, "originalDate");
+			const deferred = selected[DAYS].paymentData(day);
 			if (!deferred) requireOriginal(selected, originalDate);
 			if (deferred?.cancelled)
 				throw new PayruleError(`${iso(originalDate)} is already cancelled`);
@@ -132,8 +131,8 @@ export function planEdits<D>(context: EditContext<D>): Edits<D> {
 				);
 			const nextDay = toDay(next, "date");
 			// An edit stored for that date would land on the added payment.
-			const { same, others } = split(series.exceptions, (e) => e.date, nextDay);
-			if (mergeException(next, same, {}))
+			const exceptions = groupByDay(series.exceptions, (e) => e.date);
+			if (mergeException(next, exceptions.get(nextDay), {}))
 				throw new PayruleError(
 					`${iso(next)} already has an exception stored, which the deferred payment would take; carry it over or drop it first`,
 				);
@@ -151,7 +150,6 @@ export function planEdits<D>(context: EditContext<D>): Edits<D> {
 						: rule;
 			const lengthened = {
 				...withRule(extended),
-				...(same.length && { exceptions: others }),
 				...(series.until != null && toDay(series.until, "until") < nextDay
 					? { until: dateOf(nextDay) }
 					: {}),
@@ -182,10 +180,20 @@ export function planEdits<D>(context: EditContext<D>): Edits<D> {
 					return [[key, value]];
 				}),
 			);
-			const moved = Object.keys(carried).length
-				? edits.editOccurrence(lengthened, next, { patch: carried as P })
-				: lengthened;
-			return edits.editOccurrence(moved, originalDate, { cancelled: true });
+			// Both edits use the same extended schedule. Empty rows at the
+			// destination must not donate their columns to the replacement.
+			const replacement = mergeException(next, null, { patch: carried as P });
+			if (replacement) requireOriginal(extendedPlan, next);
+			requireOriginal(extendedPlan, originalDate);
+			const cancelled = mergeException(dateOf(day), exceptions.get(day), {
+				cancelled: true,
+			});
+			return saveExceptions(
+				lengthened,
+				exceptions,
+				[nextDay, replacement],
+				[day, cancelled],
+			);
 		},
 
 		compact<P>(
@@ -198,10 +206,8 @@ export function planEdits<D>(context: EditContext<D>): Edits<D> {
 					? toDay(compactOptions.dropOrphansBefore, "dropOrphansBefore")
 					: Number.NEGATIVE_INFINITY;
 			const exceptions: Exception<D, P>[] = [];
-			for (const [day, records] of groupByDay(
-				series.exceptions,
-				(e) => e.date,
-			)) {
+			const groups = groupByDay(series.exceptions, (e) => e.date);
+			for (const [day, records] of inOrder(groups)) {
 				const date = (records[0] as Exception<D, P>).date;
 				if (day < before && !compiled.isOriginal(date)) continue;
 				const next = mergeException(dateOf(day), records, {});
@@ -222,19 +228,15 @@ export function planEdits<D>(context: EditContext<D>): Edits<D> {
 			const day = toDay(originalDate, "originalDate");
 			if (!editOptions?.allowOrphan)
 				requireOriginal(select(series), originalDate);
-			const { same, others } = split(series.exceptions, (e) => e.date, day);
+			const exceptions = groupByDay(series.exceptions, (e) => e.date);
 			if (edit.moveTo != null || edit.dueDate != null) {
 				edit = copyFields(edit, [...EXCEPTION_KEYS, "unset"]);
 				if (edit.moveTo != null) edit.moveTo = savedDate(edit.moveTo, "moveTo");
 				if (edit.dueDate != null)
 					edit.dueDate = savedDate(edit.dueDate, "dueDate");
 			}
-			const next = mergeException(dateOf(day), same, edit);
-			if (next) others.push(next);
-			return {
-				...copySeries(series),
-				exceptions: byDay(others, (e) => e.date),
-			};
+			const next = mergeException(dateOf(day), exceptions.get(day), edit);
+			return saveExceptions(series, exceptions, [day, next]);
 		},
 
 		editFollowing(series, from, change) {
@@ -270,25 +272,25 @@ export function planEdits<D>(context: EditContext<D>): Edits<D> {
 			requireOriginal(select(series), toOriginalDate);
 			const day = toDay(date, "date");
 			const to = toDay(toOriginalDate, "toOriginalDate");
-			const { same, others } = split(series.exceptions, (e) => e.date, day);
-			if (same.length === 0)
+			const exceptions = groupByDay(series.exceptions, (e) => e.date);
+			const source = exceptions.get(day);
+			if (!source)
 				throw new PayruleError(`No exception is stored for ${iso(date)}`);
-			const { same: there, others: rest } = split(others, (e) => e.date, to);
+			exceptions.delete(day);
 			// Fold each date separately, just as compact does. An empty active
 			// flag on the source must not attach to the target's other fields.
 			const destination = dateOf(to);
-			const target = mergeException(destination, there, {});
+			const target = mergeException(destination, exceptions.get(to), {});
 			if (target && moveOptions?.onCollision !== "merge")
 				throw new PayruleError(
 					`${iso(toOriginalDate)} already has an exception; pass onCollision: "merge" to merge them`,
 				);
-			const carried = mergeException(destination, same, {});
+			const carried = mergeException(destination, source, {});
 			const next =
 				carried && target
 					? mergeException(destination, [carried, target], {})
 					: (carried ?? target);
-			if (next) rest.push(next);
-			return { ...copySeries(series), exceptions: byDay(rest, (e) => e.date) };
+			return saveExceptions(series, exceptions, [to, next]);
 		},
 
 		rescheduleFrom(series, originalDate, rule, edit) {
@@ -300,9 +302,10 @@ export function planEdits<D>(context: EditContext<D>): Edits<D> {
 			if (problems.length)
 				throw new PayruleError(`Invalid rule: ${problems.join("; ")}`);
 
-			const changes = groupByDay(series.changes, (c) => c.from).flatMap(
-				([at, records]) =>
-					records.length === 1 ? records : changesOn(at, records),
+			const changes = inOrder(
+				groupByDay(series.changes, (c) => c.from),
+			).flatMap(([at, records]) =>
+				records.length === 1 ? records : changesOn(at, records),
 			);
 
 			const {
@@ -358,9 +361,8 @@ export function planEdits<D>(context: EditContext<D>): Edits<D> {
 		},
 	};
 
-	return edits;
 	function foldedChanges<P>(rows: readonly Change<D, P>[] | undefined | null) {
-		return groupByDay(rows, (c) => c.from).flatMap(([at, records]) =>
+		return inOrder(groupByDay(rows, (c) => c.from)).flatMap(([at, records]) =>
 			changesOn(at, records),
 		);
 	}
@@ -413,7 +415,7 @@ export function planEdits<D>(context: EditContext<D>): Edits<D> {
 		const day = toDay(from, "from");
 		if (day < toDay(series.start, "start"))
 			throw new PayruleError("from is before the series start");
-		const { same, others } = split(series.changes, (c) => c.from, day);
+		const changes = groupByDay(series.changes, (c) => c.from);
 		if (change.start != null || change.rule?.until != null) {
 			change = copyFields(change, [...CHANGE_FIELDS, "unset"]);
 			if (change.start != null) change.start = savedDate(change.start, "start");
@@ -423,21 +425,18 @@ export function planEdits<D>(context: EditContext<D>): Edits<D> {
 					until: savedDate(change.rule.until, "until"),
 				};
 		}
-		others.push(...changesOn(day, same, change));
+		changes.set(day, changesOn(day, changes.get(day) ?? [], change));
 		return {
 			...copySeries(series),
-			changes: others.sort(
-				(a, b) =>
-					toDay(a.from, "from") - toDay(b.from, "from") || changeOrder(a, b),
-			),
+			changes: inOrder(changes).flatMap(([, rows]) => rows.sort(changeOrder)),
 		};
 	}
 
-	/** Records grouped by the day of their date, in date order, each group in stored order. */
+	/** Read each date once. Rows for one day keep their storage order. */
 	function groupByDay<T>(
 		items: readonly T[] | null | undefined,
 		date: (item: T) => D,
-	): [EpochDay, T[]][] {
+	): Map<EpochDay, T[]> {
 		const groups = new Map<EpochDay, T[]>();
 		for (const item of items ?? []) {
 			const day = toDay(date(item), "date");
@@ -445,20 +444,24 @@ export function planEdits<D>(context: EditContext<D>): Edits<D> {
 			if (group) group.push(item);
 			else groups.set(day, [item]);
 		}
+		return groups;
+	}
+
+	function inOrder<T>(groups: Map<EpochDay, T[]>) {
 		return [...groups].sort(([a], [b]) => a - b);
 	}
 
-	/** The records of one day, and the rest. */
-	function split<T>(
-		items: readonly T[] | null | undefined,
-		date: (item: T) => D,
-		day: EpochDay,
-	): { same: T[]; others: T[] } {
-		const same: T[] = [];
-		const others: T[] = [];
-		for (const item of items ?? [])
-			(toDay(date(item), "date") === day ? same : others).push(item);
-		return { same, others };
+	/** Replace only the edited days, keeping all other rows in storage order within their day. */
+	function saveExceptions<P>(
+		series: Series<D, P>,
+		groups: Map<EpochDay, Exception<D, P>[]>,
+		...edits: [EpochDay, Exception<D, P> | null][]
+	): Series<D, P> {
+		for (const [day, next] of edits) groups.set(day, next ? [next] : []);
+		return {
+			...copySeries(series),
+			exceptions: inOrder(groups).flatMap(([, rows]) => rows),
+		};
 	}
 
 	/** An independent change may start on an empty day. No due dates are needed to identify a move. */
@@ -482,13 +485,6 @@ export function planEdits<D>(context: EditContext<D>): Edits<D> {
 			shown
 				? `${original} is not an original date: it is where the occurrence of ${iso(dateOf(shown.original))} was moved or shifted to; pass its originalDate`
 				: `${original} is not an original date of the series`,
-		);
-	}
-
-	/** Sorted by date, the order they are stored and read in. */
-	function byDay<T>(items: T[], date: (item: T) => D): T[] {
-		return items.sort(
-			(a, b) => toDay(date(a), "date") - toDay(date(b), "date"),
 		);
 	}
 }
