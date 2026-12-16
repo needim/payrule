@@ -415,8 +415,10 @@ it.each([
 });
 
 it("restores an expanded ledger without trusting an arbitrary row count from the URL", async () => {
-	const expanded = { ...sample, limit: 30 };
-	expect(await decodeShared(await encodeShared(expanded))).toEqual(expanded);
+	for (const limit of [30, 150]) {
+		const expanded = { ...sample, limit };
+		expect(await decodeShared(await encodeShared(expanded))).toEqual(expanded);
+	}
 	expect(
 		(await decodeShared(plain({ ...sample, limit: 1_000_000 })))?.limit,
 	).toBe(1_002);

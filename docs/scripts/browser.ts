@@ -94,6 +94,42 @@ async function firstCourseStep(t: TestContext) {
 	return { page, edit, rows: page.locator('tr[tabindex="0"]') };
 }
 
+void test("selecting a visible story step keeps the list in place", async (t) => {
+	const page = await visit(t, "/playground/#sample");
+	await page.setViewportSize({ width: 1280, height: 600 });
+	await page.evaluate(() => document.fonts.ready);
+	const list = page.locator(".steps");
+	const step = list.locator(".step:not(.step-add)").nth(-2);
+	const top = await list.evaluate((el) => {
+		el.scrollTop = el.scrollHeight;
+		return el.scrollTop;
+	});
+	assert(top > 0);
+	await step.click();
+	assert.equal(await step.getAttribute("aria-current"), "step");
+	assert.equal(await list.evaluate((el) => el.scrollTop), top);
+});
+
+void test("collapsing Stored data gives the story more room and keeps the diff view", async (t) => {
+	const page = await visit(t, "/playground/#sample");
+	const toggle = page.getByRole("button", { name: "Stored data", exact: true });
+	const data = page.locator(".data");
+	const full = data.getByText("Full", { exact: true });
+	const height = () => page.locator(".steps").evaluate((el) => el.clientHeight);
+	const before = await height();
+	assert.equal(await toggle.getAttribute("aria-expanded"), "true");
+	await full.click();
+	await toggle.click();
+	await data.locator(".diff").waitFor({ state: "hidden" });
+	assert.equal(await toggle.getAttribute("aria-expanded"), "false");
+	assert.equal(await full.isVisible(), false);
+	assert((await height()) > before);
+	await toggle.press("Enter");
+	await data.locator(".diff").waitFor();
+	assert.equal(await full.getAttribute("aria-checked"), "true");
+	assert.equal(await height(), before);
+});
+
 void test("the first Today button sits below the sticky header on desktop and phone", async (t) => {
 	const { page } = await firstCourseStep(t);
 	for (const width of [1440, 390]) {
@@ -407,21 +443,23 @@ void test("opening a link in the same tab and reloading preserves the expanded l
 	await page.goto("/playground/#sample=rent");
 	await page.getByRole("heading", { name: "Rent", exact: true }).waitFor();
 	await page.waitForURL(/#z=/);
-	const url = page.url();
-	await page.getByRole("button", { name: "Show 12 more", exact: true }).click();
-	await page.waitForURL((next) => next.href !== url);
-	await page.reload();
 	const rows = page.locator('tr[tabindex="0"]');
-	await rows.nth(29).waitFor();
-	assert.equal(await rows.count(), 30);
+	assert.equal(await rows.count(), 100);
+	const url = page.url();
+	await page.getByRole("button", { name: "Show 50 more", exact: true }).click();
+	await page.waitForURL((next) => next.href !== url);
+	assert.equal(await rows.count(), 150);
+	await page.reload();
+	await rows.nth(149).waitFor();
+	assert.equal(await rows.count(), 150);
 	await page.getByRole("button", { name: "More stories" }).click();
 	await page.getByRole("menuitem", { name: "Credit card on the 15th" }).click();
 	await page
 		.getByRole("heading", { name: "Credit card", exact: true })
 		.waitFor();
 	await page.getByRole("button", { name: "Undo", exact: true }).click();
-	await rows.nth(29).waitFor();
-	assert.equal(await rows.count(), 30);
+	await rows.nth(149).waitFor();
+	assert.equal(await rows.count(), 150);
 });
 
 void test("moving the start warns about the specific rates and schedules that will be removed", async (t) => {
@@ -530,7 +568,7 @@ async function changeSecondPayment(t: TestContext, sample: string) {
 }
 
 for (const [choice, label, count] of [
-	["Never", "No end date", 18],
+	["Never", "No end date", 100],
 	["On date", "Until 15 Jan 2026", 3],
 	["After", "2 payments", 3],
 ] as const) {

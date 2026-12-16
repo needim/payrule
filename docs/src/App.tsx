@@ -10,6 +10,11 @@ import {
 	Share2,
 	X,
 } from "lucide-react";
+import {
+	Collapsible,
+	CollapsiblePanel,
+	CollapsibleTrigger,
+} from "@ui-sdk/react/collapsible";
 import { Popover, PopoverContent, PopoverTrigger } from "@ui-sdk/react/popover";
 import { Switch, SwitchThumb } from "@ui-sdk/react/switch";
 import { Tabs, TabsList, TabsPanel, TabsTab } from "@ui-sdk/react/tabs";
@@ -56,6 +61,7 @@ import {
 	INITIAL_ROWS,
 	isSharedLink,
 	type LedgerView,
+	MORE_ROWS,
 } from "./share";
 import { CashFlow, flowCompanions, type Companion, MonthView } from "./views";
 import {
@@ -924,12 +930,12 @@ function Playground() {
 										...h,
 										now: {
 											...h.now,
-											limit: (h.now.limit ?? INITIAL_ROWS) + 12,
+											limit: (h.now.limit ?? INITIAL_ROWS) + MORE_ROWS,
 										},
 									}))
 								}
 							>
-								Show 12 more{view === "month" && " payments"}
+								Show {MORE_ROWS} more{view === "month" && " payments"}
 							</Button>
 						)}
 					</div>
@@ -973,6 +979,7 @@ function Playground() {
 						{steps.map((step, i) => (
 							<li
 								key={i}
+								ref={i === selected ? revealInList : undefined}
 								className="step-item"
 								data-mark={stepMark(step.op).mark}
 							>
@@ -984,7 +991,6 @@ function Playground() {
 										replayed[i].skipped ? "skipped" : "",
 										i > selected ? "after" : "",
 									].join(" ")}
-									ref={i === selected ? revealInList : undefined}
 									onClick={() => setSelected(i)}
 									aria-current={i === selected ? "step" : undefined}
 								>
@@ -1066,9 +1072,11 @@ function Playground() {
 						</li>
 					</ol>
 
-					<div className="data">
+					<Collapsible className="data" defaultOpen>
 						<div className="pane-head">
-							<h2>Stored data</h2>
+							<h2>
+								<CollapsibleTrigger>Stored data</CollapsibleTrigger>
+							</h2>
 							<Segmented
 								label="Diff view"
 								value={onlyChanges ? "changes" : "full"}
@@ -1079,7 +1087,7 @@ function Playground() {
 								onChange={(v) => setOnlyChanges(v === "changes")}
 							/>
 						</div>
-						<div className="pane-scroll">
+						<CollapsiblePanel className="pane-scroll">
 							<p className="muted small saves">
 								What the app saves after <b>{titleOf(selected)}</b>, compared
 								with the step before.
@@ -1151,8 +1159,8 @@ function Playground() {
 									)}
 								</div>
 							)}
-						</div>
-					</div>
+						</CollapsiblePanel>
+					</Collapsible>
 				</section>
 			</main>
 

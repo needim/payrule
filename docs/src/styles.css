@@ -708,7 +708,7 @@ code {
 }
 
 /* The story pane: the steps on top, what they stored under them, each scrolling on its own. */
-.story-pane .steps {
+.steps {
 	flex: 1 1 50%;
 }
 
@@ -718,6 +718,32 @@ code {
 	flex-direction: column;
 	min-height: 0;
 	border-top: 1px solid var(--border);
+}
+
+.data[data-closed] {
+	flex: none;
+}
+
+.data[data-closed] [data-slot="segmented-control"] {
+	display: none;
+}
+
+.data h2 {
+	flex: 1;
+}
+
+.data [data-slot="collapsible-trigger"] {
+	display: flex;
+	width: 100%;
+	--ui-icon-size: 14px;
+}
+
+.data [data-slot="collapsible-trigger"]::after {
+	rotate: 0deg;
+}
+
+.data [data-slot="collapsible-trigger"][data-closed]::after {
+	rotate: -90deg;
 }
 
 .data .pane-scroll {

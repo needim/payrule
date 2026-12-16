@@ -17,7 +17,10 @@ import { calendarSpec } from "./support";
 
 export type LedgerView = "list" | "month" | "flow";
 
-export const INITIAL_ROWS = 18;
+export const INITIAL_ROWS = 100;
+export const MORE_ROWS = 50;
+// Older links can explicitly request fewer rows than today's default.
+const MIN_LINK_ROWS = 18;
 // A URL must not be able to request an unbounded render of a recurring series.
 const MAX_LINK_ROWS = 1_002;
 
@@ -305,7 +308,7 @@ export async function decodeShared(hash: string): Promise<Shared | null> {
 			Array.isArray(value.weekendDays) &&
 			typeof value.useHolidays === "boolean" &&
 			(value.limit === undefined ||
-				(Number.isSafeInteger(value.limit) && value.limit >= INITIAL_ROWS)) &&
+				(Number.isSafeInteger(value.limit) && value.limit >= MIN_LINK_ROWS)) &&
 			(value.view === undefined ||
 				["list", "month", "flow"].includes(value.view)) &&
 			(value.flowKeys === undefined ||
