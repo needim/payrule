@@ -10,15 +10,8 @@ import {
 	type History,
 } from "./history";
 import { initialState, scheduleAt } from "./model";
-import { toForm } from "./schedule";
-import {
-	followingEdit,
-	followingSchedule,
-	replay,
-	scheduleEdit,
-	type Op,
-	type Step,
-} from "./story";
+import { followingSchedule, scheduleEdit, toForm } from "./schedule";
+import { followingEdit, replay, type Op, type Step } from "./story";
 import { encodeShared, decodeShared } from "./share";
 
 const engine = createEngine();

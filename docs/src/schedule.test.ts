@@ -9,8 +9,8 @@ import {
 	scheduleAt,
 	scheduleFrom,
 } from "./model";
-import { fromForm, toForm } from "./schedule";
-import { applyOp, followingEdit, followingSchedule, numberOf } from "./story";
+import { followingSchedule, fromForm, toForm } from "./schedule";
+import { applyOp, followingEdit, numberOf } from "./story";
 import { buildRows, diffLines } from "./support";
 
 const engine = createEngine();

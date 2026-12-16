@@ -1,3 +1,4 @@
+import { compareDates } from "../../shared/series-days";
 import { formatDate, weekdayLabel, WEEKDAYS } from "./date-labels";
 import { parseWeekday } from "../../src/weekdays";
 import {
@@ -8,8 +9,13 @@ import {
 	type WeekdayCode,
 	type WeekdaySpec,
 } from "../../src";
-import { isOneOffRule, withEnd, type StoredChange } from "./model";
-import type { Op } from "./story";
+import {
+	isOneOffRule,
+	sameRule,
+	withEnd,
+	type ScheduleChange,
+	type StoredChange,
+} from "./model";
 
 export const POSITIONS: { value: number; label: string }[] = [
 	{ value: 1, label: "first" },
@@ -72,41 +78,50 @@ export interface ScheduleForm {
 
 // End and recurrence remain distinct in the stored operation. Within a
 // recurrence or a payment policy, replay only the controls the user changed.
-const daySelectors = [
-	"weekdays",
-	"monthDay",
-	"dayMode",
-	"target",
-	"position",
-] as const;
-export const selectors = ["weekStart", "months", ...daySelectors] as const;
+const paymentFields = ["grace", "graceUnit", "roll"] as const;
+const alwaysVisible = ["start", "freq", ...paymentFields] as const;
+const dayValues = ["monthDay", "target", "position"] as const;
+const daySelectors = ["weekdays", "dayMode", ...dayValues] as const;
+const selectors = ["weekStart", "months", ...daySelectors] as const;
 export const scheduleFields = [
-	"start",
-	"freq",
+	...alwaysVisible,
 	"interval",
-	"grace",
-	"graceUnit",
-	"roll",
 	...selectors,
 ] as const satisfies readonly (keyof ScheduleForm)[];
 export type ScheduleField = (typeof scheduleFields)[number];
 
+export type EditTarget = "payment" | "date";
+type Selection = { date: string; target?: EditTarget };
+type Recurrence = {
+	change?: ScheduleChange;
+	start: string;
+	rule: Rule | null;
+	payment?: PaymentPolicy | null;
+};
+export type ScheduleOp = { fields?: ScheduleField[] } & (
+	| ({ type: "setPayment"; payment: PaymentPolicy | null } & Partial<Selection>)
+	| ({ type: "setSchedule" } & Recurrence)
+	| ({ type: "scheduleFrom"; end?: "never" | "once" } & Selection & Recurrence)
+);
+
+function frequencyFields({ freq }: ScheduleForm): ScheduleField[] {
+	if (freq === "weekly") return ["weekdays", "weekStart"];
+	if (freq === "yearly") return ["months"];
+	return [];
+}
+
+const hasDayChoice = ({ freq }: ScheduleForm) =>
+	freq === "monthly" || freq === "yearly";
+const dayFields = ({ dayMode }: ScheduleForm): ScheduleField[] =>
+	dayMode === "monthDay"
+		? ["dayMode", "monthDay"]
+		: ["dayMode", "target", "position"];
+
 export function visibleFields(form: ScheduleForm): ScheduleField[] {
-	const choices: ScheduleField[] = [
-		"start",
-		"freq",
-		"grace",
-		"graceUnit",
-		"roll",
-	];
+	const choices: ScheduleField[] = [...alwaysVisible];
 	if (form.freq !== "none") choices.push("interval");
-	if (form.freq === "weekly") choices.push("weekdays", "weekStart");
-	if (form.freq === "yearly") choices.push("months");
-	if (form.freq === "monthly" || form.freq === "yearly") {
-		choices.push("dayMode");
-		if (form.dayMode === "monthDay") choices.push("monthDay");
-		else choices.push("target", "position");
-	}
+	choices.push(...frequencyFields(form));
+	if (hasDayChoice(form)) choices.push(...dayFields(form));
 	return choices;
 }
 
@@ -119,12 +134,13 @@ export function editedFields(before: ScheduleForm, after: ScheduleForm) {
 	const calendarDay =
 		after.dayMode === "position" &&
 		after.target === "day" &&
-		(before.target !== after.target || before.position !== after.position);
+		(before.target !== after.target || before.position !== after.position)
+			? dayFields(after)
+			: [];
 	return visibleFields(after).filter(
 		(key) =>
 			!visible.includes(key) ||
-			(calendarDay &&
-				(key === "dayMode" || key === "target" || key === "position")) ||
+			calendarDay.includes(key) ||
 			JSON.stringify(before[key]) !== JSON.stringify(after[key]),
 	);
 }
@@ -342,6 +358,140 @@ export function fromForm(
 	};
 }
 
+export function followingSchedule(
+	date: string,
+	{ start, rule, payment, end }: ScheduleValue,
+): Extract<ScheduleOp, { type: "scheduleFrom" }> {
+	const choice = rule === null ? "once" : end;
+	return {
+		type: "scheduleFrom",
+		date,
+		target: "date",
+		start: compareDates(start, date) < 0 ? date : start,
+		rule,
+		...(choice && { end: choice }),
+		...(payment && { payment }),
+	};
+}
+
+// An unchanged count or last day may include a postponement that is later
+// removed. Remember which fields the user chose instead of reapplying it.
+export function scheduleEdit(
+	form: ScheduleForm,
+	initial: ScheduleForm,
+	date?: string,
+) {
+	const fields = editedFields(initial, form);
+	const value = fromForm(form, fields);
+	const saved = fromForm(initial, []);
+	return { value, saved, op: scheduleOperation(value, saved, fields, date) };
+}
+
+function scheduleOperation(
+	value: ScheduleValue,
+	initial: ScheduleValue,
+	fields: ScheduleField[],
+	date?: string,
+): ScheduleOp {
+	const { start, rule, payment } = value;
+	if (
+		start === initial.start &&
+		value.end === initial.end &&
+		sameRule(rule, initial.rule)
+	)
+		return {
+			type: "setPayment",
+			fields,
+			...(date !== undefined && { date, target: "payment" }),
+			payment: payment ?? null,
+		};
+	let change: ScheduleChange = "both";
+	if (rule && initial.rule) {
+		if (
+			start === initial.start &&
+			sameRule(withEnd(rule), withEnd(initial.rule))
+		)
+			change = "end";
+		else if (
+			rule.count === initial.rule.count &&
+			rule.until === initial.rule.until
+		)
+			change = "repeat";
+	}
+	const terms = paymentFields.every(
+		(key) => payment?.[key] === initial.payment?.[key],
+	)
+		? {}
+		: { payment: payment ?? null };
+	return date === undefined
+		? { type: "setSchedule", start, rule, change, fields, ...terms }
+		: {
+				...followingSchedule(date, { start, rule, end: value.end }),
+				target: "payment",
+				fields,
+				change,
+				...terms,
+			};
+}
+
+// Replay inherits untouched controls from the current schedule. When a
+// frequency change exposes a day choice, use the choice saved with it.
+export function replaySchedule(
+	current: ScheduleForm,
+	op: ScheduleOp,
+): ScheduleOp {
+	const form = { ...current };
+	const fields = op.fields ?? [];
+	const settings =
+		op.type === "setPayment"
+			? toForm(form.start, form.source?.rule, op.payment)
+			: toForm(op.start, op.rule, op.payment);
+	const changesFrequency = fields.includes("freq");
+	const conflictingDay =
+		form.dayMode !== settings.dayMode &&
+		dayValues.some((key) => fields.includes(key));
+	if (op.type !== "setPayment" && !changesFrequency) {
+		if (op.rule && form.freq === "none")
+			throw new Error("A one-off payment has no recurring schedule.");
+		if (!op.rule && form.freq !== "none")
+			throw new Error("This date change needs a one-off payment.");
+		if (
+			settings.freq !== form.freq &&
+			selectors.some((key) => fields.includes(key))
+		)
+			throw new Error("The original schedule no longer uses this frequency.");
+		if (conflictingDay && !fields.includes("dayMode"))
+			throw new Error(
+				"The day selection changed. Choose the payment day again.",
+			);
+	}
+	const copyField = <K extends ScheduleField>(key: K) => {
+		form[key] = settings[key];
+	};
+	if (changesFrequency) frequencyFields(settings).forEach(copyField);
+	if (
+		fields.includes("dayMode") ||
+		(changesFrequency &&
+			hasDayChoice(settings) &&
+			(!hasDayChoice(form) || conflictingDay))
+	)
+		dayFields(settings).forEach(copyField);
+	fields.forEach(copyField);
+	if (op.type !== "setPayment" && op.change !== "repeat") {
+		form.end = settings.end;
+		form.count = settings.count;
+		form.until = settings.until;
+	}
+	const { start, rule, payment } = fromForm(form, fields);
+	if (op.type === "setPayment") return { ...op, payment: payment ?? null };
+	return {
+		...op,
+		start,
+		rule,
+		...(op.payment !== undefined && { payment: payment ?? null }),
+	};
+}
+
 export const dayUnit = (count: number, unit?: PaymentPolicy["graceUnit"]) =>
 	`${unit === "businessDays" ? "business " : ""}${Math.abs(count) === 1 ? "day" : "days"}`;
 
@@ -419,7 +569,7 @@ export function describeScheduleEdit(
 		rule,
 		change,
 		payment,
-	}: Extract<Op, { type: "setSchedule" | "scheduleFrom" }>,
+	}: Extract<ScheduleOp, { type: "setSchedule" | "scheduleFrom" }>,
 	from = start,
 ) {
 	if (change === "end" && rule)

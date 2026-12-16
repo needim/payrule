@@ -10,6 +10,8 @@ import {
 } from "./model";
 import { scenarioById } from "./scenarios";
 import {
+	followingSchedule,
+	scheduleEdit,
 	describe as describeSchedule,
 	describePayment,
 	fromForm,
@@ -17,15 +19,7 @@ import {
 	toForm,
 } from "./schedule";
 import { decodeShared, encodeShared } from "./share";
-import {
-	applyOp,
-	followingSchedule,
-	type Op,
-	previewSchedule,
-	replay,
-	scheduleEdit,
-	type Step,
-} from "./story";
+import { applyOp, type Op, previewSchedule, replay, type Step } from "./story";
 import { buildRows, calendarSpec } from "./support";
 
 const engine = createEngine({

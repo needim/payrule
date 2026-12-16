@@ -7,7 +7,7 @@ import {
 } from "../../shared/series-days";
 import { copyFields, copyTerms } from "../../src/records";
 import { termsAt } from "../../shared/timeline";
-import { type Engine, type PaymentPolicy, type Rule } from "../../src";
+import type { Engine } from "../../src";
 import {
 	deferOccurrence,
 	editFollowing,
@@ -27,34 +27,24 @@ import {
 	replacementSources,
 	restore,
 	resumeSeries,
-	sameRule,
 	scheduleTerms,
-	type ScheduleChange,
 	scheduleFrom,
 	setPaid,
 	setPayment,
 	setSchedule,
 	storedSeries,
 	undoOccurrence,
-	withEnd,
 } from "./model";
 import {
 	describePayment,
 	describeScheduleEdit,
-	fromForm,
 	toForm,
-	type ScheduleForm,
-	type ScheduleValue,
-	type ScheduleField,
-	editedFields,
-	visibleFields,
-	selectors,
+	type ScheduleOp,
+	type EditTarget,
+	replaySchedule,
 } from "./schedule";
 
 export type Scope = "only" | "following" | "all";
-
-type Fields = { fields?: ScheduleField[] };
-type Target = "payment" | "date";
 
 /**
  * One user action. Occurrences are addressed by their original date, the key
@@ -74,7 +64,7 @@ export type Op =
 	| {
 			type: "editFollowing";
 			date: string;
-			target?: Target;
+			target?: EditTarget;
 			patch: Patch;
 			days?: number;
 			moveTo?: string;
@@ -89,36 +79,9 @@ export type Op =
 	| { type: "removeEntry" }
 	| { type: "restoreEntry" }
 	| { type: "resume" }
-	| (Fields & {
-			type: "setPayment";
-			date?: string;
-			target?: Target;
-			payment: PaymentPolicy | null;
-	  })
-	| (Fields & {
-			type: "setSchedule";
-			change?: ScheduleChange;
-			start: string;
-			rule: Rule | null;
-			payment?: PaymentPolicy | null;
-	  })
-	| (Fields & {
-			type: "scheduleFrom";
-			change?: ScheduleChange;
-			date: string;
-			target?: Target;
-			start: string;
-			rule: Rule | null;
-			payment?: PaymentPolicy | null;
-			end?: "never" | "once";
-	  })
+	| ScheduleOp
 	/** Only the unused edits shown when the action was taken. Older links omit the list. */
 	| { type: "removeOrphans"; dates?: string[] };
-
-export type ScheduleOp = Extract<
-	Op,
-	{ type: "setPayment" | "scheduleFrom" | "setSchedule" }
->;
 
 export interface Step {
 	op: Op;
@@ -295,164 +258,6 @@ export function followingEdit(
 	};
 }
 
-export function followingSchedule(
-	date: string,
-	{ start, rule, payment, end }: ScheduleValue,
-): Extract<Op, { type: "scheduleFrom" }> {
-	const choice = rule === null ? "once" : end;
-	return {
-		type: "scheduleFrom",
-		date,
-		target: "date",
-		start: compareDates(start, date) < 0 ? date : start,
-		rule,
-		...(choice && { end: choice }),
-		...(payment && { payment }),
-	};
-}
-
-// An unchanged count or last day may include a postponement that is later
-// removed. Remember which fields the user chose instead of reapplying it.
-export function scheduleEdit(
-	form: ScheduleForm,
-	initial: ScheduleForm,
-	date?: string,
-) {
-	const fields = editedFields(initial, form);
-	const value = fromForm(form, fields);
-	const saved = fromForm(initial, []);
-	return { value, saved, op: scheduleOperation(value, saved, fields, date) };
-}
-
-function scheduleOperation(
-	value: ScheduleValue,
-	initial: ScheduleValue,
-	fields: ScheduleField[],
-	date?: string,
-): ScheduleOp {
-	const { start, rule, payment } = value;
-	if (
-		start === initial.start &&
-		value.end === initial.end &&
-		sameRule(rule, initial.rule)
-	)
-		return {
-			type: "setPayment",
-			fields,
-			...(date !== undefined && { date, target: "payment" }),
-			payment: payment ?? null,
-		};
-	let change: ScheduleChange = "both";
-	if (rule && initial.rule) {
-		if (
-			start === initial.start &&
-			sameRule(withEnd(rule), withEnd(initial.rule))
-		)
-			change = "end";
-		else if (
-			rule.count === initial.rule.count &&
-			rule.until === initial.rule.until
-		)
-			change = "repeat";
-	}
-	const terms =
-		payment?.grace === initial.payment?.grace &&
-		payment?.graceUnit === initial.payment?.graceUnit &&
-		payment?.roll === initial.payment?.roll
-			? {}
-			: { payment: payment ?? null };
-	return date === undefined
-		? { type: "setSchedule", start, rule, change, fields, ...terms }
-		: {
-				...followingSchedule(date, { start, rule, end: value.end }),
-				target: "payment",
-				fields,
-				change,
-				...terms,
-			};
-}
-
-// Use the same conversion as the form so clearing a selector, changing
-// units and retaining selectors absent from the UI work the same on replay.
-function resolveSchedule(state: PlaygroundState, op: ScheduleOp): ScheduleOp {
-	const fields = op.fields ?? [];
-	const date = targetOf(op);
-	const current = date ? scheduleTerms(state.series, date) : state.series;
-	const form = toForm(
-		date ?? state.series.start,
-		current.rule,
-		current.payment,
-	);
-	const settings =
-		op.type === "setPayment"
-			? toForm(form.start, current.rule, op.payment)
-			: toForm(op.start, op.rule, op.payment);
-	const editsDay = fields.some(
-		(key) => key === "target" || key === "position" || key === "monthDay",
-	);
-	if (op.type !== "setPayment" && !fields.includes("freq")) {
-		if (op.rule && !current.rule)
-			throw new Error("A one-off payment has no recurring schedule.");
-		if (!op.rule && current.rule)
-			throw new Error("This date change needs a one-off payment.");
-		if (
-			op.rule?.freq !== current.rule?.freq &&
-			selectors.some((key) => fields.includes(key))
-		)
-			throw new Error("The original schedule no longer uses this frequency.");
-		if (
-			form.dayMode !== settings.dayMode &&
-			!fields.includes("dayMode") &&
-			editsDay
-		)
-			throw new Error(
-				"The day selection changed. Choose the payment day again.",
-			);
-	}
-	const copyField = <K extends ScheduleField>(key: K) => {
-		form[key] = settings[key];
-	};
-	// Replay may expose controls that were already visible when the edit
-	// was saved. Only inherit a day selector if it is still available.
-	let activateDay = fields.includes("dayMode");
-	if (fields.includes("freq")) {
-		const visible = visibleFields(settings);
-		if (visible.includes("weekdays")) {
-			copyField("weekdays");
-			copyField("weekStart");
-		}
-		if (visible.includes("months")) copyField("months");
-		if (
-			visible.includes("dayMode") &&
-			(!visibleFields(form).includes("dayMode") ||
-				(editsDay && form.dayMode !== settings.dayMode))
-		)
-			activateDay = true;
-	}
-	if (activateDay) {
-		copyField("dayMode");
-		if (settings.dayMode === "monthDay") copyField("monthDay");
-		else {
-			copyField("target");
-			copyField("position");
-		}
-	}
-	for (const key of fields) copyField(key);
-	if (op.type !== "setPayment" && op.change !== "repeat") {
-		form.end = settings.end;
-		form.count = settings.count;
-		form.until = settings.until;
-	}
-	const { start, rule, payment } = fromForm(form, fields);
-	if (op.type === "setPayment") return { ...op, payment: payment ?? null };
-	return {
-		...op,
-		start,
-		rule,
-		...(op.payment !== undefined && { payment: payment ?? null }),
-	};
-}
-
 /** Applies one step. Throws with a readable reason when the step no longer fits. */
 export function applyOp(
 	state: PlaygroundState,
@@ -512,7 +317,11 @@ function applyStep(
 	if (target !== undefined && (op.type !== "scheduleFrom" || payment))
 		checkOriginal(target);
 	if ("fields" in op && op.fields) {
-		const resolved = resolveSchedule(state, op);
+		const current = target ? scheduleTerms(state.series, target) : state.series;
+		const resolved = replaySchedule(
+			toForm(target ?? state.series.start, current.rule, current.payment),
+			op,
+		);
 		const updated = applyResolved(state, resolved, engine);
 		if (resolved.type === "setPayment")
 			return { state: updated, detail: describePayment(resolved.payment) };

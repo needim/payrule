@@ -11,18 +11,20 @@ import { scheduleDateIssue } from "./model";
 import type { PaymentPolicy, Rule } from "../../src";
 import { validateRule } from "../../src";
 import {
+	scheduleEdit,
 	type DayTarget,
 	dayUnit,
 	describe,
 	POSITIONS,
 	ROLLS,
 	type ScheduleForm,
+	type ScheduleOp,
 	visibleFields,
 	TARGETS,
 	toForm,
 } from "./schedule";
 import { diffLines } from "./support";
-import { scheduleEdit, type DateComparison, type ScheduleOp } from "./story";
+import type { DateComparison } from "./story";
 import {
 	Button,
 	Chips,

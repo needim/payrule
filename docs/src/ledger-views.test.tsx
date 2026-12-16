@@ -6,16 +6,14 @@ import { OccurrenceTable } from "./Ledger";
 import { rowMarks } from "./marks";
 import type { PlaygroundState } from "./model";
 import { SCENARIOS } from "./scenarios";
-import { describeEnd, describeScheduleEdit, toForm } from "./schedule";
-import { decodeShared, encodeShared } from "./share";
 import {
-	applyOp,
-	newStory,
-	previewSchedule,
-	replay,
 	scheduleEdit,
-	type Step,
-} from "./story";
+	describeEnd,
+	describeScheduleEdit,
+	toForm,
+} from "./schedule";
+import { decodeShared, encodeShared } from "./share";
+import { applyOp, newStory, previewSchedule, replay, type Step } from "./story";
 import { buildRows, calendarSpec } from "./support";
 import {
 	CashFlow,

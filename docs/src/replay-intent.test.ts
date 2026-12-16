@@ -7,7 +7,7 @@ import {
 	scheduleAt,
 	type PlaygroundState,
 } from "./model";
-import { toForm, type ScheduleForm } from "./schedule";
+import { scheduleEdit, toForm, type ScheduleForm } from "./schedule";
 import { decodeShared, encodeShared } from "./share";
 import { calendarSpec } from "./support";
 import {
@@ -16,7 +16,6 @@ import {
 	followingEdit,
 	previewSchedule,
 	replay,
-	scheduleEdit,
 	type Op,
 	type Step,
 } from "./story";
