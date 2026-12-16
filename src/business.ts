@@ -333,6 +333,12 @@ const MAX_PAYMENT_OFFSET = 3660;
 /** Longest run of non-business days a roll steps over. */
 export const MAX_RUN: number = 366;
 
+/** Last date a modified roll can reach before it must reverse. */
+function monthEdge(date: EpochDay, direction: 1 | -1): EpochDay {
+	const { year, month, day } = fromEpochDay(date);
+	return date - day + (direction === 1 ? daysInMonth(year, month) : 1);
+}
+
 function step(
 	day: EpochDay,
 	direction: 1 | -1,
@@ -355,6 +361,7 @@ function step(
 	hi = Infinity,
 ): EpochDay | null {
 	let result = day;
+	let edge: EpochDay | undefined;
 	for (let i = 0; i < MAX_RUN; i++) {
 		// A modified roll can still reverse at the month boundary. Once
 		// the direction is final, don't request provider data beyond the
@@ -367,11 +374,14 @@ function step(
 		)
 			return null;
 		if (calendar.isBusinessDay(result)) return result;
+		// An open date needs no month lookup. A closed month edge
+		// forces the fallback without reading the next month's holidays.
+		if (modified) {
+			edge ??= monthEdge(day, direction);
+			if (result === edge)
+				return step(day, direction === 1 ? -1 : 1, calendar, false, lo, hi);
+		}
 		result += direction;
-		// The first day outside the month already rules out this direction.
-		// Its holidays cannot affect the fallback or make it provisional.
-		if (modified && !sameMonth(day, result))
-			return step(day, direction === 1 ? -1 : 1, calendar, false, lo, hi);
 	}
 	throw new CalendarSearchError(
 		`No business day within ${MAX_RUN} days of ${isoDateAdapter.fromParts(fromEpochDay(day))}; check the holidays`,
@@ -562,11 +572,9 @@ export function dueWindow(
 	let left = lo + offsets.first + grace;
 	let right = hi + offsets.last + grace;
 	if (policy.roll === "modifiedFollowing" && Number.isFinite(lo))
-		left = lo - fromEpochDay(lo).day + 1;
-	if (policy.roll === "modifiedPreceding" && Number.isFinite(hi)) {
-		const { year, month, day } = fromEpochDay(hi);
-		right = hi + daysInMonth(year, month) - day;
-	}
+		left = monthEdge(lo, -1);
+	if (policy.roll === "modifiedPreceding" && Number.isFinite(hi))
+		right = monthEdge(hi, 1);
 	if (!candidates) return { first: left - grace, last: right - grace };
 	const { from, to } = candidates;
 	// A roll cannot cross a business day.
@@ -596,13 +604,6 @@ export function dueWindow(
 	while (last < right && last < to + grace && !calendar.isBusinessDay(last + 1))
 		last++;
 	return { first: first - grace, last: last - grace };
-}
-
-/** Whether two days are in the same month of the same year. */
-function sameMonth(a: EpochDay, b: EpochDay): boolean {
-	const x = fromEpochDay(a);
-	const y = fromEpochDay(b);
-	return x.year === y.year && x.month === y.month;
 }
 
 export function dueDay(
