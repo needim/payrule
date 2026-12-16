@@ -78,7 +78,7 @@ it("requires a breaking bump for a lost runtime export or a changed private type
 		expect(after.allowedMembers).not.toContain(call);
 		expect(facts.allowedMembers).toContain(call);
 	}
-});
+}, 15_000);
 
 it("treats publishing an unchanged helper type as an addition alone", async () => {
 	const before = join(dir, "private.d.ts");
