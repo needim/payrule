@@ -76,10 +76,11 @@ function* editableDates(
 	const floor = engine
 		.calendar(series.calendar ?? undefined)
 		.addBusinessDays(today, -1);
-	const earlier = new Set<string>();
+	const earlier: string[] = [];
 	for (const { date, moveTo, dueDate } of exceptionsOf(series))
-		if (compareDates(date, floor) < 0 && (moveTo || dueDate)) earlier.add(date);
-	yield* [...earlier].sort(compareDates);
+		if (compareDates(date, floor) < 0 && (moveTo || dueDate))
+			earlier.push(date);
+	yield* earlier.sort(compareDates);
 	yield* plan.originals(floor);
 }
 
@@ -119,23 +120,26 @@ function firstEditable(
 	let original: string | null = null;
 	let active: string | null = null;
 	let unpaid: string | null = null;
-	let amount = entry.amount;
-	// Following edits start in original order, but a roll or a move can leave
-	// a payment due today long after its original date.
+	let displayed: EntryOccurrence | undefined;
 	for (const row of editablePayments(engine, entry.series, today)) {
 		if (!row || compareDates(row.dueDate, today) < 0) continue;
 		const date = row.originalDate;
-		if (rescheduling && compareDates(date, today) < 0 && row.moved) continue;
-		original ??= date;
+		// An earlier installment moved into this period can supply the form's
+		// price, but keeps its own date and terms when the cadence changes.
+		const eligible =
+			!rescheduling || !row.moved || compareDates(date, today) >= 0;
+		if (eligible) original ??= date;
 		if (row.cancelled) continue;
 		// Prefer the first unpaid price, falling back to the first active one.
-		if (!active || !row.patch?.paid) amount = row.patch?.amount ?? entry.amount;
+		if (!displayed || (displayed.patch?.paid && !row.patch?.paid))
+			displayed = row;
+		if (!eligible) continue;
 		active ??= date;
 		if (row.patch?.paid) continue;
 		unpaid = date;
 		break;
 	}
-	return { original, active, unpaid, amount };
+	return { original, active, unpaid, displayed };
 }
 
 export const nextPayment = (
@@ -165,7 +169,8 @@ export function draftOf(
 			amount = amountOn(engine, entry, start);
 			start = oneOffDate(engine, entry);
 		} else {
-			amount = firstEditable(engine, entry, today).amount;
+			amount =
+				firstEditable(engine, entry, today).displayed?.patch?.amount ?? amount;
 		}
 	}
 	return {
@@ -302,22 +307,21 @@ function prepareEntry(
 	};
 	const repeatChanged = plan.repeat !== entry.plan.repeat;
 	const rollChanged = plan.roll !== entry.plan.roll;
-	const current = firstEditable(engine, entry, today);
-	if (!current.active) return { saved: base };
-	// A new cadence starts at the next original. Earlier installments moved
-	// into that period keep their dates and their own terms.
 	const {
 		original: from,
 		active,
 		unpaid: priceDate,
-	} = repeatChanged ? firstEditable(engine, entry, today, true) : current;
+		displayed,
+	} = firstEditable(engine, entry, today, repeatChanged);
+	if (!displayed) return { saved: base };
 	if (!from || !active) throw new PriceConflict("schedule");
 	// A bulk price starts with the next unpaid installment. The schedule
 	// still has to carry any earlier cancellations or payments along with it.
 	const selected = priceDate ?? active;
-	const amountChanged = draft.amount !== current.amount;
+	const amountChanged =
+		draft.amount !== (displayed.patch?.amount ?? entry.amount);
 	if (amountChanged && !priceDate)
-		throw new PriceConflict(current.unpaid ? "schedule" : "paid");
+		throw new PriceConflict(displayed.patch?.paid ? "paid" : "schedule");
 	const priced = amountChanged
 		? changeAmount(engine, entry, selected, draft.amount, "following", today)
 		: entry;
