@@ -354,6 +354,10 @@ export function save(
 					status:
 						source === expected || source === normalized ? "outdated" : "stale",
 				};
+			// A receipt from another tab can reach localStorage after the lock
+			// changes hands. Keep migrations in memory until the first real edit.
+			if (current !== null && source === normalized)
+				return { status: "saved", source: current };
 			localStorage.setItem(KEY, source);
 		}
 		return { status: "saved", source };

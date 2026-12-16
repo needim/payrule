@@ -6,6 +6,7 @@ import {
 	initialState,
 	keepPending,
 	ledgerChanged,
+	ledgerOf,
 	load,
 	reduce,
 	save,
@@ -697,7 +698,7 @@ it("refuses a stale tab's settings even if it opened a valid ledger", () => {
 	}
 });
 
-it("treats normalization as a clean load but protects edits and recovered drafts", () => {
+it("persists defaults with the first edit and protects concurrent receipts and drafts", () => {
 	const original = JSON.stringify({ entries: [bill], lang: "en" });
 	let stored = original;
 	let pending: string | null = null;
@@ -716,6 +717,10 @@ it("treats normalization as a clean load but protects edits and recovered drafts
 		const clean = load(today);
 		const removed = reduce(clean, { type: "remove", id: bill.id });
 		const undo = reduce(removed, { type: "undo" });
+		for (const state of [clean, undo])
+			expect(save(state)).toEqual({ status: "saved", source: original });
+		expect(setItem).not.toHaveBeenCalled();
+
 		const changed = reduce(clean, { type: "lang", lang: "tr" });
 		keepPending(changed, original);
 		const recovered = load(today);
@@ -725,6 +730,7 @@ it("treats normalization as a clean load but protects edits and recovered drafts
 		expect(save(reduce(clean, { type: "put", entry: paid })).status).toBe(
 			"saved",
 		);
+		expect(JSON.parse(stored).reminder).toEqual(DEFAULT_REMINDER);
 		expect(save(clean).status).toBe("outdated");
 		expect(save(undo).status).toBe("outdated");
 		for (const state of [removed, changed, recovered])
@@ -762,7 +768,8 @@ it("keeps a pending receipt when another tab only writes the same migration", ()
 			const paid = markPaid(makeEngine(true), bill, today, true);
 			const edit = reduce(second, { type: "put", entry: paid });
 			if (reload === "before") keepPending(edit, original);
-			expect(save(first).status).toBe("saved");
+			// A tab running the previous build still writes defaults on load.
+			stored = JSON.stringify(ledgerOf(first));
 			expect(JSON.parse(stored).reminder).toEqual(DEFAULT_REMINDER);
 			if (reload === "after") keepPending(edit, original);
 			const draft = reload === "none" ? edit : load(today);
