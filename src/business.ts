@@ -7,12 +7,7 @@ import {
 	toEpochDay,
 } from "./calendar";
 import { invalidValue, PayruleError, quotedValue } from "./errors";
-import {
-	type HolidayRule,
-	MAX_SUBSTITUTE,
-	nearestWeekday,
-	ruleHolidays,
-} from "./holidays";
+import { type HolidayRule, MAX_SUBSTITUTE, ruleHolidays } from "./holidays";
 import { CalendarSearchError, NARROW_WINDOW } from "./search";
 
 /** Weekend days and holidays of one place. */
@@ -100,7 +95,7 @@ export interface YearlyHolidays {
 }
 
 /** The last day a calendar's holidays can stop repeating on: see `BusinessCalendar.horizon`. */
-function horizonOf(holidays: readonly EpochDay[], yearly: YearlyHolidays) {
+function horizonOf(holidays: Iterable<EpochDay>, yearly: YearlyHolidays) {
 	let last = Number.NEGATIVE_INFINITY;
 	for (const day of holidays) last = Math.max(last, day);
 	for (const rule of yearly.rules)
@@ -153,17 +148,7 @@ export function createBusinessCalendar(
 		});
 	// Only rules request substitutes. Looking back for pending requests must not
 	// require holiday data for years in which we never check an available day.
-	const own = byYearCache((year) => {
-		const fixed: EpochDay[] = [];
-		const next: EpochDay[] = [];
-		for (const { day, observed } of ruleHolidays(rules, year)) {
-			fixed.push(day);
-			if (observed === "none" || !isWeekend(day)) continue;
-			if (observed === "nearest") fixed.push(nearestWeekday(day, isWeekend));
-			else next.push(day);
-		}
-		return { fixed, next };
-	});
+	const own = byYearCache((year) => ruleHolidays(rules, year, isWeekend));
 	// Easter offsets and nearest weekdays can cross into the adjacent civil year. Providers
 	// have the same one-year allowance. Index by actual date before assigning substitutes.
 	const fixedDays = byYearCache((year) => {
@@ -273,7 +258,7 @@ export function createBusinessCalendar(
 		isBusinessDay: (day) => !isWeekend(day) && !isHoliday(day),
 		covers: yearly.covers,
 		horizon:
-			horizonOf([...holidaySet], yearly) +
+			horizonOf(holidaySet, yearly) +
 			(hasNext ? 4 * MAX_SUBSTITUTE : MAX_SUBSTITUTE),
 		irregular:
 			byYear !== null || rules.some((r) => "easter" in r && r.easter != null),

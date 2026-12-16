@@ -188,27 +188,28 @@ function actualDay(rule: HolidayRule, year: number): EpochDay | null {
 /** How far after its day a holiday's substitute day is looked for. */
 export const MAX_SUBSTITUTE = 366;
 
-/** A holiday a rule gives, on its own day, and where it is kept when that is a weekend. */
-export interface RuleHoliday {
-	day: EpochDay;
-	observed: HolidayObserved;
-}
-
-/** The holidays the rules give in one year, on their own days. */
+/** Nearest weekdays are fixed. Each "next" request still needs a distinct
+ * free day, possibly in another year, once all fixed holidays are known. */
 export function ruleHolidays(
 	rules: readonly HolidayRule[],
 	year: number,
-): RuleHoliday[] {
-	const found: RuleHoliday[] = [];
+	isWeekend: (day: EpochDay) => boolean,
+): { fixed: EpochDay[]; next: EpochDay[] } {
+	const fixed: EpochDay[] = [];
+	const next: EpochDay[] = [];
 	for (const rule of rules) {
 		const day = actualDay(rule, year);
-		if (day !== null) found.push({ day, observed: rule.observed ?? "none" });
+		if (day === null) continue;
+		fixed.push(day);
+		if (!isWeekend(day)) continue;
+		if (rule.observed === "nearest") fixed.push(nearestWeekday(day, isWeekend));
+		if (rule.observed === "next") next.push(day);
 	}
-	return found;
+	return { fixed, next };
 }
 
 /** The nearest weekday, preferring the later one at equal distances. */
-export function nearestWeekday(
+function nearestWeekday(
 	day: EpochDay,
 	isWeekend: (day: EpochDay) => boolean,
 ): EpochDay {
