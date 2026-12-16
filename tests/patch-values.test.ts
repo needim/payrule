@@ -1,6 +1,6 @@
 /// <reference types="node" />
 import { runInNewContext } from "node:vm";
-import { Temporal } from "temporal-polyfill";
+import { Temporal } from "temporal-polyfill/full";
 import { describe, expect, it } from "vite-plus/test";
 import { createEngine, PayruleError, type Series } from "../src";
 
