@@ -203,6 +203,12 @@ export interface CompiledSeries<D = string, P = Record<string, unknown>> {
 	orphans(): Orphan<D>[];
 }
 
+type ReminderQuery<D, P> = (
+	from: EpochDay,
+	to: EpochDay,
+	add: (day: EpochDay, reminder: Reminder<D, P>) => void,
+) => void;
+
 /** Internal query by epoch days, used by the engine to query multiple series without re-reading dates. */
 export const DAYS: unique symbol = Symbol("payrule.days");
 
@@ -212,6 +218,7 @@ export interface InternalSeries<D, P> extends CompiledSeries<D, P> {
 			adapter: DateAdapter<D>,
 			write: (day: EpochDay) => D,
 		): InternalSeries<D, P>;
+		reminderQuery(options: ReminderOptions): ReminderQuery<D, P>;
 		collect: RangeIndex<P>["collect"];
 		navigate: RangeIndex<P>["collect"];
 		mayHaveRelocation: RangeIndex<P>["mayHaveRelocation"];
@@ -363,69 +370,80 @@ function seriesView<D, P>(
 		},
 
 		reminders(options) {
-			const plan = prepareReminders(options, calendar);
+			const query = reminderQuery(options);
 			return {
 				between(from, to) {
-					const rangeStart = read(from, "from");
-					const rangeEnd = read(to, "to");
-					if (rangeStart > rangeEnd) return [];
-					const found: { day: EpochDay; hit: Found<P>; before: number }[] = [];
-					for (const before of plan.before) {
-						const business = plan.unit === "businessDays" && before > 0;
-						let lo = rangeStart;
-						let hi = rangeEnd;
-						// A positive business-day offset can only land on an open
-						// day. A zero offset keeps the due date, even on a weekend.
-						if (business) {
-							({ lo, hi } = weekdayWindow(lo, hi, calendar));
-							if (lo > hi) continue;
-						}
-						// During a gap or after the final payment, a long grace
-						// period can overstate the range of dues by centuries.
-						// Bound the search with the actual remaining dues.
-						const through = hi + before * MAX_RUN;
-						// Test a fixed due date in isolation before consulting the
-						// calendar of an original moved in from another year.
-						const canRemind = (due: EpochDay) => {
-							const { first, last } = plan.window(lo, hi, before, due, due);
-							return first <= due && due <= last;
-						};
-						const reminder = business ? { lo, hi, before } : undefined;
-						const dues = (first: EpochDay, last: EpochDay) =>
-							collect(first, last, { kind: "reminders", reminder });
-						const candidates =
-							reminder &&
-							!index.mayHaveLaterPayment(reminder, through, canRemind)
-								? dues(lo + before, through)
-								: null;
-						if (candidates?.length === 0) continue;
-						const { first, last } = plan.window(
-							lo,
-							hi,
-							before,
-							candidates?.[0]?.day ?? searchFrom,
-							candidates?.at(-1)?.day ?? searchTo,
-						);
-						if (first > last) continue;
-						for (const hit of candidates ?? dues(first, last)) {
-							if (hit.day < first || hit.day > last) continue;
-							const day = plan.day(hit.day, before);
-							found.push({ day, hit, before });
-						}
-					}
-					found.sort(
-						(a, b) => a.day - b.day || a.hit.original - b.hit.original,
+					const rows: Reminder<D, P>[] = [];
+					query(read(from, "from"), read(to, "to"), (_, reminder) =>
+						rows.push(reminder),
 					);
-					return found.map(({ day, hit, before }) => ({
-						...build(hit),
-						reminderDate: write(day),
-						before,
-						unit: plan.unit,
-					}));
+					return rows;
 				},
 			};
 		},
 	};
+
+	// Retain the sort day for multi-series queries. An adapter date is
+	// only needed when emitting the reminder to the caller.
+	function reminderQuery(options: ReminderOptions): ReminderQuery<D, P> {
+		const plan = prepareReminders(options, calendar);
+		return (rangeStart, rangeEnd, add) => {
+			if (rangeStart > rangeEnd) return;
+			const found: { day: EpochDay; hit: Found<P>; before: number }[] = [];
+			for (const before of plan.before) {
+				const business = plan.unit === "businessDays" && before > 0;
+				let lo = rangeStart;
+				let hi = rangeEnd;
+				// A positive business-day offset can only land on an open
+				// day. A zero offset keeps the due date, even on a weekend.
+				if (business) {
+					({ lo, hi } = weekdayWindow(lo, hi, calendar));
+					if (lo > hi) continue;
+				}
+				// During a gap or after the final payment, a long grace
+				// period can overstate the range of dues by centuries.
+				// Bound the search with the actual remaining dues.
+				const through = hi + before * MAX_RUN;
+				// Test a fixed due date in isolation before consulting the
+				// calendar of an original moved in from another year.
+				const canRemind = (due: EpochDay) => {
+					const { first, last } = plan.window(lo, hi, before, due, due);
+					return first <= due && due <= last;
+				};
+				const reminder = business ? { lo, hi, before } : undefined;
+				const dues = (first: EpochDay, last: EpochDay) =>
+					collect(first, last, { kind: "reminders", reminder });
+				const candidates =
+					reminder && !index.mayHaveLaterPayment(reminder, through, canRemind)
+						? dues(lo + before, through)
+						: null;
+				if (candidates?.length === 0) continue;
+				const { first, last } = plan.window(
+					lo,
+					hi,
+					before,
+					candidates?.[0]?.day ?? searchFrom,
+					candidates?.at(-1)?.day ?? searchTo,
+				);
+				if (first > last) continue;
+				for (const hit of candidates ?? dues(first, last)) {
+					if (hit.day < first || hit.day > last) continue;
+					const day = plan.day(hit.day, before);
+					found.push({ day, hit, before });
+				}
+			}
+			found.sort((a, b) => a.day - b.day || a.hit.original - b.hit.original);
+			for (const { day, hit, before } of found) {
+				add(day, {
+					...build(hit),
+					reminderDate: write(day),
+					before,
+					unit: plan.unit,
+				});
+			}
+		};
+	}
+
 	function orphansWhere(include: (day: EpochDay) => boolean) {
 		const result: Orphan<D>[] = [];
 		for (const day of [...exceptions.keys()].sort((a, b) => a - b)) {
@@ -449,6 +467,7 @@ function seriesView<D, P>(
 					? compiled
 					: seriesView(timeline, index, target, writer);
 			},
+			reminderQuery,
 			collect,
 			navigate,
 			mayHaveRelocation: index.mayHaveRelocation,

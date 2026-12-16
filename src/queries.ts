@@ -38,17 +38,21 @@ export function queries<D>(
 	dateOf: (day: EpochDay) => D,
 	adapter: DateAdapter<D>,
 ): Pick<Engine<D>, "between" | "remindersBetween" | "upcoming"> {
+	// Spreading a compiled series copies its symbol even when the caller
+	// replaces a query. Only use the internal dates for the original method.
+	const dayView = <P>(
+		plan: Partial<InternalSeries<D, P>>,
+		method: "between" | "reminders",
+	) => {
+		const internal = plan[DAYS];
+		return internal && internal[method] === plan[method]
+			? internal.view(adapter, dateOf)[DAYS]
+			: undefined;
+	};
 	const prepare = <K, P>(items: Iterable<KeyedSeries<K, D, P>>) =>
 		Array.from(items, ({ key, series }) => {
 			const plan = isCompiled(series) ? series : compile(series);
-			const internal = (plan as Partial<InternalSeries<D, P>>)[DAYS];
-			// Spreading a compiled series copies its symbol even when the caller
-			// replaces between to filter the payments that should be visible.
-			const days =
-				internal && internal.between === plan.between
-					? internal.view(adapter, dateOf)[DAYS]
-					: undefined;
-			return { key, series: plan, days };
+			return { key, series: plan, days: dayView(plan, "between") };
 		});
 
 	return {
@@ -63,7 +67,9 @@ export function queries<D>(
 			to: D,
 			options: ReminderOptions = { before: [0] },
 		) {
-			if (toDay(from, "from") > toDay(to, "to")) return [];
+			const lo = toDay(from, "from");
+			const hi = toDay(to, "to");
+			if (lo > hi) return [];
 			const found: { day: EpochDay; key: K; reminder: Reminder<D, P> }[] = [];
 			for (const { key, series, reminders } of items) {
 				const settings = reminders ?? options;
@@ -73,18 +79,17 @@ export function queries<D>(
 					continue;
 				}
 				const compiled = isCompiled(series) ? series : compile(series);
-				const internal = (compiled as Partial<InternalSeries<D, P>>)[DAYS];
-				const plan =
-					internal && internal.reminders === compiled.reminders
-						? internal.view(adapter, dateOf)
-						: compiled;
-				const schedule = plan.reminders(settings);
-				for (const reminder of schedule.between(from, to))
-					found.push({
-						day: toDay(reminder.reminderDate, "reminderDate"),
-						key,
-						reminder,
-					});
+				const days = dayView(compiled, "reminders");
+				const add = (day: EpochDay, reminder: Reminder<D, P>) => {
+					found.push({ day, key, reminder });
+				};
+				if (days) {
+					const query = days.reminderQuery(settings);
+					query(lo, hi, add);
+				} else {
+					for (const reminder of compiled.reminders(settings).between(from, to))
+						add(toDay(reminder.reminderDate, "reminderDate"), reminder);
+				}
 			}
 			found.sort((a, b) => a.day - b.day);
 			return found.map(({ key, reminder }) => ({ ...reminder, key }));

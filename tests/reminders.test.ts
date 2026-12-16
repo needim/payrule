@@ -4,6 +4,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { cases } from "../scripts/release/corpus";
 import {
 	createEngine,
+	isoDateAdapter,
 	type Reminder,
 	type ReminderOptions,
 	type Series,
@@ -627,6 +628,53 @@ describe("reminders counted back from the final due date", () => {
 		expect(engine.remindersBetween([{ key: "off", series }], due, due)).toEqual(
 			[],
 		);
+	});
+
+	it("orders a custom reminder by the date returned by the caller", () => {
+		const plan = engine.compile({ start: due });
+		const early = { ...plan, reminders: () => plan.reminders({ before: [1] }) };
+		const rows = engine.remindersBetween(
+			[
+				{ key: 1, series: plan },
+				{ key: 2, series: early },
+			],
+			"2026-11-01",
+			due,
+		);
+		expect(rows.map((r) => [r.key, r.reminderDate])).toEqual([
+			[2, "2026-11-01"],
+			[1, due],
+		]);
+	});
+
+	it("reads only the query boundaries when merging compiled reminders", () => {
+		const reads: string[] = [];
+		const local = createEngine({
+			adapter: {
+				...isoDateAdapter,
+				toParts(date: string) {
+					reads.push(date);
+					return isoDateAdapter.toParts(date);
+				},
+			},
+		});
+		const series = engine.compile({ start: due });
+		const rows = local.remindersBetween(
+			[
+				{ key: 1, series },
+				{ key: 2, series },
+			],
+			holiday,
+			due,
+			{ before: [1, 0] },
+		);
+		expect(rows.map((r) => [r.reminderDate, r.key])).toEqual([
+			["2026-11-01", 1],
+			["2026-11-01", 2],
+			[due, 1],
+			[due, 2],
+		]);
+		expect(reads).toEqual([holiday, due]);
 	});
 
 	it("merges definitions and compiled series with their own calendars, defaults and overrides", () => {
