@@ -15,6 +15,21 @@ const PAIR_DAYS = 15;
 /** The longest move of a whole schedule that still reads as a move: a yearly payment's month. */
 const MAX_SHIFT = 366;
 
+// Match on shifted dates, breaking equal distances toward a later payment.
+// Each list is sorted by day, then by original. If the preceding day wins,
+// its first payment can be far back in a run of ties.
+function nearest<P>(rows: Found<P>[], target: EpochDay, preferLater: boolean) {
+	const i = boundary(rows, (row) => row.day < target);
+	const before = rows[i - 1]?.day ?? -Infinity;
+	const after = rows[i]?.day ?? Infinity;
+	const earlier = target - before;
+	const later = after - target;
+	if (Math.min(earlier, later) > PAIR_DAYS) return undefined;
+	return later < earlier || (preferLater && later === earlier)
+		? rows[i]
+		: rows[boundary(rows, (row) => row.day < before)];
+}
+
 export function compareSeries<D>(
 	compile: <P>(s: Series<D, P>) => InternalSeries<D, P>,
 	toDay: ReadDay<D>,
@@ -128,9 +143,7 @@ export function compareSeries<D>(
 		const now = compile(after);
 		const day = (date: D) => toDay(date, "date");
 		const all = { includeCancelled: true };
-		const olds = new Map(
-			old.between(from, to, all).map((o) => [day(o.originalDate), o]),
-		);
+		const olds = old.between(from, to, all);
 		const news = new Map(
 			now.between(from, to, all).map((o) => [day(o.originalDate), o]),
 		);
@@ -152,7 +165,8 @@ export function compareSeries<D>(
 		// By original date: in the range on either side, the other looked up wherever it is.
 		// Whether an occurrence in the range has no counterpart by original date: only such
 		// a one can be removed, added, or in a pair with one that is.
-		for (const [original, o] of olds) {
+		for (const o of olds) {
+			const original = day(o.originalDate);
 			const match = news.get(original) ?? now.occurrence(o.originalDate);
 			news.delete(original);
 			if (!match) result.removed.push(o);
@@ -306,39 +320,17 @@ export function compareSeries<D>(
 			gone = lone(old, now, lo, hi);
 			come = lone(now, old, lo, hi);
 		}
-		// Both lists are in date order. The nearest of `among` to a day, at most PAIR_DAYS
-		// away: its place in the list, or -1. Of two as near, the later one when `later`.
-		// The old ones where the shift puts them, to compare with the new ones' days.
-		const goneDays = gone.map((o) => o.day + shift);
-		const comeDays = come.map((o) => o.day);
-		const nearest = (d: EpochDay, among: EpochDay[], later: boolean) => {
-			const lo = boundary(among, (day) => day < d);
-			const after = among[lo] ?? Number.POSITIVE_INFINITY;
-			const before = among[lo - 1] ?? Number.NEGATIVE_INFINITY;
-			const takeAfter = later
-				? after - d <= d - before
-				: after - d < d - before;
-			const found = takeAfter ? after : before;
-			if (Math.abs(found - d) > PAIR_DAYS) return -1;
-			// Several on one day: the first of them, the one with the earliest original date.
-			let k = takeAfter ? lo : lo - 1;
-			while (among[k - 1] === found) k--;
-			return k;
-		};
 		const paired = new Set<Found<P>>();
-		gone.forEach((o, k) => {
-			// A tie reads as a payment that moved later.
-			const at = nearest(goneDays[k] as EpochDay, comeDays, true);
-			const match = come[at];
-			if (!match || nearest(comeDays[at] as EpochDay, goneDays, false) !== k)
-				return;
+		for (const o of gone) {
+			const match = nearest(come, o.day + shift, true);
+			if (!match || nearest(gone, match.day - shift, false) !== o) continue;
 			paired.add(o).add(match);
 			if (inRange(o) || inRange(match))
 				result.changed.push({
 					before: old[DAYS].build(o),
 					after: now[DAYS].build(match),
 				});
-		});
+		}
 		result.removed = gone
 			.filter((o) => inRange(o) && !paired.has(o))
 			.map(old[DAYS].build);
