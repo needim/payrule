@@ -78,9 +78,73 @@ async function visit(
 	}
 	const page = await context.newPage();
 	await page.goto(path);
-	await page.locator(demo ? ".mw-app" : ".ledger-pane").waitFor();
+	const app = demo
+		? ".mw-app"
+		: path.startsWith("/playground/")
+			? ".ledger-pane"
+			: ".site-main";
+	await page.locator(app).waitFor();
 	return page;
 }
+
+void test("the mobile docs menu scrolls to section links independently of the page", async (t) => {
+	const page = await visit(t, "/api/");
+	await page.setViewportSize({ width: 320, height: 568 });
+	const rail = page.locator("#site-rail");
+	const menu = page.locator(".menu-button");
+	await menu.click();
+	await rail.waitFor();
+	assert.equal(await menu.getAttribute("aria-expanded"), "true");
+
+	await page.mouse.move(160, 380);
+	await page.mouse.wheel(0, 3000);
+	await page.waitForFunction(() => {
+		const rail = document.getElementById("site-rail");
+		return rail && rail.scrollTop > 0;
+	});
+	assert.equal(await page.evaluate(() => window.scrollY), 0);
+
+	const link = rail
+		.getByRole("navigation", { name: "On this page" })
+		.locator(".site-index-item > a")
+		.last();
+	const hash = await link.getAttribute("href");
+	assert(hash);
+	await link.click();
+	await rail.waitFor({ state: "hidden" });
+	assert.equal(new URL(page.url()).hash, hash);
+	assert((await page.evaluate(() => window.scrollY)) > 0);
+
+	await menu.click();
+	await page.keyboard.press("Escape");
+	await rail.waitFor({ state: "hidden" });
+	assert(await menu.evaluate((el) => document.activeElement === el));
+});
+
+void test("the 320px playground fits its toolbar and payment rows", async (t) => {
+	const page = await visit(t, "/playground/");
+	await page.setViewportSize({ width: 320, height: 568 });
+	await page.evaluate(() => document.fonts.ready);
+	assert(
+		await page.evaluate(
+			() => document.documentElement.scrollWidth === innerWidth,
+		),
+	);
+	await page.getByRole("button", { name: "More stories" }).click();
+	await page
+		.getByRole("menuitem", { name: "Credit card on the 15th" })
+		.waitFor();
+	await page.keyboard.press("Escape");
+
+	const row = page.locator(".ledger-table tr[tabindex='0']").first();
+	assert(
+		await row.evaluate((el) =>
+			[...el.querySelectorAll("td:not(.cell-due), .badges")].every(
+				(cell) => cell.scrollWidth <= cell.clientWidth,
+			),
+		),
+	);
+});
 
 async function firstCourseStep(t: TestContext) {
 	const page = await visit(t, "/playground/#sample=course-fees");
