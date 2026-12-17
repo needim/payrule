@@ -1076,6 +1076,18 @@ button.code-copy {
 	}
 }
 
+@media (max-width: 360px) {
+	.prose .example-table {
+		font-size: 12px;
+	}
+	.prose .example-table :is(th, td) {
+		padding-left: 8px;
+	}
+	.prose .example-table .example-amount {
+		padding-right: 8px;
+	}
+}
+
 /* The filter over a household's table: on the table's own ground, split from it by a hairline. */
 .example-bar {
 	display: flex;
@@ -1108,6 +1120,7 @@ button.code-copy {
 
 .try-control {
 	display: flex;
+	min-width: 0;
 	flex-wrap: wrap;
 	align-items: center;
 	gap: 6px 10px;
@@ -1117,6 +1130,14 @@ button.code-copy {
 .try-control [data-slot="segmented-control"] {
 	max-width: 100%;
 	overflow-x: auto;
+}
+
+@media (max-width: 420px) {
+	.try-control [data-slot="segmented-control"]:has(button:nth-of-type(4)) {
+		display: grid;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		width: 100%;
+	}
 }
 
 .try-label {
@@ -2576,6 +2597,20 @@ button.btn-dashed {
 	}
 	.rvr-pin::before {
 		display: none;
+	}
+}
+
+@media (max-width: 389px) {
+	.prose .rvr-row,
+	.prose .rvr-row.is-computed {
+		writing-mode: vertical-rl;
+		height: 40px;
+		width: 100%;
+		font-size: 11px;
+		letter-spacing: normal;
+	}
+	.rvr-axis > :last-child {
+		justify-self: end;
 	}
 }
 
