@@ -2349,9 +2349,8 @@ tr.divider .from {
 }
 
 @container ledger (max-width: 559px) {
-	/* The ledger drops Due on a phone (the details dialog has it), so the amount and status fit.
-	   The column gets no width and its cells no content: they stay in place, so the other
-	   columns keep theirs. (Safari ignores `visibility: collapse` on a column.) */
+	/* The due date sits below the original date. Keep the empty column at zero width
+	   because Safari ignores `visibility: collapse` on a column. */
 	.col-due {
 		width: 0;
 	}
@@ -2383,6 +2382,10 @@ tr.divider .from {
 	.col-status {
 		width: 100px; /* "Cancelled" */
 	}
+	.ledger-table :is(.date, .due-under, .amount) {
+		white-space: normal;
+		overflow-wrap: anywhere;
+	}
 	:where(table.ledger-table) td:first-child,
 	:where(table.ledger-table) th:first-child {
 		padding-left: 12px;
@@ -2401,6 +2404,27 @@ tr.divider .from {
 	}
 	:where(table.ledger-table) td:last-child .badges {
 		padding-right: 0;
+	}
+}
+
+@container ledger (max-width: 380px) {
+	.col-n {
+		width: 44px;
+	}
+	.col-amount {
+		width: 84px;
+	}
+	.col-status {
+		width: 88px;
+	}
+	.ledger-table :is(td, th):last-child {
+		padding-inline: 6px;
+	}
+	.ledger-table td :is(.date, .amount) {
+		font-size: 12px;
+	}
+	.ledger-table .row-marks {
+		margin-left: 3px;
 	}
 }
 
@@ -3691,6 +3715,25 @@ table.flow .running {
 @media (max-width: 560px) {
 	.topbar .lead-icon {
 		display: none;
+	}
+}
+
+@media (max-width: 380px) {
+	.topbar :is(.share-trigger, .reset-trigger) {
+		width: 40px;
+		justify-content: center;
+	}
+	.topbar :is(.share-trigger, .reset-trigger) .lead-icon {
+		display: block;
+		margin: 0;
+		color: inherit;
+	}
+	.topbar :is(.share-trigger, .reset-trigger) span,
+	.topbar .share-trigger svg:not(.lead-icon) {
+		display: none;
+	}
+	.topbar .split > .button {
+		width: 36px;
 	}
 }
 

@@ -95,10 +95,12 @@ export function MobileBar({
 
 export function Rail({
 	open,
+	onSelect,
 	toc,
 	active,
 }: {
 	open: boolean;
+	onSelect: () => void;
 	toc: Heading[];
 	/** The heading being read. */
 	active: string | undefined;
@@ -132,6 +134,19 @@ export function Rail({
 			id="site-rail"
 			className={open ? "site-rail is-open" : "site-rail"}
 			aria-label="Site"
+			onClick={(event) => {
+				if (
+					open &&
+					event.button === 0 &&
+					!event.metaKey &&
+					!event.ctrlKey &&
+					!event.altKey &&
+					!event.shiftKey &&
+					event.target instanceof Element &&
+					event.target.closest("a[href]:not([target])")
+				)
+					onSelect();
+			}}
 		>
 			<div className="site-rail-head">
 				<Wordmark />
@@ -187,6 +202,7 @@ export function Rail({
 			{groups.length > 0 && (
 				// Keyed by page, so the entrance plays again on every navigation.
 				<nav key={path} className="site-index" aria-label="On this page">
+					<p className="site-rail-label mobile-index-label">On this page</p>
 					<ol>
 						{groups.map(({ h, label, children }, i) => {
 							const unfolded = h.id === section;

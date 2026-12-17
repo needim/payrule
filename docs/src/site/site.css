@@ -281,6 +281,10 @@
 }
 
 /* The page's sections, numbered in mono: 01 Rules, 02 Months. */
+.mobile-index-label {
+	display: none;
+}
+
 .site-index ol {
 	display: flex;
 	flex-direction: column;
@@ -2194,8 +2198,10 @@ button.btn-dashed {
 
 @media (max-width: 860px) {
 	:root:not(.playground-page) {
-		--bar: 57px;
+		--bar: calc(57px + env(safe-area-inset-top, 0px));
 		--gutter: 16px;
+		--site-left: max(var(--gutter), env(safe-area-inset-left, 0px));
+		--site-right: max(var(--gutter), env(safe-area-inset-right, 0px));
 	}
 	.site-bar {
 		position: sticky;
@@ -2205,7 +2211,7 @@ button.btn-dashed {
 		align-items: center;
 		justify-content: space-between;
 		height: var(--bar);
-		padding: 0 16px;
+		padding: env(safe-area-inset-top, 0px) var(--site-right) 0 var(--site-left);
 		border-bottom: 1px solid var(--border);
 		background: var(--background);
 	}
@@ -2215,10 +2221,11 @@ button.btn-dashed {
 	.site-bar-tools {
 		display: flex;
 		align-items: center;
-		gap: 8px;
+		gap: 6px;
 	}
-	.site-bar button.search-button {
-		width: 34px;
+	.site-bar button:is(.search-button, .menu-button) {
+		width: 44px;
+		height: 44px;
 		padding: 0;
 		justify-content: center;
 	}
@@ -2235,13 +2242,36 @@ button.btn-dashed {
 	/* Open, the rail covers the page below the bar. */
 	.site-rail.is-open {
 		position: fixed;
-		inset: var(--bar) 0 0;
+		inset: var(--bar) 0 auto;
 		z-index: 9;
 		display: flex;
-		height: auto;
-		padding: 24px 16px calc(28px + env(safe-area-inset-bottom, 0px));
+		view-transition-name: none;
+		height: calc(100vh - var(--bar));
+		height: calc(100dvh - var(--bar));
+		gap: 22px;
+		padding: 20px var(--site-right)
+			calc(24px + env(safe-area-inset-bottom, 0px)) var(--site-left);
 		border-right: 0;
 		background: var(--background);
+		scrollbar-width: thin;
+		scrollbar-color: var(--input) transparent;
+	}
+	.site-rail.is-open > * {
+		flex-shrink: 0;
+	}
+	.site-rail.is-open :is(.site-pages, .site-rail-meta, .site-index) a {
+		align-content: center;
+		min-height: 36px;
+	}
+	.site-rail.is-open .site-index a {
+		color: var(--muted-foreground);
+		font-size: 14px;
+	}
+	.site-rail.is-open .site-index a[aria-current="location"] {
+		color: var(--foreground);
+	}
+	.mobile-index-label {
+		display: block;
 	}
 	/* The bar above already has the mark and search. */
 	.site-rail.is-open .site-rail-head {
@@ -2250,6 +2280,9 @@ button.btn-dashed {
 	html.menu-open {
 		overflow: hidden;
 	}
+	.site-column {
+		padding-inline: var(--site-left) var(--site-right);
+	}
 	.site-main {
 		padding: 36px 0 64px;
 	}
@@ -2257,7 +2290,7 @@ button.btn-dashed {
 		padding-top: 44px;
 	}
 	.display {
-		font-size: 34px;
+		font-size: clamp(30px, 8.5vw, 34px);
 	}
 	.prose h1 {
 		font-size: 28px;
@@ -2281,6 +2314,25 @@ button.btn-dashed {
 	}
 	.search-foot {
 		display: none;
+	}
+}
+
+@media (max-width: 560px) {
+	.home {
+		padding-top: 32px;
+	}
+	.home-hero {
+		padding-bottom: 32px;
+	}
+	.home-section {
+		padding-block: 32px 36px;
+	}
+	.home-section-body {
+		margin-top: 22px;
+	}
+	.prose h2 {
+		margin-top: 36px;
+		padding-top: 28px;
 	}
 }
 

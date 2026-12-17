@@ -65,14 +65,22 @@ export function Layout({
 
 	// An open menu holds the page still and closes on Escape.
 	useEffect(() => {
-		document.documentElement.classList.toggle("menu-open", menuOpen);
 		if (!menuOpen) return;
-		const onKey = (event: KeyboardEvent) => {
-			if (event.key === "Escape") setMenuOpen(false);
+		document.documentElement.classList.add("menu-open");
+		const desktop = window.matchMedia("(min-width: 861px)");
+		const onResize = () => {
+			if (desktop.matches) setMenuOpen(false);
 		};
+		const onKey = (event: KeyboardEvent) => {
+			if (event.key !== "Escape" || event.defaultPrevented) return;
+			setMenuOpen(false);
+			document.querySelector<HTMLButtonElement>(".menu-button")?.focus();
+		};
+		desktop.addEventListener("change", onResize);
 		document.addEventListener("keydown", onKey);
 		return () => {
 			document.documentElement.classList.remove("menu-open");
+			desktop.removeEventListener("change", onResize);
 			document.removeEventListener("keydown", onKey);
 		};
 	}, [menuOpen]);
@@ -93,8 +101,13 @@ export function Layout({
 		<div className="site">
 			<MobileBar open={menuOpen} onToggle={() => setMenuOpen((o) => !o)} />
 			<div className="site-frame">
-				<Rail open={menuOpen} toc={toc} active={active} />
-				<div className="site-column">
+				<Rail
+					open={menuOpen}
+					onSelect={() => setMenuOpen(false)}
+					toc={toc}
+					active={active}
+				/>
+				<div className="site-column" inert={menuOpen}>
 					{variant === "home" ? (
 						<main
 							className="site-main home"

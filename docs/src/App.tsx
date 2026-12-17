@@ -642,9 +642,9 @@ function Playground() {
 				</p>
 				<div className="topbar-actions">
 					<Menu onAction={share}>
-						<MenuTrigger className="button">
+						<MenuTrigger className="button share-trigger" aria-label="Share">
 							<Share2 className="lead-icon" size={14} aria-hidden="true" />
-							Share
+							<span>Share</span>
 							<ChevronDown size={14} aria-hidden="true" />
 						</MenuTrigger>
 						<MenuContent align="end" sideOffset={6} className="share-menu">
@@ -666,7 +666,11 @@ function Playground() {
 							</MenuItem>
 						</MenuContent>
 					</Menu>
-					<Button onClick={reset} aria-label="Start over">
+					<Button
+						className="reset-trigger"
+						onClick={reset}
+						aria-label="Start over"
+					>
 						<RotateCcw className="lead-icon" size={14} aria-hidden="true" />
 						<span className="wide-only">Start over</span>
 						<span className="narrow-only" aria-hidden="true">
