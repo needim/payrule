@@ -2360,6 +2360,9 @@ tr.divider .from {
 	.provisional-under {
 		display: inline-flex;
 	}
+	.cell-due > * {
+		display: none;
+	}
 	.cell-due {
 		max-width: 0;
 		padding: 0 !important;
@@ -2449,7 +2452,10 @@ tr.divider .from {
 	.action-grid {
 		grid-template-columns: minmax(0, 1fr);
 	}
-	.wordmark span {
+}
+
+@media (max-width: 640px) {
+	.wordmark-section {
 		display: none;
 	}
 }
@@ -3441,6 +3447,7 @@ button.day-body:focus-visible {
 
 /* Cash flow */
 .flow-view {
+	container: flow / inline-size;
 	display: flex;
 	flex-direction: column;
 	gap: 16px;
@@ -3937,6 +3944,26 @@ table.flow .running {
 	}
 	.narrow-only {
 		display: inline;
+	}
+}
+
+@container flow (max-width: 380px) {
+	.flow-totals {
+		grid-template-columns: minmax(0, 1fr);
+	}
+	.flow-totals > div {
+		flex-direction: row;
+		justify-content: space-between;
+		align-items: baseline;
+	}
+	.flow-totals > div + div {
+		border-left: 0;
+		border-top: 1px solid var(--border);
+	}
+	.flow-totals dd {
+		white-space: normal;
+		overflow-wrap: anywhere;
+		text-align: right;
 	}
 }
 

@@ -121,7 +121,47 @@ void test("the mobile docs menu scrolls to section links independently of the pa
 	assert(await menu.evaluate((el) => document.activeElement === el));
 });
 
-void test("the 320px playground fits its toolbar and payment rows", async (t) => {
+void test("phone layouts keep the live examples and comparison amounts in view", async (t) => {
+	const page = await visit(t, "/editing/");
+	await page.setViewportSize({ width: 320, height: 568 });
+	await page.evaluate(() => document.fonts.ready);
+	const control = page.locator(".try-control").first();
+	await control.getByText("no edit", { exact: true }).click();
+	assert(
+		await control.evaluate(
+			(el) => el.getBoundingClientRect().right <= innerWidth,
+		),
+	);
+	assert(
+		await page.evaluate(
+			() => document.documentElement.scrollWidth === innerWidth,
+		),
+	);
+
+	for (const [path, selector] of [
+		["/", ".example"],
+		["/getting-started/", ".example"],
+		["/design/", ".rvr-row"],
+	] as const) {
+		await page.goto(path);
+		await page.locator(selector).first().waitFor();
+		await page.evaluate(() => document.fonts.ready);
+		assert(
+			await page
+				.locator(selector)
+				.evaluateAll((cells) =>
+					cells.every(
+						(cell) =>
+							cell.scrollWidth <= cell.clientWidth &&
+							cell.scrollHeight <= cell.clientHeight,
+					),
+				),
+			path,
+		);
+	}
+});
+
+void test("the narrow playground fits its toolbar, payment rows and cash flow", async (t) => {
 	const page = await visit(t, "/playground/");
 	await page.setViewportSize({ width: 320, height: 568 });
 	await page.evaluate(() => document.fonts.ready);
@@ -130,6 +170,14 @@ void test("the 320px playground fits its toolbar and payment rows", async (t) =>
 			() => document.documentElement.scrollWidth === innerWidth,
 		),
 	);
+	for (const width of [561, 320]) {
+		await page.setViewportSize({ width, height: 568 });
+		assert(
+			await page
+				.locator(".topbar")
+				.evaluate((bar) => bar.scrollWidth <= bar.clientWidth),
+		);
+	}
 	await page.getByRole("button", { name: "More stories" }).click();
 	await page
 		.getByRole("menuitem", { name: "Credit card on the 15th" })
@@ -143,6 +191,16 @@ void test("the 320px playground fits its toolbar and payment rows", async (t) =>
 				(cell) => cell.scrollWidth <= cell.clientWidth,
 			),
 		),
+	);
+	assert(await row.evaluate((el) => el.clientHeight < 100));
+	await page.locator(".ledger-bar").getByText("Cash flow").click();
+	await page.locator(".flow-totals").waitFor();
+	assert(
+		await page
+			.locator(".flow-totals :is(dt, dd)")
+			.evaluateAll((items) =>
+				items.every((item) => item.scrollWidth <= item.clientWidth),
+			),
 	);
 });
 
