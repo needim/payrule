@@ -20,11 +20,11 @@
 	},
 	"devDependencies": {
 		"@mdx-js/rollup": "3.1.1",
-		"@shikijs/rehype": "4.6.0",
-		"@shikijs/twoslash": "4.6.0",
-		"@types/mdx": "2.0.13",
-		"@types/node": "26.6.9",
-		"@types/react": "19.3.1",
+		"@shikijs/rehype": "4.6.1",
+		"@shikijs/twoslash": "4.6.1",
+		"@types/mdx": "2.0.14",
+		"@types/node": "26.6.11",
+		"@types/react": "19.3.3",
 		"@types/react-dom": "19.3.0",
 		"cf": "1.0.0",
 		"cmdk": "1.1.1",
@@ -33,8 +33,8 @@
 		"playwright-core": "1.65.2",
 		"rehype-slug": "6.0.0",
 		"remark-gfm": "4.0.1",
-		"shiki": "4.6.0",
-		"typescript": "6.0.3",
+		"shiki": "4.6.1",
+		"typescript": "7.0.2",
 		"vite-plus": "catalog:"
 	}
 }
